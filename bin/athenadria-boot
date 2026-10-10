@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Stage 4 of the Athenadria installer: make the target bootable.
+
+    athenadria-boot --plan       what it would do
+    athenadria-boot --apply      do it (needs root)
+    athenadria-boot --verify     check an already-installed target can boot
+    athenadria-boot --show-cfg   print the grub.cfg it would write
+
+--plan is the default, and --apply is the only thing that writes. The UUIDs
+come from /etc/athenadria/install.conf, which stage 3 wrote, so the
+bootloader cannot disagree with /etc/fstab about which filesystem is root.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_boot as B  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true",
+                      help="show what would happen (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="actually make the target bootable")
+    mode.add_argument("--verify", action="store_true",
+                      help="check a target that is already installed")
+    mode.add_argument("--show-cfg", action="store_true",
+                      help="print the grub.cfg and stop")
+    ap.add_argument("--target", default=B.TARGET)
+    ap.add_argument("--kernel", default=B.KERNEL)
+    ap.add_argument("--source-root", default="/")
+    ap.add_argument("--timeout", type=int, default=3,
+                    help="GRUB menu timeout in seconds (default 3)")
+    args = ap.parse_args()
+
+    if args.verify:
+        problems = B.verify(args.target, args.kernel)
+        if problems:
+            print(f"{len(problems)} problem(s) would stop this target "
+                  f"booting:\n")
+            for p in problems:
+                print(f"  {p}")
+            return 1
+        print(f"{args.target} looks bootable:")
+        print(f"  the kernel, the initramfs and grub.cfg are all present")
+        print(f"  grub.cfg names {args.kernel}, carries rd.luks.uuid and "
+              f"rootflags=subvol=@,")
+        print(f"  offers exactly one entry, and agrees with /etc/fstab about "
+              f"root")
+        return 0
+
+    if args.show_cfg:
+        try:
+            conf = B.read_install_conf(args.target)
+            cmdline = conf["cmdline"]
+        except B.BootError:
+            cmdline = ("rd.luks.uuid=<LUKS> rd.lvm.vg=<VG> root=UUID=<ROOT> "
+                       "rootflags=subvol=@ rw rootwait console=tty0")
+            print("# no install.conf found; showing the shape with "
+                  "placeholders\n")
+        print(B.grub_cfg(cmdline, args.kernel, args.timeout))
+        return 0
+
+    try:
+        steps, conf = B.plan(args.target, args.kernel, args.source_root,
+                             timeout=args.timeout)
+    except B.BootError as exc:
+        sys.exit(f"athenadria-boot: {exc}")
+
+    print(f"target      {args.target}")
+    print(f"kernel      {args.kernel}")
+    print(f"root UUID   {conf['root_uuid']}")
+    print(f"LUKS UUID   {conf['luks_uuid']}")
+    print(f"cmdline     {conf['cmdline']}\n")
+
+    if not args.apply:
+        B.execute(steps, dry_run=True, say=print)
+        print(f"\n{len(steps)} steps. Nothing has been written.")
+        print("\nGRUB goes to EFI/BOOT/BOOTX64.EFI (--removable) and the "
+              "firmware\nvariables are left alone (--no-nvram): the installer "
+              "runs from a USB\nstick, possibly for another machine, so "
+              "writing a boot entry here would\npoint this machine's firmware "
+              "at a disk that is about to be unplugged.")
+        return 0
+
+    # -- from here on it writes --
+    if os.geteuid() != 0:
+        sys.exit("--apply needs root")
+    try:
+        B.check_target(args.target)
+    except B.BootError as exc:
+        sys.exit(f"athenadria-boot: {exc}")
+
+    print(f"making {args.target} bootable\n")
+    try:
+        done = B.execute(steps, dry_run=False, say=print)
+    except B.BootError as exc:
+        sys.exit(f"\nathenadria-boot: {exc}")
+    print(f"\n{done} steps done")
+
+    print("\nchecking it can actually boot")
+    problems = B.verify(args.target, args.kernel)
+    if problems:
+        print(f"\n{len(problems)} problem(s) remain:")
+        for p in problems:
+            print(f"  {p}")
+        return 1
+    print("  ok   the kernel, initramfs, grub.cfg and BOOTX64.EFI are all "
+          "present")
+    print("  ok   grub.cfg agrees with /etc/fstab about root")
+    print("\nThe target is bootable. Passwords are still locked - stage 5 "
+          "sets them;\nuntil it runs, the installed system boots and no one "
+          "can log in.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
