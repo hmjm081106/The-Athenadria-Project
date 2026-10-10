@@ -225,6 +225,17 @@ check("cmdline sets root by UUID", "root=UUID=ROOTUUID" in cl)
 check("cmdline carries rootflags=subvol=@", "rootflags=subvol=@" in cl)
 check("cmdline mounts rw", " rw " in cl)
 check("cmdline waits for the root device", "rootwait" in cl)
+check("cmdline honours a custom volume group",
+      "rd.lvm.vg=other_vg" in D.kernel_cmdline("L", "R", vg="other_vg"))
+check("cmdline defaults to the production volume group",
+      f"rd.lvm.vg={D.VG_NAME}" in D.kernel_cmdline("L", "R"))
+check("a plan for a custom vg names it in every lvm step",
+      all("custom_vg" in " ".join(s.argv)
+          for s in D.plan("/dev/sdz", vg="custom_vg")
+          if s.argv[0] in ("vgcreate", "lvcreate")))
+check("a plan for a custom luks name opens that name",
+      any("mycrypt" in s.argv for s in D.plan("/dev/sdz", luks_name="mycrypt")
+          if s.argv[0] == "cryptsetup"))
 
 # ---------------------------------------------------------------- executor --
 print("\nexecute")

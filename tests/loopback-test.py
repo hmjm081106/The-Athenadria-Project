@@ -22,6 +22,7 @@ and LUKS names are parameters rather than constants in the plan.
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -120,8 +121,13 @@ def main():
               sh(["blkid", "-s", "LABEL", "-o", "value", p1]) == D.ESP_LABEL)
         check("partition 2 is crypto_LUKS",
               sh(["blkid", "-s", "TYPE", "-o", "value", p2]) == "crypto_LUKS")
-        check("it is LUKS version 2",
-              "Version:        2" in sh(["cryptsetup", "luksDump", p2]))
+        dump = sh(["cryptsetup", "luksDump", p2])
+        ver = re.search(r"^Version:\s*(\d+)", dump, re.M)
+        # Parsed, not substring-matched: an earlier version of this test
+        # required "Version:" followed by exactly eight spaces and failed on a
+        # container that was correct.
+        check("it is LUKS version 2", bool(ver) and ver.group(1) == "2",
+              (ver.group(0) if ver else dump.splitlines()[:3]))
         check("the cipher is aes-xts-plain64",
               "aes-xts-plain64" in sh(["cryptsetup", "luksDump", p2]))
         check("the PBKDF is argon2id",
@@ -150,19 +156,37 @@ def main():
         check("subvolume @home exists",
               any(l.endswith(" @home") for l in subs.splitlines()), subs)
 
-        mounts = open("/proc/self/mounts").read()
-        check("the target root is mounted from subvol=@",
-              any(target in l and "subvol=/@," in l for l in mounts.splitlines()),
-              "\n".join(l for l in mounts.splitlines() if target in l))
-        check("/home under the target is mounted from subvol=@home",
-              any(f"{target}/home" in l and "subvol=/@home" in l
-                  for l in mounts.splitlines()))
+        def mount_opts(mountpoint):
+            """The option set of the last mount at `mountpoint`, as a dict."""
+            opts = {}
+            for line in open("/proc/self/mounts"):
+                f = line.split()
+                if len(f) > 3 and os.path.normpath(f[1]) == os.path.normpath(mountpoint):
+                    opts = {}
+                    for o in f[3].split(","):
+                        k, _, v = o.partition("=")
+                        opts[k] = v
+            return opts
+
+        # Compared as a parsed option, not as a substring. "subvol=/@," needed
+        # a trailing comma that is not there when subvol is the last option,
+        # and a bare "subvol=/@" substring would also match "subvol=/@home".
+        root_opts = mount_opts(target)
+        home_opts = mount_opts(f"{target}/home")
+        check("the target root is mounted from subvol=/@",
+              root_opts.get("subvol") == "/@", str(root_opts))
+        check("/home is mounted from subvol=/@home",
+              home_opts.get("subvol") == "/@home", str(home_opts))
+        check("/ and /home are different subvolumes of one filesystem",
+              root_opts.get("subvol") != home_opts.get("subvol")
+              and root_opts.get("subvolid") != home_opts.get("subvolid"))
+        check("the root mount really carries compress=zstd:3",
+              root_opts.get("compress") == "zstd:3", str(root_opts))
+        check("the root mount really carries noatime", "noatime" in root_opts)
         check("the ESP is mounted at the target's /boot",
               any(f"{target}/boot" in l and "vfat" in l
                   for l in mounts.splitlines()))
-        check("compress=zstd:3 is in force on the target root",
-              any(target in l and "compress=zstd:3" in l
-                  for l in mounts.splitlines()))
+
 
         print("\ngenerated configs against the real UUIDs")
         esp, luks, root = D.uuid_of(p1), D.uuid_of(p2), D.uuid_of(lv_root)
@@ -173,13 +197,17 @@ def main():
         check("fstab names the real root UUID", root in ft)
         check("fstab names the real ESP UUID", esp in ft)
         check("fstab names the real swap UUID", swap in ft)
-        ct = D.crypttab(luks)
+        ct = D.crypttab(luks, TEST_LUKS)
         check("crypttab names the real LUKS UUID", luks in ct)
+        check("crypttab names the mapping this test actually created",
+              TEST_LUKS in ct)
         check("crypttab does NOT name the root UUID (a classic mix-up)",
               root not in ct)
-        cl = D.kernel_cmdline(luks, root)
+        cl = D.kernel_cmdline(luks, root, vg=TEST_VG)
         check("the cmdline opens the LUKS UUID", f"rd.luks.uuid={luks}" in cl)
         check("the cmdline roots on the btrfs UUID", f"root=UUID={root}" in cl)
+        check("the cmdline names the volume group this test created",
+              f"rd.lvm.vg={TEST_VG}" in cl)
         print(f"\n{ft}\n{ct}\n{cl}\n")
 
     except Exception as exc:  # noqa: BLE001
