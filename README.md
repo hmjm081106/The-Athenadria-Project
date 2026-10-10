@@ -52,3 +52,38 @@ and must never be copied to the target root.
 `install-live-autostart.sh` deploys into a staging root by default and refuses
 `--root /` without `--i-mean-it`, because arming this on a running machine means
 its next boot starts partitioning.
+
+## lib/ and the disk stage
+
+`lib/athenadria_disk.py` plans and builds the on-disk layout. The plan is a
+**pure function**: `plan()` returns a list of `Step`s and touches nothing, so
+the sequence that destroys data is unit-testable with no root and no spare
+disk. `execute()` is the only code that runs anything and defaults to
+`dry_run=True`.
+
+The layout is not a new design — it is read off the running system, which is
+the only boot path known to work:
+
+    GPT
+    p1  1GiB  C12A7328-…  EFI System   vfat ATHENADRIA -> /boot
+    p2  rest  CA7D7CCB-…  Linux LUKS   LUKS2 -> usbcrypt -> PV
+                                         -> VG athenadria_usb
+                                            -> LV swap 2G
+                                            -> LV root rest, btrfs "athenadria"
+                                               @     -> /       compress=zstd:3,noatime
+                                               @home -> /home   compress=zstd:3,noatime
+
+Partitioning uses `sfdisk` and `partx` from util-linux, already in
+`athenadria-base`. The obvious choices, `sgdisk` and `partprobe`, are **not
+installed**, so depending on them would leave the installer unable to
+partition anything.
+
+### Tests
+
+    python3 tests/test_disk.py          # 108 tests, no root, no framework
+    sudo python3 tests/loopback-test.py # the real commands, against a sparse file
+
+The loopback test builds the layout for real on a loop device and checks the
+result with `blkid`, `cryptsetup luksDump` and `btrfs subvolume list`. It uses
+the VG name `athenadria_test`, because a second group called `athenadria_usb`
+would collide with the running system's.

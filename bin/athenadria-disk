@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""athenadria-disk - build Athenadria's disk layout, or show what that means.
+
+Default is --plan, which prints every command and runs nothing. Destroying a
+disk requires --apply plus typing the device path back, because a flag is too
+easy to pass by accident and the mistake is not recoverable.
+
+    athenadria-disk --plan /dev/sdb
+    athenadria-disk --apply /dev/sdb
+    athenadria-disk --show-configs /dev/sdb     # fstab/crypttab for a built disk
+"""
+
+import argparse
+import getpass
+import os
+import sys
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+
+import athenadria_disk as D  # noqa: E402
+
+if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
+    B, DIM, R = "\033[1m", "\033[2m", "\033[0m"
+    GOOD, WARN, BAD = "\033[32m", "\033[33m", "\033[31m"
+else:
+    B = DIM = R = GOOD = WARN = BAD = ""
+
+
+def describe(disk):
+    """What is on the disk now, so the operator can recognise it."""
+    print(f"{B}target{R}  {disk}")
+    try:
+        size = D.disk_size_mib(disk)
+        print(f"        {size} MiB ({size / 1024:.1f} GiB)")
+    except D.DiskError as exc:
+        print(f"        {BAD}{exc}{R}")
+        return
+    for attr, label in (("vendor", "vendor"), ("model", "model")):
+        path = f"/sys/class/block/{os.path.basename(disk)}/device/{attr}"
+        try:
+            with open(path) as fh:
+                print(f"        {label}: {fh.read().strip()}")
+        except OSError:
+            pass
+    held = D.holders_of(disk)
+    if held:
+        print(f"        {WARN}in use by: {', '.join(sorted(held))}{R}")
+
+
+def confirm(disk):
+    """Require the device path typed back. Returns True to proceed."""
+    print()
+    print(f"{BAD}This erases everything on {disk}.{R}")
+    print(f"{DIM}Type the device path to continue, anything else to abort.{R}")
+    try:
+        typed = input("  > ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    if typed != disk:
+        print(f"  {DIM}got {typed!r}, expected {disk!r} - aborting.{R}")
+        return False
+    return True
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("disk", help="whole disk, e.g. /dev/sdb")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true", default=True,
+                      help="print the plan and run nothing (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="actually build the layout; destroys the disk")
+    mode.add_argument("--show-configs", action="store_true",
+                      help="print fstab/crypttab/cmdline for an already built disk")
+    ap.add_argument("--swap-mib", type=int, default=2048,
+                    help="swap volume size in MiB; 0 for none (default 2048)")
+    ap.add_argument("--target", default="/mnt/athenadria",
+                    help="where to mount the new root (default /mnt/athenadria)")
+    ap.add_argument("--allow-running-disk", action="store_true",
+                    help=argparse.SUPPRESS)  # for the loopback harness only
+    args = ap.parse_args()
+
+    if args.show_configs:
+        return show_configs(args)
+
+    describe(args.disk)
+
+    try:
+        D.check_target(args.disk, allow_running_disk=args.allow_running_disk)
+    except D.DiskError as exc:
+        print(f"\n{BAD}refusing:{R} {exc}")
+        return 1
+    print(f"        {GOOD}passes every safety check{R}")
+
+    if not args.apply:
+        steps = D.plan(args.disk, swap_mib=args.swap_mib, target=args.target)
+        print(f"\n{B}plan{R} {DIM}({len(steps)} steps, nothing will be run){R}")
+        D.execute(steps, dry_run=True)
+        print(f"\n{DIM}Re-run with --apply to build it.{R}")
+        return 0
+
+    if os.geteuid() != 0:
+        print(f"\n{BAD}--apply needs root.{R}")
+        return 1
+    if not confirm(args.disk):
+        return 130
+
+    print()
+    phrase = getpass.getpass("  Disk encryption passphrase: ")
+    if not phrase:
+        print(f"  {BAD}empty passphrase - aborting.{R}")
+        return 1
+    if phrase != getpass.getpass("  Again: "):
+        print(f"  {BAD}they did not match - aborting.{R}")
+        return 1
+
+    os.makedirs(args.target, exist_ok=True)
+    steps = D.plan(args.disk, swap_mib=args.swap_mib, target=args.target,
+                   passphrase=phrase)
+    print()
+    try:
+        D.execute(steps, dry_run=False)
+    except D.DiskError as exc:
+        print(f"\n{BAD}failed:{R} {exc}")
+        print(f"{DIM}The disk is in a partial state. Re-running --apply starts "
+              f"over from the wipe.{R}")
+        return 1
+
+    print(f"\n{GOOD}layout built and mounted at {args.target}{R}")
+    show_configs(args)
+    return 0
+
+
+def show_configs(args):
+    """Print the generated configs, reading the real UUIDs off the disk."""
+    p1 = D.partition_path(args.disk, 1)
+    p2 = D.partition_path(args.disk, 2)
+    lv_root = f"/dev/{D.VG_NAME}/{D.LV_ROOT}"
+    lv_swap = f"/dev/{D.VG_NAME}/{D.LV_SWAP}"
+    try:
+        esp = D.uuid_of(p1)
+        luks = D.uuid_of(p2)
+        root = D.uuid_of(lv_root)
+        swap = D.uuid_of(lv_swap) if os.path.exists(lv_swap) else None
+    except Exception as exc:  # noqa: BLE001
+        print(f"\n{BAD}cannot read UUIDs:{R} {exc}")
+        print(f"{DIM}Has the layout been built and opened?{R}")
+        return 1
+
+    print(f"\n{B}/etc/fstab{R}")
+    print(D.fstab(root, esp, swap))
+    print(f"{B}/etc/crypttab{R}")
+    print(D.crypttab(luks))
+    print(f"{B}kernel command line{R}")
+    print(D.kernel_cmdline(luks, root))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
