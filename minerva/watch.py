@@ -13,10 +13,12 @@ raises on a network failure: an upstream being unreachable is normal and must
 not break an update check across every other package.
 """
 
+import http.client
 import json
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import version as vers
@@ -28,12 +30,18 @@ ARCHIVE = r"\.(?:tar\.(?:gz|xz|bz2|zst)|tgz|zip)"
 
 
 class Result:
+    """What upstream said: a version, or why there is no answer.
+
+    Falsy when there is no version, so a caller can write `if result:`
+    without having to know which of the failure modes it hit.
+    """
     def __init__(self, version=None, error=None, source=None):
         self.version = version
         self.error = error
         self.source = source
 
     def __bool__(self):
+        """True only when a version was actually found."""
         return self.version is not None
 
 
@@ -50,15 +58,23 @@ _blocked = set()
 
 
 def _host_of(url):
+    """The hostname of `url`, for per-host rate limiting."""
     m = re.match(r"^[a-z]+://([^/]+)", url)
     return m.group(1) if m else url
 
 
 def reset_limits():
+    """Forget the recorded rate limits. For tests, and for a new run."""
     _blocked.clear()
 
 
 def _get(url, as_json=False):
+    """Fetch `url`, respecting this host's rate limit.
+
+    Returns None rather than raising on any network or HTTP failure: a
+    version check is advisory, and one unreachable host should not stop a
+    sweep over 300 recipes.
+    """
     host = _host_of(url)
     if host in _blocked:
         raise RateLimited(host)
@@ -138,8 +154,6 @@ def _release_redirect(repo):
     same answer the REST API gives - but it is an ordinary web page with no
     60-requests-an-hour quota. None when the project publishes no releases.
     """
-    import http.client
-    import urllib.parse
     try:
         conn = http.client.HTTPSConnection("github.com", timeout=TIMEOUT)
         conn.request("HEAD", f"/{repo}/releases/latest", headers={"User-Agent": USER_AGENT})
@@ -155,6 +169,7 @@ def _release_redirect(repo):
 
 
 def _major(version):
+    """The leading numeric component, used to spot a major-version jump."""
     m = re.match(r"(\d+)", version or "")
     return int(m.group(1)) if m else None
 
@@ -186,6 +201,12 @@ def _from_pattern(tags, pattern):
 
 
 def _github(spec, pattern=None, current=None):
+    """The latest release of a GitHub project.
+
+    Reads the releases atom feed rather than the REST API: it gives the same
+    answer and has no 60-requests-an-hour quota, which matters when checking
+    300 recipes in one run.
+    """
     repo = spec.strip("/")
 
     # 1. The release the maintainers marked as latest - unless it is really a
@@ -242,6 +263,11 @@ def _index(url, name, pattern=None):
 
 
 def _cmd(command):
+    """Run a recipe-supplied command and take its output as the version.
+
+    The escape hatch for upstreams that publish versions nowhere machine
+    readable. Short timeout, and any failure is a None rather than an error.
+    """
     try:
         out = subprocess.run(["bash", "-c", command], capture_output=True,
                              text=True, timeout=TIMEOUT)

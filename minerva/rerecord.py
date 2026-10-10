@@ -53,6 +53,7 @@ DRY = "--dry-run" in sys.argv
 
 
 def sha256(path):
+    """`path`'s sha256, in chunks so a large file does not load into memory."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):

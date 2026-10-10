@@ -31,6 +31,7 @@ RECIPES = "/var/lib/minerva/recipes"
 
 
 class CascadeError(Exception):
+    """Raised when a cascade cannot be planned or must stop part way."""
     pass
 
 

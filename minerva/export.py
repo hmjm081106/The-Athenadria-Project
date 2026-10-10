@@ -140,6 +140,7 @@ def _stage_one(kind, digest, path, stage, root, seen_inodes, counters,
     os.makedirs(os.path.dirname(dest), exist_ok=True)
 
     def _link(target):
+        """Create `dest` as a symlink to `target`, replacing what is there."""
         if os.path.lexists(dest):
             os.unlink(dest)
         os.symlink(target, dest)

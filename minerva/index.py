@@ -23,6 +23,14 @@ DEFAULT_LIBDIRS = ["/usr/lib", "/usr/lib64", "/lib", "/lib64", "/usr/local/lib"]
 
 
 class System:
+    """Where the dynamic loader would look, and what it would find there.
+
+    Built once and reused, because resolving a soname means asking the same
+    question of the same search path for every object on the system. Reads
+    /etc/ld.so.conf, follows its includes, and maps each soname to the
+    package owning the file it resolves to.
+    """
+
     def __init__(self, root="/"):
         self.root = root.rstrip("/") or "/"
         self.database = db.Database(self.root)
@@ -56,6 +64,8 @@ class System:
         dirs, seen = [], set()
 
         def add(d):
+            """Add one directory to the search path, keeping it unique and
+            in order - the loader uses the first match, not the best."""
             if not d or not os.path.isdir(self._abs(d)):
                 return
             real = os.path.realpath(self._abs(d))
@@ -64,6 +74,12 @@ class System:
                 dirs.append(self._rel(real))
 
         def read_conf(path, depth=0):
+            """Read an ld.so.conf and follow its includes.
+
+            `depth` is bounded because an include that points at its own
+            parent is a configuration someone can write, and the loader
+            survives it by not recursing forever either.
+            """
             if depth > 4:
                 return
             try:
@@ -137,6 +153,7 @@ class System:
     # -- file -> owning package --------------------------------------------
 
     def _load_packages(self):
+        """Index which package owns which path, for soname resolution."""
         if self._owners is not None:
             return
         owners, pkgfiles = {}, {}
@@ -170,6 +187,7 @@ class System:
         return self._pkgfiles.get(name, set())
 
     def packages(self):
+        """Every package name this index knows a file for."""
         self._load_packages()
         return sorted(self._pkgfiles)
 

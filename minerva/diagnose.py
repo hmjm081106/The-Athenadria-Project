@@ -130,6 +130,7 @@ def report(text, say=print, limit=3):
 
 
 def _wrap(s, width):
+    """Wrap `s` to `width`, for printing a diagnosis in a terminal."""
     out, line = [], ""
     for word in s.split():
         if len(line) + len(word) + 1 > width:

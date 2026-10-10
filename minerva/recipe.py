@@ -82,10 +82,18 @@ needs_patch() {
 """
 
 class RecipeError(Exception):
+    """Raised when a recipe cannot be read, or says something impossible."""
     pass
 
 
 class Recipe:
+    """One parsed recipe: its scalars, its arrays and the phases it defines.
+
+    Everything is read by sourcing the file in bash and dumping what it
+    declared, so what Minerva believes a recipe says and what bash would do
+    with it cannot diverge. See _load.
+    """
+
     def __init__(self, path):
         self.path = os.path.abspath(path)
         self.dir = os.path.dirname(self.path)
@@ -98,6 +106,13 @@ class Recipe:
         self._validate()
 
     def _load(self):
+        """Ask bash what the recipe defines, rather than parsing it.
+
+        A recipe is a bash script, so only bash knows what it means: a
+        version built from a variable, a source list assembled in a loop. A
+        parser would be a second, worse bash. The 60-second timeout is there
+        because a recipe that reads stdin would otherwise hang forever.
+        """
         try:
             out = subprocess.run(
                 ["bash", "-c", _DUMP, "bash", self.path],
@@ -121,6 +136,13 @@ class Recipe:
                 self.functions.add(key)
 
     def _validate(self):
+        """Reject a recipe whose contents cannot produce a package.
+
+        Each check is a failure that otherwise appears much later: a missing
+        stage() packages nothing, a phase Minerva does not run is work that
+        silently never happens, and a sha256 list of the wrong length means
+        some source is unverified. Refuse rather than guess.
+        """
         for required in ("name", "version"):
             if not self.scalars.get(required):
                 raise RecipeError(f"{self.path}: missing {required}=")
@@ -162,6 +184,7 @@ class Recipe:
         return list(self.arrays["sha256"])
 
     def metadata(self):
+        """The recipe's fields as the key=value metadata a package carries."""
         meta = {
             "name": self.name,
             "version": self.version,

@@ -23,6 +23,7 @@ OUTDIR = "/var/cache/minerva/packages"
 
 
 def _is_url(s):
+    """Whether a source entry is a URL to fetch rather than a local file."""
     return "://" in s
 
 
@@ -80,6 +81,11 @@ def fetch(recipe, cache=CACHE, say=print, verify=True):
 
 
 def unpack(paths, workdir, say=print):
+    """Extract each source into `workdir`, or copy it if it is not an archive.
+
+    A source that is not an archive is a patch or a config file, and copying
+    it is the right thing rather than an error.
+    """
     for path in paths:
         name = os.path.basename(path)
         try:

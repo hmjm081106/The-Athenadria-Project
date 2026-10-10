@@ -1,6 +1,6 @@
 # Minerva: what is where
 
-5,125 lines in 21 files. Nothing imports anything above it in this list, so you
+5,456 lines in 21 files. Nothing imports anything above it in this list, so you
 can read it top to bottom and never need a file you have not met yet. The
 ordering is checked mechanically by `tests/test_layering.py`, which fails if
 a module grows an import this list does not allow.
@@ -9,33 +9,33 @@ a module grows an import this list does not allow.
 
 | file | lines | what it does |
 |---|---|---|
-| `version.py` | 93 | Compare two version strings. Is 12.2.0 newer than 11.2.0. |
-| `elf.py` | 190 | Read a binary: its soname, its `DT_NEEDED`, its `RUNPATH`. **This is the foundation of everything Minerva claims to know.** |
-| `pkg.py` | 210 | The `.mnv.zst` archive format, and file hashing. |
-| `db.py` | 257 | The installed-package database in `/var/lib/minerva/db`. One directory per package. Also `VOLATILE`: the paths whose recorded digest is *expected* to go stale. |
-| `recipe.py` | 208 | Parse a recipe by asking bash what it defines. |
-| `diagnose.py` | 142 | Match a failed build's output against known error shapes. Pure data + regex. |
+| `version.py` | 95 | Compare two version strings. Is 12.2.0 newer than 11.2.0. |
+| `elf.py` | 211 | Read a binary: its soname, its `DT_NEEDED`, its `RUNPATH`. **This is the foundation of everything Minerva claims to know.** |
+| `pkg.py` | 231 | The `.mnv.zst` archive format, and file hashing. |
+| `db.py` | 302 | The installed-package database in `/var/lib/minerva/db`. One directory per package. Also `VOLATILE`: the paths whose recorded digest is *expected* to go stale. |
+| `recipe.py` | 231 | Parse a recipe by asking bash what it defines. |
+| `diagnose.py` | 143 | Match a failed build's output against known error shapes. Pure data + regex. |
 
 ## Built on those
 
 | file | lines | needs | what it does |
 |---|---|---|---|
-| `deps.py` | 135 | elf | What one package links against, measured. |
-| `index.py` | 182 | db, elf | Which package provides which soname. |
-| `graph.py` | 457 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
-| `watch.py` | 276 | version | Ask upstream what the latest release is. |
-| `build.py` | 213 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
-| `adopt.py` | 342 | db, pkg | Take ownership of files installed by something else. |
-| `export.py` | 270 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
-| `transaction.py` | 450 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
+| `deps.py` | 142 | elf | What one package links against, measured. |
+| `index.py` | 200 | db, elf | Which package provides which soname. |
+| `graph.py` | 475 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
+| `watch.py` | 302 | version | Ask upstream what the latest release is. |
+| `build.py` | 219 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
+| `adopt.py` | 358 | db, pkg | Take ownership of files installed by something else. |
+| `export.py` | 271 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
+| `transaction.py` | 479 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
 
 ## The top
 
 | file | lines | needs | what it does |
 |---|---|---|---|
-| `update.py` | 250 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
-| `cascade.py` | 187 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
-| `cli.py` | 691 | everything | Argument parsing and output. Nothing clever lives here. |
+| `update.py` | 261 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
+| `cascade.py` | 188 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
+| `cli.py` | 762 | everything | Argument parsing and output. Nothing clever lives here. |
 
 ## Where to look when something breaks
 
@@ -65,8 +65,17 @@ accepted something and quietly did nothing with it.
 
 ## Before you change anything
 
-    python3 /usr/lib/minerva/test_minerva.py
+    python3 minerva/test_minerva.py
 
-22 tests, no framework, no dependencies. Every one is a bug that actually
+24 tests, no framework, no dependencies. Every one is a bug that actually
 happened — if one fails, you have reintroduced something that already cost an
 evening to find.
+
+It tests **whichever copy it ships with**, resolved from `__file__`. It used
+to hardcode `sys.path.insert(0, "/usr/lib")`, so a checkout's own suite tested
+the *installed* package and reported success for code it had never loaded.
+
+The wider suites live in `tests/` and cover the installer as well:
+
+    python3 tests/test_export.py      python3 tests/test_layering.py
+    python3 tests/test_verify.py      python3 tests/test_packages.py

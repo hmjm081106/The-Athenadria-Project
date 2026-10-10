@@ -28,6 +28,8 @@ def split(version):
 
 
 def _is_digits(seg):
+    """Whether a version segment is purely numeric, so it compares as a
+    number rather than as text - 10 is after 9, but "10" sorts before "9"."""
     return seg[0].isdigit()
 
 

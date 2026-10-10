@@ -18,6 +18,7 @@ private libraries (systemd's libsystemd-shared, Firefox's libgkcodecs) always
 look unresolved to a naive check.
 """
 
+import json
 import os
 import stat
 import time
@@ -47,6 +48,12 @@ def _files_needing(paths, soname, root="/"):
 
 
 def why(soname, root="/", say=print):
+    """Who provides `soname` and who loads it, measured not declared.
+
+    The question behind "can I remove this": a library with a provider and
+    no loaders is dead weight, and one with loaders and no provider is a
+    system that will not start something.
+    """
     database = db.Database(root)
 
     providers, needers = [], {}
@@ -171,6 +178,13 @@ def _looks_like_plugins(pkg, sonames):
 
 
 def orphans(root="/", safe=False, say=print):
+    """Installed packages nothing else links against.
+
+    An orphan is a candidate for removal, not a verdict: a package can be
+    wanted for its programs rather than its libraries, and ELF linkage
+    cannot see a script or a dlopen(). `safe` restricts the report to the
+    ones nothing could plausibly want.
+    """
     database = db.Database(root)
 
     candidates, tools, plugins = {}, [], {}
@@ -298,6 +312,11 @@ def orphans(root="/", safe=False, say=print):
 # -- stale -------------------------------------------------------------------
 
 def stale(root="/", limit=25, say=print):
+    """Installed packages ordered by the age of their newest file.
+
+    A proxy for "when was this last built", which matters on a from-source
+    system where nothing expires on its own.
+    """
     database = db.Database(root)
     prefix = root.rstrip("/")
 
@@ -358,7 +377,6 @@ def snapshot(root="/"):
 def save_snapshot(root="/", label="", say=None):
     """Keep a snapshot. Cheap - a few hundred KB of text - and it is the only
     way to answer what the graph looked like before a change."""
-    import json
     os.makedirs(HISTORY, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     path = os.path.join(HISTORY, f"{stamp}{'-' + label if label else ''}.json")
@@ -374,7 +392,7 @@ def save_snapshot(root="/", label="", say=None):
 
 
 def _load_snapshots():
-    import json
+    """Every saved graph snapshot, as parsed JSON."""
     found = []
     try:
         names = sorted(os.listdir(HISTORY))

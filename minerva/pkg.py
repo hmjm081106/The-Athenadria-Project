@@ -12,6 +12,7 @@ cannot drift apart.
 """
 
 import hashlib
+import io
 import os
 import tarfile
 
@@ -26,6 +27,8 @@ _MODES = [("w:zst", ".zst"), ("w:xz", ".xz"), ("w:gz", ".gz")]
 
 
 def hash_file(path):
+    """`path`'s sha256, read in 1 MiB chunks so a 450 MiB package fits in
+    memory."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -59,10 +62,13 @@ def scan_stage(stage):
 
 
 def _meta_blob(meta):
+    """The MINERVA member: key=value lines, sorted so two builds of the same
+    tree produce the same bytes."""
     return "".join(f"{k}={meta[k]}\n" for k in sorted(meta)).encode("utf-8")
 
 
 def _manifest_blob(records):
+    """The MANIFEST member: kind, digest and path, one record per line."""
     return "".join(f"{k}\t{d}\t{p}\n" for k, d, p in records).encode("utf-8")
 
 
@@ -95,7 +101,7 @@ def create(stage, meta, recipe_text, outdir):
 
 
 def _add_blob(tar, name, data):
-    import io
+    """Add `data` to the archive as a 0644 regular file called `name`."""
     info = tarfile.TarInfo(name)
     info.size = len(data)
     info.mode = 0o644
@@ -120,7 +126,12 @@ def _keep_mode_filter(member, dest_path):
 
 
 class Archive:
-    """A built package on disk."""
+    """A built package on disk, read without extracting it.
+
+    Construction reads only the three header members, so asking an archive
+    what it contains costs no disk space and no temporary directory. The
+    payload is touched only by extract() and modes().
+    """
 
     def __init__(self, path):
         self.path = path
@@ -130,6 +141,12 @@ class Archive:
         self._read_headers()
 
     def _read_headers(self):
+        """Read MINERVA, MANIFEST and RECIPE without extracting the payload.
+
+        A file that is a tarball but not a Minerva package raises ValueError
+        here, so an Archive object either describes a real package or does
+        not exist.
+        """
         with tarfile.open(self.path, "r:*") as tar:
             for name, setter in (("MINERVA", self._set_meta),
                                  ("MANIFEST", self._set_manifest),
@@ -144,18 +161,21 @@ class Archive:
             raise ValueError(f"{self.path}: not a {FORMAT} package")
 
     def _set_meta(self, text):
+        """Parse the MINERVA member into self.meta."""
         for line in text.splitlines():
             if "=" in line:
                 k, v = line.split("=", 1)
                 self.meta[k] = v
 
     def _set_manifest(self, text):
+        """Parse the MANIFEST member into self.records."""
         for line in text.splitlines():
             parts = line.split("\t", 2)
             if len(parts) == 3:
                 self.records.append(tuple(parts))
 
     def _set_recipe(self, text):
+        """Keep the embedded recipe verbatim."""
         self.recipe = text
 
     @property
@@ -167,6 +187,7 @@ class Archive:
         return f"{self.meta.get('version')}-{self.meta.get('release', '1')}"
 
     def paths(self):
+        """Every path the archive would install."""
         return [p for _, _, p in self.records]
 
     def modes(self):

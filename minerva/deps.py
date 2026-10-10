@@ -29,6 +29,7 @@ class Measurement:
         self.providers = {}       # soname -> (file, package or None)
 
     def as_dict(self):
+        """The measurement as plain data, for the database to write."""
         return {
             "scanned": self.scanned,
             "depends": sorted(self.depends),
@@ -39,6 +40,10 @@ class Measurement:
 
 
 def _expand_runpath(entry, origin):
+    """Resolve $ORIGIN in a RUNPATH, which means the object's own directory.
+
+    Without this, rust's RUNPATH of $ORIGIN/../lib resolves to nothing and
+    every library it finds that way measures as unowned."""
     for token in ("$ORIGIN", "${ORIGIN}"):
         entry = entry.replace(token, origin)
     return entry
@@ -54,6 +59,8 @@ def measure_files(system, files, staged_root=None):
     m = Measurement()
 
     def on_disk(path):
+        """Whether `path` exists, cached - the same soname is looked up
+        hundreds of times across one measurement."""
         if staged_root:
             return os.path.join(staged_root, path.lstrip("/"))
         return system._abs(path)

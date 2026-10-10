@@ -2,11 +2,14 @@
 
 import argparse
 import os
+import signal
 import sys
+import time
 
 from . import adopt as adoptmod
 from . import cascade
 from . import graph
+from . import importer
 from . import build as buildmod
 from . import db, deps, export as exportmod, index, pkg, transaction, update
 from .recipe import RecipeError
@@ -16,11 +19,17 @@ VERSION = "0.1.0"
 
 
 def _need_root():
+    """Stop unless running as root, before anything has been changed."""
     if os.geteuid() != 0:
         sys.exit("minerva: this needs root")
 
 
 def cmd_build(args):
+    """build: fetch, compile and archive a recipe. --install also installs it.
+
+    The install is a separate transaction rather than part of the build, so a
+    package that builds but will not install leaves a usable archive behind.
+    """
     try:
         out = buildmod.build(args.recipe, outdir=args.outdir, keep=args.keep)
     except RecipeError as exc:
@@ -45,6 +54,12 @@ def _resolve_archive(target, outdir):
 
 
 def cmd_install(args):
+    """install: add archives to the system, one transaction each.
+
+    One transaction per archive, not one for all of them: a failure then
+    leaves the earlier packages installed rather than rolling back work that
+    succeeded.
+    """
     _need_root()
     tx = transaction.Transaction(args.root)
     for target in args.target:
@@ -58,6 +73,12 @@ def cmd_install(args):
 
 
 def cmd_remove(args):
+    """remove: take packages off the system, atomically.
+
+    Every name is passed to each removal as `removing`, so a set of packages
+    that only depend on each other can be removed together without the guard
+    objecting to a dependency that is also going.
+    """
     _need_root()
     database = db.Database(args.root)
     unmeasured = [n for n in database.names() if not database.deps(n).measured]
@@ -76,6 +97,12 @@ def cmd_remove(args):
 
 
 def cmd_measure(args):
+    """measure: read the installed binaries and record what they link.
+
+    Reports two things that are defects in the system rather than in Minerva:
+    a package loading a library nothing provides will not start, and a library
+    in use that no package owns cannot be protected by any dependency check.
+    """
     if not args.dry_run:
         _need_root()
     database = db.Database(args.root)
@@ -117,6 +144,12 @@ def cmd_measure(args):
 
 
 def cmd_deps(args):
+    """deps: what a package links against, measured from its binaries.
+
+    Also prints what the recipe *declared* and the measurement did not find.
+    Those are real dependencies ELF linkage cannot see - scripts, data files,
+    dlopen() - so disagreement is informative and agreement is not.
+    """
     database = db.Database(args.root)
     if not database.installed(args.name):
         sys.exit(f"minerva: {args.name} is not installed")
@@ -148,6 +181,7 @@ def cmd_deps(args):
 
 
 def cmd_rdeps(args):
+    """rdeps: which installed packages link against this one."""
     database = db.Database(args.root)
     if not database.installed(args.name):
         sys.exit(f"minerva: {args.name} is not installed")
@@ -162,6 +196,7 @@ def cmd_rdeps(args):
 
 
 def cmd_list(args):
+    """list: every installed package, with its version and summary."""
     database = db.Database(args.root)
     entries = database.all()
     if not entries:
@@ -175,11 +210,11 @@ def cmd_list(args):
 
 
 def cmd_info(args):
+    """info: one package's metadata, file count and dependency position."""
     database = db.Database(args.root)
     entry = database.get(args.name)
     if entry is None:
         sys.exit(f"minerva: {args.name} is not installed")
-    import time
     print(f"name        {entry.name}")
     print(f"version     {entry.fullversion}")
     for key in ("summary", "homepage", "license", "needs_run", "needs_build"):
@@ -199,6 +234,7 @@ def cmd_info(args):
 
 
 def cmd_files(args):
+    """files: every path a package owns, one per line."""
     database = db.Database(args.root)
     entry = database.get(args.name)
     if entry is None:
@@ -259,6 +295,12 @@ def cmd_export(args):
 
 
 def cmd_owns(args):
+    """owns: which package owns a path, if any.
+
+    Retries through the canonical path, because /lib, /bin and /sbin are
+    symlinks into /usr here, so the same file has two spellings and only one
+    of them is in the database.
+    """
     database = db.Database(args.root)
     for target in args.path:
         path = os.path.abspath(target)
@@ -277,6 +319,12 @@ def cmd_owns(args):
 
 
 def cmd_verify(args):
+    """verify: check installed files against their recorded digests.
+
+    Prints the three categories that are NOT damage separately from the two
+    that are, because a verifier that reports normal operation as a problem
+    is one people stop reading. See transaction.verify.
+    """
     database = db.Database(args.root)
     names = args.name or database.names()
     bad = 0
@@ -342,6 +390,11 @@ def cmd_verify(args):
 
 
 def cmd_adopt(args):
+    """adopt: take ownership of packages another package manager installed.
+
+    The integrity report is the point as much as the adoption: it is the
+    first time anything compares the whole system against what was installed.
+    """
     if not args.dry_run:
         _need_root()
     r = adoptmod.adopt(args.root, args.name or None,
@@ -384,7 +437,12 @@ def cmd_adopt(args):
 
 
 def cmd_import(args):
-    from . import importer
+    """import: convert PKGBUILDs into Minerva recipes.
+
+    Conversion is best-effort by nature, so every guess is reported as a
+    warning rather than silently accepted - an imported recipe is a draft to
+    read, not a finished one.
+    """
     _need_root() if not args.dry_run else None
 
     src = args.path
@@ -446,6 +504,11 @@ def cmd_import(args):
 
 
 def cmd_claim(args):
+    """claim: record existing files as a package, without installing them.
+
+    For software that was built straight into the system before Minerva
+    existed, and so has no archive to install.
+    """
     if not args.dry_run:
         _need_root()
     database = db.Database(args.root)
@@ -463,6 +526,7 @@ def cmd_claim(args):
 
 
 def cmd_check(args):
+    """check: ask upstream for the latest version of each recipe."""
     # The results go to /var/cache/minerva. Without root, every upstream was
     # queried for minutes and only then did saving fail.
     _need_root()
@@ -475,6 +539,7 @@ def cmd_check(args):
 
 
 def cmd_outdated(args):
+    """outdated: installed packages whose upstream has moved on."""
     rows = update.outdated(args.root, args.name or None)
     if not rows:
         print("everything is current")
@@ -486,22 +551,27 @@ def cmd_outdated(args):
 
 
 def cmd_diff(args):
+    """diff: what changed in the dependency graph since a snapshot."""
     return graph.diff(args.when, root=args.root)
 
 
 def cmd_why(args):
+    """why: who provides a soname, and who loads it."""
     return graph.why(args.soname, root=args.root)
 
 
 def cmd_orphans(args):
+    """orphans: installed packages nothing else needs."""
     return graph.orphans(root=args.root, safe=args.safe)
 
 
 def cmd_stale(args):
+    """stale: installed packages by the age of their newest file."""
     return graph.stale(root=args.root, limit=args.limit)
 
 
 def cmd_cascade(args):
+    """cascade: rebuild a package and everything that links it, atomically."""
     _need_root()
     try:
         return cascade.run(args.name, root=args.root,
@@ -513,6 +583,7 @@ def cmd_cascade(args):
 
 
 def cmd_upgrade(args):
+    """upgrade: bump a recipe's version, refetch, rebuild and install."""
     _need_root()
     names = args.name or [n for n, _, _ in update.outdated(args.root)]
     if not names:
@@ -533,6 +604,7 @@ def cmd_upgrade(args):
 
 
 def main(argv=None):
+    """Parse the command line and dispatch. Returns the process exit code."""
     p = argparse.ArgumentParser(
         prog="minerva", description="Minerva - Athenadria's package manager")
     p.add_argument("--version", action="version", version=f"minerva {VERSION}")
@@ -685,7 +757,6 @@ def main(argv=None):
 
     # A closed terminal (SIGHUP) or a kill (SIGTERM) would otherwise end the
     # process without unwinding, skipping every cleanup and rollback path.
-    import signal
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
     return args.func(args)

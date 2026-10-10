@@ -21,10 +21,22 @@ ROLLBACK_ROOT = "/var/lib/minerva/rollback"
 
 
 class TransactionError(Exception):
+    """Raised when an install or removal must not proceed, or could not."""
     pass
 
 
 class Transaction:
+    """One install or removal, undoable until it is committed.
+
+    Every file this replaces or deletes is copied into a backup directory
+    first, and the package's database record is snapshotted, so rollback()
+    can put the system back exactly as it was. commit() throws the backups
+    away; anything else - an exception, a guard refusing - rolls back.
+
+    `retain` keeps the backups after a successful commit, for looking at
+    what a transaction actually touched.
+    """
+
     def __init__(self, root="/", verbose=True, retain=False):
         # retain: keep the rollback set after a successful install so a caller
         # running several installs as one operation can still unwind this one
@@ -43,14 +55,17 @@ class Transaction:
     # -- helpers ------------------------------------------------------------
 
     def _abs(self, p):
+        """`p` resolved against this transaction's root."""
         return p if self.root == "/" else os.path.join(self.root, p.lstrip("/"))
 
     def _say(self, msg):
+        """Print `msg` unless this transaction was asked to be quiet."""
         if self.verbose:
             print(msg)
 
     @property
     def _backup_dir(self):
+        """Where this transaction keeps what it has replaced."""
         return self._abs(os.path.join(ROLLBACK_ROOT, self.id))
 
     def _backup_for(self, path):
@@ -167,6 +182,7 @@ class Transaction:
         self._discard_rollback()
 
     def _discard_rollback(self):
+        """Throw the backups away, making the transaction permanent."""
         if self.retain:
             return
         shutil.rmtree(self._backup_dir, ignore_errors=True)
@@ -174,6 +190,14 @@ class Transaction:
     # -- install ------------------------------------------------------------
 
     def install(self, archive_path, force=False):
+        """Install one archive, rolling back entirely on any failure.
+
+        Two guards refuse before anything is written: a file another package
+        already owns, and a program that would lose setuid or setgid. The
+        second exists because a sudo that cannot become root, or an Xorg that
+        cannot start, is a lockout rather than an upgrade. `force` downgrades
+        both to warnings.
+        """
         archive = pkg.Archive(archive_path)
         name = archive.name
         existing = self.database.get(name)
@@ -310,6 +334,11 @@ class Transaction:
     # -- remove -------------------------------------------------------------
 
     def _remove_path(self, path):
+        """Delete one path, tolerating what is already gone.
+
+        A directory is removed only when empty, so a directory two packages
+        share survives the first of them being removed.
+        """
         live = self._abs(path)
         try:
             if os.path.islink(live) or os.path.isfile(live):

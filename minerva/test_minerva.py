@@ -16,7 +16,16 @@ import sys
 import tempfile
 import textwrap
 
-sys.path.insert(0, "/usr/lib")
+# The parent of the package directory: the repo root when run from a
+# checkout, /usr/lib when run from the installed copy. Resolving it from
+# __file__ makes this file test whichever Minerva it was shipped with.
+#
+# It used to be a hardcoded sys.path.insert(0, "/usr/lib"), which meant a
+# checkout's own regression suite tested the INSTALLED package. Every test
+# here is a bug that actually happened, so a suite that cannot see the
+# changes being made is worse than no suite: it reports success for code it
+# never loaded.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from minerva import build as buildmod          # noqa: E402
 from minerva import diagnose, version          # noqa: E402
 from minerva.recipe import Recipe, RecipeError, PHASES, _MINERVA_HELPERS  # noqa: E402

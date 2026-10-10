@@ -18,19 +18,20 @@ never successfully built.
 import json
 import os
 import re
-import shutil
 import time
 
 from . import build as buildmod
 from . import db, pkg, watch
 from . import version as vers
 from .recipe import Recipe, RecipeError
+from .transaction import Transaction
 
 RECIPES = "/var/lib/minerva/recipes"
 CACHE = "/var/cache/minerva/upstream.json"
 
 
 def recipe_paths(root="/", names=None):
+    """Every recipe under the recipe tree, or just the named ones."""
     base = RECIPES if root == "/" else os.path.join(root, RECIPES.lstrip("/"))
     if not os.path.isdir(base):
         return {}
@@ -43,6 +44,11 @@ def recipe_paths(root="/", names=None):
 
 
 def load_cache(root="/"):
+    """The saved upstream-version answers.
+
+    Cached because `minerva check` over 300 recipes is 300 network requests,
+    and the answers change on upstream's schedule, not on ours.
+    """
     path = CACHE if root == "/" else os.path.join(root, CACHE.lstrip("/"))
     try:
         with open(path, encoding="utf-8") as f:
@@ -52,6 +58,7 @@ def load_cache(root="/"):
 
 
 def save_cache(data, root="/"):
+    """Write the upstream-version cache, creating its directory."""
     path = CACHE if root == "/" else os.path.join(root, CACHE.lstrip("/"))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -228,7 +235,6 @@ def upgrade(name, new_version=None, root="/", install=True, say=print):
 
         archive = buildmod.build(path, say=say)
         if install:
-            from .transaction import Transaction
             Transaction(root).install(archive)
         return archive
     except BaseException as exc:
@@ -243,6 +249,11 @@ def upgrade(name, new_version=None, root="/", install=True, say=print):
 
 
 def _raw_source_line(path):
+    """The literal sources= line, so a bump can edit the text in place.
+
+    Editing the file rather than regenerating it keeps the recipe's comments
+    and formatting, which are often the only record of why a patch exists.
+    """
     with open(path, encoding="utf-8") as f:
         for line in f:
             if line.strip().startswith("sources="):

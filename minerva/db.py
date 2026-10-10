@@ -16,6 +16,7 @@ itself is a trap.
 """
 
 import os
+import shutil
 import time
 
 DB_ROOT = "/var/lib/minerva/db"
@@ -50,7 +51,14 @@ VOLATILE = (
 
 
 class Entry:
-    """One installed package."""
+    """One installed package: its metadata, and every path it owns.
+
+    `records` is a list of (kind, digest, path). For a regular file the
+    digest is its sha256; for a symlink it is the link target, and for a
+    directory it is "-". The version properties below read straight from
+    `meta` and default rather than raise, because a record written by an
+    older Minerva may not have every field.
+    """
 
     def __init__(self, name, meta, records, recipe=None):
         self.name = name
@@ -71,6 +79,7 @@ class Entry:
         return f"{self.version}-{self.release}"
 
     def paths(self):
+        """Every path this package owns: files, symlinks and directories."""
         return [p for _, _, p in self.records]
 
     def files(self):
@@ -83,6 +92,7 @@ class Entry:
         return [(d, p) for k, d, p in self.records if k == LINK_MODE]
 
     def directories(self):
+        """Directories this package owns, which removal must empty first."""
         return [p for k, _, p in self.records if k == DIR_MODE]
 
 
@@ -92,6 +102,10 @@ class Deps:
     `needs` maps each required soname to the package providing it, or to
     UNOWNED / MISSING. `measured` is False when the package has never been
     measured, which is not the same as needing nothing.
+
+    `packages` is a property, not a method. Calling it as one raises
+    TypeError, and the installer once caught that in a blanket except and
+    read it as "no dependencies" for all 299 packages.
     """
 
     def __init__(self, provides=(), needs=None, measured=False):
@@ -104,23 +118,40 @@ class Deps:
         return sorted({p for p in self.needs.values() if p not in (UNOWNED, MISSING)})
 
     def with_provider(self, which):
+        """The sonames resolved to `which` - a package name, or UNOWNED /
+        MISSING."""
         return sorted(s for s, p in self.needs.items() if p == which)
 
 
 class Database:
+    """The installed-package database, rooted at an arbitrary filesystem.
+
+    Every method resolves through `root`, so the same code reads the running
+    system and an install target under /mnt. That is what lets the installer
+    build a database for another machine without chrooting into it.
+    """
+
     def __init__(self, root="/"):
         self.root = root.rstrip("/") or "/"
         self.path = self._abs(DB_ROOT)
 
     def _abs(self, p):
+        """`p` relative to this database's root."""
         return p if self.root == "/" else os.path.join(self.root, p.lstrip("/"))
 
     def ensure(self):
+        """Create the database directory. Safe to call when it exists."""
         os.makedirs(self.path, exist_ok=True)
 
     # -- reading ------------------------------------------------------------
 
     def names(self):
+        """Every installed package name, sorted.
+
+        An unreadable database returns an empty list rather than raising: a
+        system with no Minerva database has nothing installed, which is a
+        fact, not an error.
+        """
         try:
             return sorted(d for d in os.listdir(self.path)
                           if os.path.isdir(os.path.join(self.path, d)))
@@ -128,9 +159,11 @@ class Database:
             return []
 
     def installed(self, name):
+        """Whether `name` has a record. Cheaper than get()."""
         return os.path.isdir(os.path.join(self.path, name))
 
     def get(self, name):
+        """`name`'s Entry, or None if it is not installed."""
         base = os.path.join(self.path, name)
         if not os.path.isdir(base):
             return None
@@ -161,6 +194,12 @@ class Database:
         return Entry(name, meta, records, recipe)
 
     def deps(self, name):
+        """`name`'s measured dependencies, as a Deps.
+
+        A package with no deps file gets an empty, unmeasured Deps rather
+        than an error: never having been measured is a state, not a failure,
+        and callers need to tell it apart from needing nothing.
+        """
         path = os.path.join(self.path, name, "deps")
         provides, needs = [], {}
         try:
@@ -188,6 +227,7 @@ class Database:
         return found
 
     def all(self):
+        """Every installed package as an Entry, in name order."""
         return [self.get(n) for n in self.names()]
 
     def owner(self, path):
@@ -215,6 +255,11 @@ class Database:
     # -- writing ------------------------------------------------------------
 
     def record(self, name, meta, records, recipe=None):
+        """Write `name`'s record, replacing any previous one.
+
+        Written to a temporary file and renamed, so an interrupted write
+        leaves the old record intact rather than a half-written one.
+        """
         self.ensure()
         base = os.path.join(self.path, name)
         os.makedirs(base, exist_ok=True)
@@ -251,7 +296,7 @@ class Database:
         os.replace(tmp, os.path.join(base, "deps"))
 
     def forget(self, name):
-        import shutil
+        """Delete `name`'s record. The files it owned are not touched."""
         base = os.path.join(self.path, name)
         if os.path.isdir(base):
             shutil.rmtree(base)

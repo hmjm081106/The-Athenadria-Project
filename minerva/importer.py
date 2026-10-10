@@ -23,7 +23,6 @@ from one file, which Minerva has no equivalent for.
 """
 
 import base64
-import os
 import re
 import subprocess
 
@@ -60,6 +59,11 @@ _FUNC_WRAPPER = re.compile(r"^\s*\w+\s*\(\)\s*\n?\{\s*\n(.*)\n\}\s*$", re.S)
 
 
 class ImportError_(Exception):
+    """Raised when a PKGBUILD cannot be converted into a recipe.
+
+    Named with a trailing underscore because ImportError is a builtin, and
+    shadowing it in a module about importing would be a trap.
+    """
     pass
 
 

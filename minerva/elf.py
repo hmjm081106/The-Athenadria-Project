@@ -55,9 +55,12 @@ class ELF:
 
     @property
     def is_lib(self):
+        """Whether this object declares a soname, so is a shared library
+        rather than an executable."""
         return self.e_type == ET_DYN
 
     def _parse(self):
+        """Read enough of the ELF header to know how to read the rest."""
         # Mapped rather than read: a system scan touches libLLVM, libxul and
         # the like, and only the headers and dynamic section are ever used.
         with open(self.path, "rb") as f:
@@ -71,6 +74,18 @@ class ELF:
             data.close()
 
     def _parse_data(self, data):
+        """Pull soname, DT_NEEDED and RUNPATH out of the dynamic section.
+
+        Parsed by hand rather than shelling out to readelf, because this is
+        the foundation every dependency answer rests on: Minerva's most
+        important measurement should not depend on another tool's output
+        format staying the same.
+
+        Two passes. The first collects the dynamic entries and finds the
+        string table; the second resolves offsets into it, because a
+        DT_NEEDED entry is an index that means nothing until the string
+        table's address is known, and the entries can come in either order.
+        """
         if len(data) < 64 or data[:4] != b"\x7fELF":
             raise NotELF(self.path)
 
@@ -148,6 +163,12 @@ class ELF:
         limit = len(data) if strtab_size is None else min(strtab_off + strtab_size, len(data))
 
         def s(index):
+            """The NUL-terminated string at `index` in the string table.
+
+            Returns None rather than raising for an offset past the end or
+            bytes that are not UTF-8: a truncated or hostile object should
+            measure as "cannot tell", not crash the walk over 299 packages.
+            """
             start = strtab_off + index
             if start >= limit:
                 return None

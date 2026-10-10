@@ -115,6 +115,7 @@ def claim(name, paths, version="0", summary="", root="/", origin="claimed",
     database = db.Database(root)
 
     def on_disk(p):
+        """Whether `p` exists, resolving a symlinked parent directory."""
         return p if root == "/" else os.path.join(root, p.lstrip("/"))
 
     def canonical(p):
@@ -151,6 +152,7 @@ def claim(name, paths, version="0", summary="", root="/", origin="claimed",
     skipped_owned = 0
 
     def add(raw):
+        """Record one mtree line as a (kind, digest, path) record."""
         nonlocal skipped_owned
         path = canonical(raw)
         if path in seen:
@@ -195,6 +197,7 @@ def claim(name, paths, version="0", summary="", root="/", origin="claimed",
 
 
 def _field(path, key):
+    """One %KEY% field out of a pacman desc file."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             inside = False
@@ -211,6 +214,11 @@ def _field(path, key):
 
 
 def _files_section(path):
+    """The paths listed in a pacman files file.
+
+    The fallback when a package has no mtree: a file list with no digests,
+    which is still worth owning even though nothing can be verified.
+    """
     out = []
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -228,6 +236,12 @@ def _files_section(path):
 
 
 class Report:
+    """What an adoption run found, including what it refused to touch.
+
+    `altered` and `absent` are the valuable part: adoption is the first time
+    anything compares the whole system against what was installed, so these
+    are the files that drifted long before Minerva existed.
+    """
     def __init__(self):
         self.adopted = []      # (name, version, file_count)
         self.skipped = []      # already known to Minerva
@@ -238,6 +252,7 @@ class Report:
 
     @property
     def files(self):
+        """How many paths were adopted in total."""
         return sum(n for _, _, n in self.adopted)
 
 
@@ -255,6 +270,7 @@ def adopt(root="/", names=None, pkgdb=PACMAN_LOCAL, check=True,
         return report
 
     def on_disk(p):
+        """Whether `p` is present on disk, for the integrity report."""
         return p if root == "/" else os.path.join(root, p.lstrip("/"))
 
     for entry in entries:
