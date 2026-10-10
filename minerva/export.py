@@ -1,0 +1,225 @@
+"""Rebuild a .mnv.zst from what is already installed.
+
+WHY THIS EXISTS
+
+An installer needs a binary package for every package it installs. Of the 299
+installed here, 132 had one: the rest were built before the cache existed, or
+built straight into the system. The alternatives were both bad. Installing
+only what the cache holds produces a system with no athenadria-base. Building
+299 recipes on the target means compiling gcc, rust and blender on someone
+else's machine, where a moved tarball aborts their install.
+
+The db already holds everything a package is: its metadata, and every file it
+owns with that file's sha256. So the package can be reconstructed from the
+installed system instead of rebuilt from source. What ships is then a
+byte-identical copy of a system that demonstrably boots and runs, rather than
+a fresh build that might differ from the tested one.
+
+WHY IT HARDLINKS INTO THE STAGE
+
+/usr/libexec/git-core holds 146 names pointing at one 19.8 MiB inode. Copying
+them would turn 140 MiB of git into 3 GiB, in the archive and again on every
+machine that unpacks it. tarfile emits a hardlink entry for the second and
+later names of an inode it has already seen, but only if the staged tree
+still has them as links, so the stage is built with os.link and falls back to
+copying only across filesystems.
+
+WHY IT VERIFIES FIRST
+
+Exporting a file whose content no longer matches the digest recorded for it
+would ship a package that lies about itself, and `minerva verify` on the
+installed result would fail for reasons nobody could trace. Every file is
+hashed and compared before it goes in. Anything that does not match stops
+that package, unless the operator overrides it.
+
+Generated caches are the known exception: gschemas.compiled and
+icon-theme.cache are rewritten by whatever installs a schema or an icon, so
+they drift immediately and legitimately. They are not content, they are
+derived state, and the installer regenerates them. See REGENERATED.
+"""
+
+import os
+import shutil
+import tempfile
+
+from . import db, pkg
+
+# Files that any install regenerates, and that therefore drift from their
+# recorded digest as soon as anything else is installed. Shipping a stale one
+# is worse than shipping none: the post-install step rebuilds them anyway.
+REGENERATED = (
+    "/usr/share/glib-2.0/schemas/gschemas.compiled",
+    "/usr/share/icons/hicolor/icon-theme.cache",
+    "/usr/share/icons/Adwaita/icon-theme.cache",
+    "/usr/share/applications/mimeinfo.cache",
+    "/etc/ld.so.cache",
+)
+
+# The commands that rebuild them, for the installer to run in the target.
+REGENERATE_WITH = (
+    ["glib-compile-schemas", "/usr/share/glib-2.0/schemas"],
+    ["gtk-update-icon-cache", "-f", "-t", "/usr/share/icons/hicolor"],
+    ["update-desktop-database", "/usr/share/applications"],
+    ["ldconfig"],
+)
+
+RECIPE_DIR = "/var/lib/minerva/recipes"
+
+
+class ExportError(Exception):
+    """Raised when a package cannot be exported honestly."""
+
+
+class Result:
+    """What came of exporting one package."""
+
+    def __init__(self, name, archive=None, skipped=(), problems=(), inodes=0,
+                 links=0):
+        self.name = name
+        self.archive = archive
+        self.skipped = list(skipped)
+        self.problems = list(problems)
+        self.inodes = inodes
+        self.links = links
+
+    @property
+    def ok(self):
+        return self.archive is not None
+
+
+def recipe_text(name, entry, recipe_dir=RECIPE_DIR):
+    """The recipe to embed, from the db record or the recipe tree.
+
+    Prefers the copy the db kept with the package, because that is the one the
+    package was actually built from; the tree's copy may have moved on.
+    """
+    if entry.recipe:
+        return entry.recipe
+    path = os.path.join(recipe_dir, name, "recipe")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _stage_one(kind, digest, path, stage, root, seen_inodes, counters,
+               verify=True, problems=None, skipped=None):
+    """Put one recorded entry into the stage tree. Returns True if included."""
+    src = os.path.join(root, path.lstrip("/"))
+    dest = os.path.join(stage, path.lstrip("/"))
+
+    if kind == pkg.KIND_DIR:
+        os.makedirs(dest, exist_ok=True)
+        try:
+            st = os.stat(src)
+            os.chmod(dest, st.st_mode & 0o7777)
+        except OSError:
+            pass
+        return True
+
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+
+    if kind == pkg.KIND_LINK:
+        target = digest  # for links the manifest stores the target here
+        if os.path.lexists(dest):
+            os.unlink(dest)
+        os.symlink(target, dest)
+        return True
+
+    # A regular file.
+    if path in REGENERATED:
+        skipped.append((path, "regenerated after install"))
+        return False
+
+    if not os.path.exists(src):
+        problems.append((path, "missing from the installed system"))
+        return False
+
+    if verify:
+        try:
+            actual = pkg.hash_file(src)
+        except OSError as exc:
+            problems.append((path, f"unreadable: {exc}"))
+            return False
+        if actual != digest:
+            problems.append((path, "content does not match its recorded digest"))
+            return False
+
+    st = os.lstat(src)
+    key = (st.st_dev, st.st_ino)
+    if st.st_nlink > 1 and key in seen_inodes:
+        # Same inode as a file already staged: link to the staged copy so the
+        # archive carries one payload and N names.
+        try:
+            os.link(seen_inodes[key], dest)
+            counters["links"] += 1
+            return True
+        except OSError:
+            pass  # fall through to a copy
+
+    try:
+        os.link(src, dest)
+    except OSError:
+        # Different filesystem, or a link limit. Copy, preserving mode.
+        shutil.copy2(src, dest, follow_symlinks=False)
+    counters["inodes"] += 1
+    if st.st_nlink > 1:
+        seen_inodes[key] = dest
+    return True
+
+
+def export(name, outdir, root="/", database=None, verify=True,
+           allow_problems=False, recipe_dir=RECIPE_DIR, say=None):
+    """Rebuild `name`'s archive into `outdir` from the installed files."""
+    say = say or (lambda *_a: None)
+    database = database or db.Database(root)
+    entry = database.get(name)
+    if entry is None:
+        raise ExportError(f"{name} is not installed")
+
+    meta = dict(entry.meta)
+    meta.setdefault("name", name)
+    if "version" not in meta:
+        raise ExportError(f"{name} has no version in its db record")
+
+    problems, skipped = [], []
+    counters = {"inodes": 0, "links": 0}
+    seen_inodes = {}
+
+    stage = tempfile.mkdtemp(prefix=f"minerva-export-{name}-")
+    try:
+        # Directories first, so a file never precedes the directory holding it.
+        records = sorted(entry.records,
+                         key=lambda r: (r[0] != pkg.KIND_DIR, r[2]))
+        for kind, digest, path in records:
+            _stage_one(kind, digest, path, stage, root, seen_inodes, counters,
+                       verify=verify, problems=problems, skipped=skipped)
+
+        if problems and not allow_problems:
+            return Result(name, None, skipped, problems,
+                          counters["inodes"], counters["links"])
+
+        archive = pkg.create(stage, meta, recipe_text(name, entry, recipe_dir),
+                             outdir)
+        say(f"  {name}: {os.path.basename(archive)}")
+        return Result(name, archive, skipped, problems,
+                      counters["inodes"], counters["links"])
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def export_all(outdir, root="/", database=None, names=None, verify=True,
+               allow_problems=False, recipe_dir=RECIPE_DIR, say=None):
+    """Export every installed package, or the named ones. Returns [Result]."""
+    database = database or db.Database(root)
+    wanted = list(names) if names else sorted(database.names())
+    out = []
+    for name in wanted:
+        try:
+            out.append(export(name, outdir, root=root, database=database,
+                              verify=verify, allow_problems=allow_problems,
+                              recipe_dir=recipe_dir, say=say))
+        except ExportError as exc:
+            out.append(Result(name, None, problems=[("-", str(exc))]))
+    return out

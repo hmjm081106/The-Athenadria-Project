@@ -8,7 +8,7 @@ from . import adopt as adoptmod
 from . import cascade
 from . import graph
 from . import build as buildmod
-from . import db, deps, index, pkg, transaction, update
+from . import db, deps, export as exportmod, index, pkg, transaction, update
 from .recipe import RecipeError
 from .transaction import TransactionError
 
@@ -206,6 +206,47 @@ def cmd_files(args):
     for path in entry.paths():
         print(path)
     return 0
+
+
+def cmd_export(args):
+    """Rebuild binary packages from what is already installed."""
+    database = db.Database(args.root)
+    names = args.name or None
+    if names:
+        for n in names:
+            if not database.installed(n):
+                sys.exit(f"minerva: {n} is not installed")
+
+    results = exportmod.export_all(
+        args.outdir, root=args.root, database=database, names=names,
+        verify=not args.no_verify, allow_problems=args.allow_problems,
+        say=print if not args.quiet else None)
+
+    good = [r for r in results if r.ok]
+    bad = [r for r in results if not r.ok]
+    skipped = sum(len(r.skipped) for r in results)
+    links = sum(r.links for r in results)
+
+    print(f"\n{len(good)} exported, {len(bad)} refused, "
+          f"{skipped} regenerated file(s) left out, "
+          f"{links} hardlink(s) preserved")
+    for r in bad:
+        print(f"\n{r.name}: refused")
+        for path, why in r.problems[:10]:
+            print(f"    {path}: {why}")
+        if len(r.problems) > 10:
+            print(f"    ... and {len(r.problems) - 10} more")
+    if bad:
+        print("\nA refused package has files that no longer match the digests "
+              "recorded\nfor them. Exporting it would ship a package that lies "
+              "about itself.\nFix the files, or pass --allow-problems to export "
+              "it as it is.")
+    if skipped:
+        print("\nThe installer must regenerate the left-out caches in the "
+              "target:")
+        for argv in exportmod.REGENERATE_WITH:
+            print(f"    {' '.join(argv)}")
+    return 1 if bad else 0
 
 
 def cmd_owns(args):
@@ -554,6 +595,21 @@ def main(argv=None):
     f = sub.add_parser("files", help="list a package's files")
     f.add_argument("name")
     f.set_defaults(func=cmd_files)
+
+    ex = sub.add_parser(
+        "export",
+        help="rebuild binary packages from the installed system")
+    ex.add_argument("name", nargs="*",
+                    help="packages to export; default is every installed one")
+    ex.add_argument("--outdir", default="/var/cache/minerva/packages",
+                    help="where to write the archives")
+    ex.add_argument("--no-verify", action="store_true",
+                    help="do not hash each file against its recorded digest")
+    ex.add_argument("--allow-problems", action="store_true",
+                    help="export even when files do not match their digests")
+    ex.add_argument("--quiet", action="store_true",
+                    help="only print the summary")
+    ex.set_defaults(func=cmd_export)
 
     o = sub.add_parser("owns", help="which package owns a path")
     o.add_argument("path", nargs="+")

@@ -1,7 +1,9 @@
 # Minerva: what is where
 
-4,400 lines in 18 files. Nothing imports anything above it in this list, so you
-can read it top to bottom and never need a file you have not met yet.
+5,000 lines in 21 files. Nothing imports anything above it in this list, so you
+can read it top to bottom and never need a file you have not met yet. The
+ordering is checked mechanically by `tests/test_layering.py`, which fails if
+a module grows an import this list does not allow.
 
 ## The foundations (no dependencies on anything else in Minerva)
 
@@ -24,6 +26,7 @@ can read it top to bottom and never need a file you have not met yet.
 | `watch.py` | 206 | version | Ask upstream what the latest release is. |
 | `build.py` | 166 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
 | `adopt.py` | 282 | db, pkg | Take ownership of files installed by something else. |
+| `export.py` | 225 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
 | `transaction.py` | 318 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
 
 ## The top
@@ -44,6 +47,8 @@ can read it top to bottom and never need a file you have not met yet.
 | an upgrade does not move the version | `update.py`. `cascade.py` rebuilds; it does **not** bump versions. |
 | a rollback left bad data | `transaction.py` — `_snapshot_db` and `_remeasure` exist because it did, once. |
 | a recipe patch stopped working | run the build and read the `prepare()` lines. A `STALE:` line means upstream fixed it. |
+| an exported package is huge | `export.py` - it must hardlink into the stage, not copy. `/usr/libexec/git-core` is 146 names on one inode: copied, git goes from 140 MiB to 3 GiB. |
+| an exported package is refused | a file no longer matches its recorded digest. That is `minerva verify`'s complaint too, and exporting anyway would ship a package that lies about itself. |
 
 ## Two rules that keep it honest
 
