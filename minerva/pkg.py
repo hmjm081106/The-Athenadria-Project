@@ -224,6 +224,34 @@ class Archive:
                     tar.extract(member.replace(name=tmp_rel, deep=False),
                                 path=root, set_attrs=True, filter=_keep_mode_filter)
                     os.replace(os.path.join(root, tmp_rel), os.path.join(root, rel))
+                elif member.islnk():
+                    # A hardlink: the second and later names of one inode.
+                    # Made with os.link rather than handed to tarfile,
+                    # because tarfile resolves linkname relative to the
+                    # extraction path and the name was just rewritten to
+                    # strip the "root/" prefix while linkname still carried
+                    # it. tarfile then could not find the target and quietly
+                    # extracted a FULL COPY of it instead - so an archive
+                    # that correctly stored git's 146 names on one inode
+                    # installed as 3 GiB of identical copies, undoing the
+                    # whole reason export.py hardlinks into its stage.
+                    src_rel = member.linkname
+                    if src_rel.startswith("root/"):
+                        src_rel = src_rel[len("root/"):]
+                    src = os.path.join(root, src_rel)
+                    dest = os.path.join(root, rel)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    if os.path.lexists(dest):
+                        os.unlink(dest)
+                    try:
+                        os.link(src, dest)
+                    except OSError:
+                        # Across filesystems, or the target is not there yet.
+                        # A copy is wrong but better than a missing file, and
+                        # the manifest digest still has to match.
+                        member.name = rel
+                        tar.extract(member, path=root, set_attrs=True,
+                                    filter=_keep_mode_filter)
                 else:
                     member.name = rel
                     tar.extract(member, path=root, set_attrs=True, filter=_keep_mode_filter)

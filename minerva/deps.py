@@ -43,7 +43,12 @@ def _expand_runpath(entry, origin):
     """Resolve $ORIGIN in a RUNPATH, which means the object's own directory.
 
     Without this, rust's RUNPATH of $ORIGIN/../lib resolves to nothing and
-    every library it finds that way measures as unowned."""
+    every library it finds that way measures as unowned.
+
+    The result is deliberately NOT normalised. os.path.normpath would turn
+    /a/link/../lib into /a/lib, but the kernel resolves the symlink first and
+    may land somewhere else entirely, so normalising would answer a different
+    question than the loader asks."""
     for token in ("$ORIGIN", "${ORIGIN}"):
         entry = entry.replace(token, origin)
     return entry

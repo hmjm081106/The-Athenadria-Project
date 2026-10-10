@@ -55,8 +55,13 @@ class ELF:
 
     @property
     def is_lib(self):
-        """Whether this object declares a soname, so is a shared library
-        rather than an executable."""
+        """True for a shared object (ET_DYN).
+
+        NOT the same as "is a library": every position-independent
+        executable is ET_DYN too, so /usr/bin/git reads True here with no
+        soname at all. Callers that mean "a library whose soname should be
+        indexed" check the soname as well - see deps.measure_files.
+        """
         return self.e_type == ET_DYN
 
     def _parse(self):
