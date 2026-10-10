@@ -1,0 +1,47 @@
+name=dav1d-dev
+version=1.5.4
+release=1
+summary="Headers and pkg-config file for the dav1d that athenadria-base already ships"
+homepage=https://code.videolan.org/videolan/dav1d
+license="BSD-2-Clause"
+
+sources=(https://downloads.videolan.org/pub/videolan/dav1d/${version}/dav1d-${version}.tar.xz)
+sha256=(686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5)
+watch=index:https://downloads.videolan.org/pub/videolan/dav1d/
+
+# WHY THIS PACKAGE EXISTS
+#
+# Only indirectly for dav1d's own sake. librsvg links libdav1d privately for
+# AVIF, so upstream's librsvg-2.0.pc names dav1d in Requires.private - and
+# pkgconf refuses to answer at all when a Requires.private entry cannot be
+# resolved. Tested here: a .pc naming a missing dav1d makes even
+# `pkg-config --cflags` fail. Without this package, librsvg-2.0.pc would
+# either be unusable or would have to lie by omission, and GIMP's meson
+# would report librsvg as not found.
+#
+# Dev files only, like lcms2-dev: base owns /usr/lib/libdav1d.so.
+#
+# Version measured, not chosen: dav1d_version() on base's library returns
+# 1.5.4 and dav1d_version_api() returns 7.0.0, matching libdav1d.so.7.
+
+build() {
+    # dav1d-$version, not $name-$version: the tarball is dav1d-, not dav1d-dev-.
+    # Only the headers and the .pc are kept, so the assembly and the tools are
+    # dead weight here; nasm is present, this is about build time, not ability.
+    meson setup dav1d-$version build \
+        --prefix=/usr --buildtype=release \
+        -Denable_asm=false \
+        -Denable_tools=false \
+        -Denable_tests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # Base owns the library itself.
+    rm -rf "$STAGE"/usr/lib/libdav1d.so* \
+           "$STAGE"/usr/lib/libdav1d.a \
+           "$STAGE"/usr/bin \
+           "$STAGE"/usr/share
+}
