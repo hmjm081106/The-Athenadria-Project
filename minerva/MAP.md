@@ -1,0 +1,65 @@
+# Minerva: what is where
+
+4,400 lines in 18 files. Nothing imports anything above it in this list, so you
+can read it top to bottom and never need a file you have not met yet.
+
+## The foundations (no dependencies on anything else in Minerva)
+
+| file | lines | what it does |
+|---|---|---|
+| `version.py` | 62 | Compare two version strings. Is 12.2.0 newer than 11.2.0. |
+| `elf.py` | 154 | Read a binary: its soname, its `DT_NEEDED`, its `RUNPATH`. **This is the foundation of everything Minerva claims to know.** |
+| `pkg.py` | 166 | The `.mnv.zst` archive format, and file hashing. |
+| `db.py` | 193 | The installed-package database in `/var/lib/minerva/db`. One directory per package. |
+| `recipe.py` | 170 | Parse a recipe by asking bash what it defines. |
+| `diagnose.py` | 129 | Match a failed build's output against known error shapes. Pure data + regex. |
+
+## Built on those
+
+| file | lines | needs | what it does |
+|---|---|---|---|
+| `deps.py` | 107 | elf | What one package links against, measured. |
+| `index.py` | 150 | db, elf | Which package provides which soname. |
+| `graph.py` | 381 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
+| `watch.py` | 206 | version | Ask upstream what the latest release is. |
+| `build.py` | 166 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
+| `adopt.py` | 282 | db, pkg | Take ownership of files installed by something else. |
+| `transaction.py` | 318 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
+
+## The top
+
+| file | lines | needs | what it does |
+|---|---|---|---|
+| `update.py` | 193 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
+| `cascade.py` | 144 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
+| `cli.py` | 496 | everything | Argument parsing and output. Nothing clever lives here. |
+
+## Where to look when something breaks
+
+| symptom | start here |
+|---|---|
+| a build fails | `build.py`, then the log in `/var/tmp/minerva/<pkg>-<ver>-<rel>.log` |
+| "no longer provides libfoo.so.N" | `index.py` and `transaction.py` — this guard is working as intended |
+| a package's deps look wrong | `elf.py` first. Everything downstream inherits its mistakes. |
+| an upgrade does not move the version | `update.py`. `cascade.py` rebuilds; it does **not** bump versions. |
+| a rollback left bad data | `transaction.py` — `_snapshot_db` and `_remeasure` exist because it did, once. |
+| a recipe patch stopped working | run the build and read the `prepare()` lines. A `STALE:` line means upstream fixed it. |
+
+## Two rules that keep it honest
+
+**Measured, not declared.** Minerva never trusts a recipe's claim about what a
+package needs. It reads the binaries. Every "what depends on what" answer comes
+from `elf.py`, which is why they are right even when upstream's metadata is not.
+
+**Refuse rather than guess.** If a recipe defines a phase Minerva does not run,
+it is an error, not a shrug. If a source's digest does not match, the build
+stops. The failure modes that cost the most time were all cases where Minerva
+accepted something and quietly did nothing with it.
+
+## Before you change anything
+
+    python3 /usr/lib/minerva/test_minerva.py
+
+22 tests, no framework, no dependencies. Every one is a bug that actually
+happened — if one fails, you have reintroduced something that already cost an
+evening to find.

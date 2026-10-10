@@ -1,0 +1,210 @@
+"""Minerva package archives.
+
+A built package is a compressed tar containing:
+
+    MINERVA     format marker and key=value metadata
+    MANIFEST    one record per path: kind<TAB>sha256<TAB>path
+    root/...    the file tree, rooted at /
+
+The manifest is generated from the staged tree rather than trusted from the
+recipe, so what the archive claims to contain and what it actually contains
+cannot drift apart.
+"""
+
+import hashlib
+import os
+import tarfile
+
+FORMAT = "minerva-1"
+EXT = ".mnv"
+
+KIND_FILE, KIND_DIR, KIND_LINK = "f", "d", "l"
+
+# zstd matches the rest of Athenadria, but fall back rather than fail on a
+# host whose Python lacks it.
+_MODES = [("w:zst", ".zst"), ("w:xz", ".xz"), ("w:gz", ".gz")]
+
+
+def hash_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def scan_stage(stage):
+    """Walk a staged tree and produce (kind, digest, installed_path) records."""
+    stage = stage.rstrip("/")
+    records = []
+    for dirpath, dirnames, filenames in os.walk(stage):
+        dirnames.sort()
+        for name in sorted(dirnames):
+            full = os.path.join(dirpath, name)
+            rel = "/" + os.path.relpath(full, stage)
+            if os.path.islink(full):
+                records.append((KIND_LINK, os.readlink(full), rel))
+            else:
+                records.append((KIND_DIR, "-", rel))
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            rel = "/" + os.path.relpath(full, stage)
+            if os.path.islink(full):
+                records.append((KIND_LINK, os.readlink(full), rel))
+            else:
+                records.append((KIND_FILE, hash_file(full), rel))
+    # Directories first so extraction order is sane, then files.
+    records.sort(key=lambda r: (r[0] != KIND_DIR, r[2]))
+    return records
+
+
+def _meta_blob(meta):
+    return "".join(f"{k}={meta[k]}\n" for k in sorted(meta)).encode("utf-8")
+
+
+def _manifest_blob(records):
+    return "".join(f"{k}\t{d}\t{p}\n" for k, d, p in records).encode("utf-8")
+
+
+def create(stage, meta, recipe_text, outdir):
+    """Build an archive from a staged tree. Returns the archive path."""
+    records = scan_stage(stage)
+    meta = dict(meta)
+    meta["format"] = FORMAT
+    meta["files"] = str(sum(1 for r in records if r[0] != KIND_DIR))
+
+    base = f"{meta['name']}-{meta['version']}-{meta.get('release', '1')}{EXT}"
+    os.makedirs(outdir, exist_ok=True)
+
+    last = None
+    for mode, suffix in _MODES:
+        out = os.path.join(outdir, base + suffix)
+        try:
+            with tarfile.open(out, mode) as tar:
+                _add_blob(tar, "MINERVA", _meta_blob(meta))
+                _add_blob(tar, "MANIFEST", _manifest_blob(records))
+                if recipe_text:
+                    _add_blob(tar, "RECIPE", recipe_text.encode("utf-8"))
+                tar.add(stage, arcname="root", recursive=True)
+            return out
+        except (tarfile.CompressionError, ValueError, RuntimeError) as exc:
+            last = exc
+            if os.path.exists(out):
+                os.unlink(out)
+    raise RuntimeError(f"no usable compression available: {last}")
+
+
+def _add_blob(tar, name, data):
+    import io
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mode = 0o644
+    tar.addfile(info, io.BytesIO(data))
+
+
+def _keep_mode_filter(member, dest_path):
+    """tarfile's "tar" filter, minus its stripping of setuid/setgid bits.
+
+    The "tar" filter blocks absolute paths and escapes out of the destination,
+    which is worth keeping, but it also silently clears setuid and setgid.
+    Every Minerva install went through it, so upgrading sudo, Xorg or
+    unix_chkpwd would have produced copies that cannot do their job: sudo
+    unable to become root, the desktop unable to start, every password
+    rejected. Archives are built locally from staged trees, so the modes in
+    them are the modes the recipe asked for.
+    """
+    checked = tarfile.tar_filter(member, dest_path)
+    if checked is None:
+        return None
+    return checked.replace(mode=member.mode, deep=False)
+
+
+class Archive:
+    """A built package on disk."""
+
+    def __init__(self, path):
+        self.path = path
+        self.meta = {}
+        self.records = []
+        self.recipe = None
+        self._read_headers()
+
+    def _read_headers(self):
+        with tarfile.open(self.path, "r:*") as tar:
+            for name, setter in (("MINERVA", self._set_meta),
+                                 ("MANIFEST", self._set_manifest),
+                                 ("RECIPE", self._set_recipe)):
+                try:
+                    member = tar.extractfile(name)
+                except KeyError:
+                    continue
+                if member is not None:
+                    setter(member.read().decode("utf-8", "replace"))
+        if self.meta.get("format") != FORMAT:
+            raise ValueError(f"{self.path}: not a {FORMAT} package")
+
+    def _set_meta(self, text):
+        for line in text.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                self.meta[k] = v
+
+    def _set_manifest(self, text):
+        for line in text.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                self.records.append(tuple(parts))
+
+    def _set_recipe(self, text):
+        self.recipe = text
+
+    @property
+    def name(self):
+        return self.meta.get("name")
+
+    @property
+    def fullversion(self):
+        return f"{self.meta.get('version')}-{self.meta.get('release', '1')}"
+
+    def paths(self):
+        return [p for _, _, p in self.records]
+
+    def modes(self):
+        """{installed path: st_mode} for the regular files in the payload."""
+        out = {}
+        with tarfile.open(self.path, "r:*") as tar:
+            for member in tar:
+                if member.isfile() and member.name.startswith("root/"):
+                    out["/" + member.name[len("root/"):]] = member.mode
+        return out
+
+    def extract(self, root, paths=None):
+        """Extract the payload into `root`. Returns paths written."""
+        written = []
+        wanted = None if paths is None else set(paths)
+        with tarfile.open(self.path, "r:*") as tar:
+            for member in tar:
+                if not member.name.startswith("root/"):
+                    continue
+                target = "/" + member.name[len("root/"):]
+                if not target or target == "/":
+                    continue
+                if wanted is not None and target not in wanted:
+                    continue
+                rel = member.name[len("root/"):]
+                if member.isfile():
+                    # Write beside the target, then rename over it. Writing
+                    # into the existing file fails with "Text file busy" when
+                    # it is a running program (conky, clipnotify), and a
+                    # rename is atomic: nothing ever sees a half-written file.
+                    # The running process keeps the old inode until it exits.
+                    head, tail = os.path.split(rel)
+                    tmp_rel = os.path.join(head, f".minerva-new.{os.getpid()}.{tail}")
+                    tar.extract(member.replace(name=tmp_rel, deep=False),
+                                path=root, set_attrs=True, filter=_keep_mode_filter)
+                    os.replace(os.path.join(root, tmp_rel), os.path.join(root, rel))
+                else:
+                    member.name = rel
+                    tar.extract(member, path=root, set_attrs=True, filter=_keep_mode_filter)
+                written.append(target)
+        return written

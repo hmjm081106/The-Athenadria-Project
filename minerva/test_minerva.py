@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Minerva's regression tests.
+
+Every test here is a bug that actually happened. That is the point: when you
+change something later and one of these fails, it is telling you that you have
+just reintroduced a fault someone already spent an evening finding.
+
+Run it:  python3 /usr/lib/minerva/test_minerva.py
+No test framework, no dependencies - it is a script that prints and exits 1 on
+failure, so it works on a system where nothing else is installed.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+
+sys.path.insert(0, "/usr/lib")
+from minerva import build as buildmod          # noqa: E402
+from minerva import diagnose, version          # noqa: E402
+from minerva.recipe import Recipe, RecipeError, PHASES, _MINERVA_HELPERS  # noqa: E402
+
+PASS, FAIL = [], []
+
+
+def check(name, condition, detail=""):
+    (PASS if condition else FAIL).append(name)
+    mark = "ok  " if condition else "FAIL"
+    print(f"  {mark}  {name}" + (f"\n          {detail}" if detail and not condition else ""))
+
+
+def recipe_file(body):
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "recipe")
+    with open(p, "w") as fh:
+        fh.write(textwrap.dedent(body))
+    return p
+
+
+# -- the source cache collision -----------------------------------------------
+# Three KhronosGroup repos all tag releases vulkan-sdk-<version>, so their
+# archives share a filename. Keyed on the basename they shared one cache entry
+# and vulkan-headers was built from SPIRV-Headers' source.
+print("\nsource cache")
+a = "https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz"
+b = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz"
+pa, pb = buildmod._cache_path("/cache", a), buildmod._cache_path("/cache", b)
+check("same filename from different URLs gets different cache paths", pa != pb,
+      f"both resolved to {pa}")
+check("cache path keeps the readable basename",
+      pa.endswith("vulkan-sdk-1.4.363.0.tar.gz"))
+check("the same URL is stable across calls", pa == buildmod._cache_path("/cache", a))
+
+# -- recipe phases ------------------------------------------------------------
+# prepare() was parsed and then never run, for five recipes, for as long as
+# they had existed. Nothing complained because the parser only ASKED about a
+# fixed list of names.
+print("\nrecipe phases")
+r = recipe_file("""
+    name=demo
+    version=1
+    release=1
+    prepare() { :; }
+    build() { :; }
+    stage() { :; }
+""")
+rec = Recipe(r)
+check("prepare() is seen by the parser", "prepare" in rec.functions)
+check("prepare/build/stage are the phases", set(PHASES) == {"prepare", "build", "stage"})
+
+r2 = recipe_file("""
+    name=demo
+    version=1
+    release=1
+    stage() { :; }
+    post_install() { :; }
+""")
+try:
+    Recipe(r2)
+    check("a phase Minerva cannot run is rejected", False, "post_install() was accepted")
+except RecipeError as exc:
+    check("a phase Minerva cannot run is rejected", "post_install" in str(exc))
+
+r3 = recipe_file("""
+    name=demo
+    version=1
+    release=1
+    build() { :; }
+""")
+try:
+    Recipe(r3)
+    check("a recipe with no stage() is rejected", False)
+except RecipeError:
+    check("a recipe with no stage() is rejected", True)
+
+# -- needs_patch --------------------------------------------------------------
+# A patch that silently stops applying is worse than one that fails, because
+# the build still succeeds and nobody looks.
+print("\npatch staleness")
+with tempfile.NamedTemporaryFile("w+", delete=False) as tf:
+    plog = tf.name
+script = _MINERVA_HELPERS + f"""
+export MINERVA_PATCH_LOG={plog}
+needs_patch "defect present" 'true'  && echo APPLIED_BRANCH
+needs_patch "defect gone"    'false' || echo SKIPPED_BRANCH
+"""
+proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+out = proc.stdout
+rows = [ln.split("\t") for ln in open(plog).read().splitlines() if "\t" in ln]
+os.unlink(plog)
+check("a present defect runs its patch", "APPLIED_BRANCH" in out)
+check("a fixed defect skips its patch", "SKIPPED_BRANCH" in out)
+check("an applied patch is recorded", ["APPLIED", "defect present"] in rows)
+check("a stale patch is recorded", ["STALE", "defect gone"] in rows, str(rows))
+
+# -- failure diagnosis --------------------------------------------------------
+# Verbatim lines from six real failures.
+print("\nbuild failure diagnosis")
+REAL = {
+    "wrong source tree":
+        'CMake Error: The source directory "/var/tmp/minerva/x/Vulkan-Headers-vulkan-sdk-1.4.363.0" does not exist.',
+    "meson: undefined variable":
+        'src/hardware/meson.build:91:8: ERROR: Unknown variable name "libriffcpp".',
+    "undefined macro or symbol":
+        "guide.cpp:31:28: error: 'DOSBOX_VERSION_SHORT' was not declared in this scope",
+    "meson: index out of range":
+        "meson.build:429:62: ERROR: Index 1 out of bounds of array of size 1.",
+    "missing header":
+        "../src/midi/private/fluidsynth.h:13:10: fatal error: fluidsynth.h: No such file or directory",
+    "soname still in use":
+        "failed: fmt 12.2.0-1 no longer provides libfmt.so.11, which 1 package(s) still load:",
+}
+for expected, line in REAL.items():
+    hits = diagnose.diagnose(line)
+    check(f"recognises: {expected}", hits and hits[0][0] == expected,
+          f"got {hits[0][0] if hits else 'nothing'}")
+check("clean output produces no false diagnosis",
+      diagnose.diagnose("[42/99] Compiling C++ object foo.cpp.o") == [])
+
+# -- version comparison -------------------------------------------------------
+print("\nversion comparison")
+check("12.2.0 is newer than 11.2.0", version.newer("12.2.0", "11.2.0"))
+check("1.4.363.0 is newer than 1.4.357.0", version.newer("1.4.363.0", "1.4.357.0"))
+check("equal versions are not newer", not version.newer("1.0", "1.0"))
+check("2.56.0 is newer than 2.55.0", version.newer("2.56.0", "2.55.0"))
+
+
+# -- backing up through a symlinked directory ---------------------------------
+# /usr/lib64 is a symlink to /usr/lib here, so a package can carry both
+# spellings of one file. Taking the path literally recreated /usr/lib64 as a
+# symlink inside the rollback tree and then failed to mkdir under it - killing
+# an install with a FileExistsError traceback.
+print("\nrollback paths")
+import os as _os
+from minerva.transaction import Transaction   # noqa: E402
+
+_root = tempfile.mkdtemp()
+_os.makedirs(_os.path.join(_root, "usr", "lib", "cmake"))
+_os.symlink("lib", _os.path.join(_root, "usr", "lib64"))
+_os.makedirs(_os.path.join(_root, "var", "lib", "minerva", "db"), exist_ok=True)
+
+try:
+    _t = Transaction(root=_root)
+    a = _t._backup_for("/usr/lib64/cmake/x.cmake")
+    b = _t._backup_for("/usr/lib/cmake/x.cmake")
+    check("both spellings of a symlinked dir map to one backup slot", a == b,
+          f"{a}\n          != {b}")
+    check("the backup path contains no lib64 component", "lib64" not in a, a)
+except Exception as exc:                                     # noqa: BLE001
+    check("both spellings of a symlinked dir map to one backup slot", False, repr(exc))
+    check("the backup path contains no lib64 component", False, repr(exc))
+
+# -- summary ------------------------------------------------------------------
+print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
+if FAIL:
+    for name in FAIL:
+        print(f"  FAILED: {name}")
+    sys.exit(1)

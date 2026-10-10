@@ -1,0 +1,213 @@
+"""Building a package from a recipe.
+
+Fetch -> verify -> extract -> prepare() -> build() -> stage() -> archive.
+
+Sources are verified against their recorded digests before anything is
+unpacked, and a build never writes to the live system: stage() installs into a
+staging directory which becomes the package root.
+"""
+
+import hashlib
+import os
+import shutil
+import tarfile
+import urllib.request
+import zipfile
+
+from . import diagnose, pkg
+from .recipe import Recipe, RecipeError
+
+CACHE = "/var/cache/minerva/sources"
+WORK = "/var/tmp/minerva"
+OUTDIR = "/var/cache/minerva/packages"
+
+
+def _is_url(s):
+    return "://" in s
+
+
+def _cache_path(cache, src):
+    """Where a source is cached. Keyed on the whole URL, not the filename.
+
+    Upstreams that name a release archive after the tag collide otherwise:
+    every KhronosGroup repo tagged vulkan-sdk-<version> downloads under the
+    same name, and the first one fetched would be served to the rest. The
+    short digest separates them; the readable basename is kept underneath it.
+    """
+    base = os.path.basename(src.split("?")[0])
+    key = hashlib.sha256(src.encode("utf-8")).hexdigest()[:12]
+    return os.path.join(cache, key, base)
+
+
+def fetch(recipe, cache=CACHE, say=print, verify=True):
+    """Download or copy every source, verifying digests. Returns local paths.
+
+    `verify=False` is for version bumps only: the recipe still carries the
+    previous release's digest, so there is nothing to check against yet. The
+    digest is recorded from what arrives and enforced on the subsequent build.
+    """
+    os.makedirs(cache, exist_ok=True)
+    sums = recipe.sha256 if verify else []
+    local = []
+    for i, src in enumerate(recipe.sources):
+        want = sums[i] if i < len(sums) else None
+        dest = _cache_path(cache, src)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if _is_url(src):
+            # A bump has no digest to check yet, so a cached file cannot be
+            # trusted to be the release being bumped to - fetch it again.
+            stale = not verify
+            if stale or not os.path.isfile(dest) or (want and pkg.hash_file(dest) != want):
+                say(f"  fetching {os.path.basename(dest)}")
+                tmp = dest + ".part"
+                with urllib.request.urlopen(src, timeout=120) as r, open(tmp, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                os.replace(tmp, dest)
+        else:
+            origin = src if os.path.isabs(src) else os.path.join(recipe.dir, src)
+            if not os.path.isfile(origin):
+                raise RecipeError(f"{recipe.name}: source not found: {src}")
+            shutil.copy2(origin, dest)
+
+        if want:
+            got = pkg.hash_file(dest)
+            if got != want:
+                raise RecipeError(
+                    f"{recipe.name}: digest mismatch for {os.path.basename(dest)}\n"
+                    f"    expected {want}\n    got      {got}")
+        local.append(dest)
+    return local
+
+
+def unpack(paths, workdir, say=print):
+    for path in paths:
+        name = os.path.basename(path)
+        try:
+            if tarfile.is_tarfile(path):
+                say(f"  unpacking {name}")
+                with tarfile.open(path) as tar:
+                    tar.extractall(workdir, filter="tar")
+                continue
+            if zipfile.is_zipfile(path):
+                say(f"  unpacking {name}")
+                with zipfile.ZipFile(path) as z:
+                    z.extractall(workdir)
+                continue
+        except (tarfile.TarError, zipfile.BadZipFile) as exc:
+            raise RecipeError(f"cannot unpack {name}: {exc}") from exc
+        shutil.copy2(path, os.path.join(workdir, name))
+
+
+
+
+def _report_patches(patchlog, say):
+    """Say which recipe patches applied, and which no longer needed to.
+
+    A STALE line is the useful one: the defect that patch exists for is gone,
+    so it is now either dead weight or actively overwriting something upstream
+    has fixed.
+    """
+    try:
+        with open(patchlog, encoding="utf-8") as fh:
+            rows = [ln.rstrip("\n").split("\t", 1) for ln in fh if "\t" in ln]
+    except OSError:
+        return
+    for state, label in rows:
+        if state == "APPLIED":
+            say(f"    patched: {label}")
+        else:
+            say(f"    STALE:   {label}")
+            say(f"             the defect is gone - upstream looks fixed, "
+                f"so this patch can probably be removed")
+
+
+def build(recipe_path, outdir=OUTDIR, workroot=WORK, keep=False, say=print):
+    """Build a recipe. Returns the path of the archive produced."""
+    recipe = Recipe(recipe_path)
+    tag = f"{recipe.name}-{recipe.version}-{recipe.release}"
+    workdir = os.path.join(workroot, tag)
+    stage = os.path.join(workdir, ".stage")
+
+    shutil.rmtree(workdir, ignore_errors=True)
+    os.makedirs(stage, exist_ok=True)
+
+    say(f"building {tag}")
+    sources = fetch(recipe, say=say)
+    unpack(sources, workdir, say=say)
+
+    logpath = os.path.join(workroot, f"{tag}.log")
+    patchlog = os.path.join(workroot, f"{tag}.patches")
+    os.makedirs(workroot, exist_ok=True)
+    try:
+        os.remove(patchlog)
+    except OSError:
+        pass
+    try:
+        with open(logpath, "w", encoding="utf-8") as log:
+            if "prepare" in recipe.functions:
+                say("  prepare()")
+                recipe.run("prepare", workdir, stage, log=log, patch_log=patchlog)
+                _report_patches(patchlog, say)
+            if "build" in recipe.functions:
+                say("  build()")
+                recipe.run("build", workdir, stage, log=log)
+            say("  stage()")
+            recipe.run("stage", workdir, stage, log=log)
+    except RecipeError:
+        # Name the CLASS of failure. The exception already carries the tail;
+        # this reads the whole log, where the first error usually is.
+        try:
+            with open(logpath, encoding="utf-8") as fh:
+                diagnose.report(fh.read(), say=say)
+        except OSError:
+            pass
+        raise
+
+    if not any(os.scandir(stage)):
+        raise RecipeError(f"{recipe.name}: stage() produced no files")
+
+    # The info directory index is shared by every package with info pages and
+    # is regenerated by install-info, so no package may own it. gpgme 2.2.0
+    # was refused because `which` already claimed it.
+    info_dir = os.path.join(stage, "usr/share/info/dir")
+    if os.path.isfile(info_dir):
+        os.unlink(info_dir)
+
+    _lint(recipe, stage, say)
+
+    archive = pkg.create(stage, recipe.metadata(), recipe.text, outdir)
+    say(f"  {os.path.basename(archive)}")
+    if not keep:
+        shutil.rmtree(workdir, ignore_errors=True)
+    return archive
+
+
+def _lint(recipe, stage, say):
+    """Reject staged trees with defects this system has actually suffered."""
+    problems = []
+
+    # Config under /usr/etc means the build ignored --sysconfdir=/etc. Six
+    # packages on this system did exactly that, so edits to /etc are silently
+    # ignored by bluez, cups and others.
+    stray = os.path.join(stage, "usr/etc")
+    if os.path.isdir(stray):
+        problems.append("installs configuration into /usr/etc "
+                        "(pass --sysconfdir=/etc)")
+
+    # A shared library with no headers and no pkg-config file cannot be built
+    # against - that is how libx264 became unusable here.
+    libdir = os.path.join(stage, "usr/lib")
+    if os.path.isdir(libdir):
+        shared = [f for f in os.listdir(libdir) if ".so" in f]
+        if shared:
+            has_headers = os.path.isdir(os.path.join(stage, "usr/include"))
+            has_pc = os.path.isdir(os.path.join(libdir, "pkgconfig"))
+            if not has_headers and not has_pc and "nodev" not in recipe.arrays["options"]:
+                noun = "library" if len(shared) == 1 else "libraries"
+                problems.append(
+                    f"ships {len(shared)} shared {noun} but no headers or "
+                    ".pc file (add options=(nodev) if intended)")
+
+    if problems:
+        raise RecipeError(recipe.name + ": " + "; ".join(problems))
+    say("  lint ok")
