@@ -15,3 +15,17 @@ out through a generated script run under `sudo`.
 ## Tests
 
     python3 minerva/test_minerva.py
+
+## bin/
+
+| tool | what it does |
+|---|---|
+| `athenadria-drivers` | Reports CPU/GPU hardware and checks each vendor's driver stack on four layers: kernel config, firmware, mesa, Vulkan. `--cpu`/`--gpu`/`--family` plan for a machine you are not sitting at. |
+| `athenadria-install` | Guided installer in the shape of archinstall. Driver detection and the install refusal logic are real; disk stages are marked not-implemented and refuse to run. `--preview` renders every screen without reading input. |
+
+### Why four layers
+
+On a from-source distro "AMD GPU: supported" is four independent claims —
+hardware present, kernel module built, firmware on disk, and mesa compiled
+with that gallium/Vulkan driver. Two of those are build-time and cannot be
+fixed by installing anything, so each is checked and reported separately.
