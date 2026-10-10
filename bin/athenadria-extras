@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Stage 2b: install the software no Minerva package contains.
+
+    athenadria-extras --plan          what it would install, and why
+    athenadria-extras --apply         install it (needs root)
+    athenadria-extras --with-ollama   include the 4.9 GiB of model weights
+
+Steam and GIMP are flatpaks, so stage 2 installs neither. Without this stage
+an install has Firefox and LibreOffice but no Steam, and the Code and Etcher
+launchers are missing from the menu.
+
+--plan is the default, and --apply is the only thing that writes.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_extras as X  # noqa: E402
+
+
+def human(n):
+    return f"{n / 2 ** 30:.2f} GiB" if n >= 2 ** 30 else f"{n / 2 ** 20:.1f} MiB"
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true",
+                      help="show what would be installed (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="actually copy into the target")
+    ap.add_argument("--target", default=X.TARGET)
+    ap.add_argument("--source-root", default="/")
+    ap.add_argument("--with-ollama", action="store_true",
+                    help="include /var/lib/ollama, the qwen3:8b weights "
+                         "(4.9 GiB). Without it ollama downloads on demand.")
+    args = ap.parse_args()
+
+    try:
+        entries, problems = X.plan(source_root=args.source_root,
+                                   include_optional=args.with_ollama)
+    except Exception as exc:                      # noqa: BLE001
+        sys.exit(f"athenadria-extras: {exc}")
+
+    if problems:
+        print("a tree marked \"whole\" has files a package owns, which means "
+              "the\nmode is wrong for it and a copy would replace a package's "
+              "file:\n")
+        for path, hits in problems.items():
+            print(f"  {path}")
+            for h in hits:
+                print(f"      {h}")
+        return 1
+
+    total = sum(b for _t, _p, b, _s in entries)
+    files = sum(len(p) for _t, p, _b, _s in entries)
+    skipped = sum(len(s) for _t, _p, _b, s in entries)
+
+    print(f"target       {args.target}")
+    print(f"to install   {files} files, {human(total)}\n")
+    for tree, paths, b, _s in entries:
+        print(f"  {tree.path}")
+        print(f"      {len(paths)} files, {human(b)}")
+        print(f"      {tree.why}")
+    if skipped:
+        print(f"\n{skipped} path(s) excluded as machine identity or scratch:")
+        for tree, _p, _b, sk in entries:
+            for path, why in sk[:4]:
+                print(f"    {path}\n        {why}")
+    if not args.with_ollama:
+        print("\n/var/lib/ollama is NOT included: 4.9 GiB of model weights.")
+        print("Pass --with-ollama to install them, so Alpaca works with no "
+              "network.")
+
+    if not args.apply:
+        print(f"\nafterwards, in the target:")
+        for argv in X.post_install_commands(args.target):
+            print(f"    {' '.join(argv)}")
+        print("\nNothing has been written.")
+        return 0
+
+    # -- from here on it writes --
+    if os.geteuid() != 0:
+        sys.exit("--apply needs root")
+    try:
+        X.check_target(args.target)
+    except X.ExtrasError as exc:
+        sys.exit(f"athenadria-extras: {exc}")
+
+    print(f"\ncopying into {args.target}\n")
+    try:
+        X.install(entries, target=args.target, source_root=args.source_root,
+                  dry_run=False, say=print)
+    except X.ExtrasError as exc:
+        sys.exit(f"\nathenadria-extras: {exc}")
+
+    print("\nreconciling what was copied")
+    import subprocess
+    for argv in X.post_install_commands(args.target):
+        p = subprocess.run(argv, capture_output=True, text=True)
+        print(f"  {'ok  ' if p.returncode == 0 else 'rc=' + str(p.returncode)}"
+              f"  {' '.join(argv)}")
+        if p.returncode != 0 and p.stderr.strip():
+            print(f"       {p.stderr.strip().splitlines()[0]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

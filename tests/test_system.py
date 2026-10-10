@@ -289,8 +289,8 @@ f.close()
 print("\napply writes what the plan said")
 f = Fixture()
 f.write_home(".config/i3/config", "bar { }\n")
-actions = S.plan("LUKS-U", "ROOT-U", "ESP-U", "SWAP-U",
-                 source_root=f.src, source_home=f.home)
+actions, excluded = S.plan("LUKS-U", "ROOT-U", "ESP-U", "SWAP-U",
+                           source_root=f.src, source_home=f.home)
 done = S.apply(actions, target=f.target, dry_run=False)
 check("every action ran", done == len(actions), f"{done} of {len(actions)}")
 check("fstab names the root UUID", "ROOT-U" in f.target_text("/etc/fstab"))
@@ -328,6 +328,103 @@ check("the i3 config reached the target home",
 check("applying twice is not an error",
       S.apply(actions, target=f.target, dry_run=False) == len(actions))
 f.close()
+
+# --------------------------------------------------------------- the sweep --
+# The first version of this module hand-listed 8 /etc files and missed 186,
+# among them every one that fixes a real bug. A hand-list fails silently; a
+# sweep with explicit exclusions fails safe.
+print("\nthe /etc sweep")
+check("ssh host keys are never copied",
+      all(S.ETC_NEVER.search(f"/etc/ssh/ssh_host_{k}_key")
+          and S.ETC_NEVER.search(f"/etc/ssh/ssh_host_{k}_key.pub")
+          for k in ("rsa", "ed25519", "ecdsa", "mldsa44_ed25519")))
+check("but the rest of /etc/ssh is",
+      not S.ETC_NEVER.search("/etc/ssh/ssh_config")
+      and not S.ETC_NEVER.search("/etc/ssh/moduli"))
+check("the shadow backups are not copied",
+      all(S.ETC_NEVER.search(f"/etc/{n}-")
+          for n in ("passwd", "group", "shadow", "gshadow")))
+check("the runtime lock is not copied", S.ETC_NEVER.search("/etc/.pwd.lock"))
+check("the generated hwdb is not copied",
+      S.ETC_NEVER.search("/etc/udev/hwdb.bin"))
+check("the VPN's mutable session state is not copied",
+      S.ETC_NEVER.search("/etc/opt/ivpn/mutable/settings.json"))
+check("editor leftovers are not copied",
+      S.ETC_NEVER.search("/etc/tlp.conf.bak-audiofix2")
+      and S.ETC_NEVER.search("/etc/profile.pre-profiled"))
+# The one exclusion that was wrong, and why it is not there any more.
+check("the CA bundle IS copied: nothing on this system can rebuild it",
+      not S.ETC_NEVER.search("/etc/ssl/certs/ca-certificates.crt"))
+check("the files that fix real bugs are not excluded",
+      not any(S.ETC_NEVER.search(p) for p in (
+          "/etc/modprobe.d/snd-hda-power.conf",
+          "/etc/modprobe.d/nvidia.conf",
+          "/etc/vulkan/icd.d/nvidia_icd.json",
+          "/etc/pam.d/i3lock",
+          "/etc/sysctl.d/99-athenadria-hardening.conf",
+          "/etc/udev/rules.d/90-athenadria-platform-profile.rules")))
+
+print("\nthe sweep does not fight the explicit actions")
+f = Fixture()
+f.write_src("/etc/modprobe.d/snd-hda-power.conf", "options snd_hda_intel power_save=0\n")
+f.write_src("/etc/fstab", "THE SOURCE MACHINE'S OWN FSTAB - MUST NOT TRAVEL\n")
+f.write_src("/etc/ssh/ssh_host_rsa_key", "PRIVATE\n")
+f.write_src("/etc/ssl/certs/ca-certificates.crt", "the CA bundle\n")
+explicit = S.etc_actions("L", "R", "E", "S", source_root=f.src)
+swept, excluded = S.etc_sweep(f.src, {a.path for a in explicit})
+spaths = {a.path for a in swept}
+check("a file only the sweep knows about is picked up",
+      "/etc/modprobe.d/snd-hda-power.conf" in spaths, str(sorted(spaths)))
+check("fstab is NOT swept: the explicit action generates it",
+      "/etc/fstab" not in spaths, str(sorted(spaths)))
+check("the ssh host key is excluded", "/etc/ssh/ssh_host_rsa_key" not in spaths)
+check("and the exclusion is reported",
+      any("ssh_host_rsa_key" in p for p, _ in excluded), str(excluded))
+check("the CA bundle is swept",
+      "/etc/ssl/certs/ca-certificates.crt" in spaths, str(sorted(spaths)))
+check("passwd is not swept either: it is an explicit copy",
+      "/etc/passwd" not in spaths)
+
+actions, excluded = S.plan("L", "R", "E", "S",
+                           source_root=f.src, source_home=f.home)
+S.apply(actions, target=f.target, dry_run=False)
+check("the swept file lands in the target",
+      os.path.exists(f.target_path("/etc/modprobe.d/snd-hda-power.conf")))
+check("the target's fstab is the GENERATED one, not the source's",
+      "MUST NOT TRAVEL" not in f.target_text("/etc/fstab")
+      and "ROOT-U" not in f.target_text("/etc/fstab"))
+check("no ssh host key reached the target",
+      not os.path.exists(f.target_path("/etc/ssh/ssh_host_rsa_key")))
+f.close()
+
+print("\na swept file keeps its own permissions")
+f = Fixture()
+src = f.write_src("/etc/opt/thing/private.conf", "sensitive\n")
+os.chmod(src, 0o600)
+f.write_src("/etc/opt/thing/public.conf", "fine\n")
+swept, _ = S.etc_sweep(f.src, set())
+S.apply([a for a in swept if "thing" in a.path], target=f.target,
+        dry_run=False)
+check("a 0600 source file is still 0600 in the target",
+      stat.S_IMODE(os.lstat(
+          f.target_path("/etc/opt/thing/private.conf")).st_mode) == 0o600,
+      oct(stat.S_IMODE(os.lstat(
+          f.target_path("/etc/opt/thing/private.conf")).st_mode)))
+check("forcing 0644 on a sweep would have widened it",
+      stat.S_IMODE(os.lstat(
+          f.target_path("/etc/opt/thing/public.conf")).st_mode) == 0o644)
+f.close()
+
+print("\nwhat the exclusions oblige the installer to regenerate")
+cmds = S.post_install_commands("/mnt/x")
+check("the SSH host keys are regenerated, or sshd will not start",
+      any("ssh-keygen" in c for c in cmds), str(cmds))
+check("with -A, which makes every type the config asks for",
+      any("-A" in c for c in cmds), str(cmds))
+check("the hwdb is rebuilt",
+      any("systemd-hwdb" in c for c in cmds), str(cmds))
+check("every command runs inside the target",
+      all(c[:2] == ["chroot", "/mnt/x"] for c in cmds), str(cmds))
 
 print("\nrefusing a target stage 2 has not filled")
 f = Fixture()

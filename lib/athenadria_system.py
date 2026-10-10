@@ -56,8 +56,15 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+# The sweep asks the database what it owns, so this module needs Minerva.
+# Finding it is this module's job, not the caller's: a test that imported
+# only lib/ failed here with ModuleNotFoundError.
+REPO = os.path.join(HERE, "..")
+if REPO not in sys.path:
+    sys.path.insert(0, REPO)
 
 import athenadria_disk as D  # noqa: E402
+from minerva import db as mdb  # noqa: E402
 
 TARGET = "/mnt/athenadria"
 HOSTNAME = "athenadria"
@@ -79,6 +86,28 @@ COPY_ETC = (
     "/etc/shells",
     "/etc/login.defs",
 )
+
+# Everything else under /etc that no package owns gets swept up, because
+# hand-listing it was not safe: the first version of this module named 8
+# files and missed 186, among them the ones that fix real bugs -
+# /etc/modprobe.d/snd-hda-power.conf (the speaker static),
+# /etc/vulkan/nvidia_icd.json (without which Vulkan finds no driver),
+# /etc/pam.d/i3lock (without which the lock screen cannot authenticate).
+# A sweep with explicit exclusions fails safe; a hand-list fails silent.
+ETC_NEVER = re.compile(
+    r"(/etc/ssh/ssh_host_[^/]*"        # this machine's SSH identity
+    r"|/etc/\.pwd\.lock"               # a runtime lock
+    r"|/etc/(passwd|group|shadow|gshadow)-?$"   # written, or their backups
+    r"|/etc/machine-id"
+    r"|/etc/udev/hwdb\.bin"            # generated; systemd-hwdb rebuilds it
+    r"|/etc/opt/ivpn/mutable/"         # VPN session state, mode 0600
+    # /etc/ssl/certs is deliberately NOT here. It looks regenerated, and on
+    # most distributions it is - but this system has no update-ca-certificates
+    # and no make-ca, so ca-certificates.crt is unowned and nothing can
+    # rebuild it. Excluding it would leave the install with no CA bundle and
+    # every HTTPS client failing.
+    r"|\.bak[^/]*$|\.pre-[^/]*$|\.orig$|~$"
+    r"|/__pycache__/|\.pyc$)")
 
 # Under the installing user's home. An allowlist, for the reason in the
 # docstring. These are the desktop and application configs that make the
@@ -347,6 +376,60 @@ def etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid=None,
     return out
 
 
+def etc_sweep(source_root="/", handled=(), never=ETC_NEVER):
+    """Every unowned file under /etc that the explicit actions do not cover.
+
+    Returns (actions, excluded). Asks the database what it owns, so a file a
+    package installs is never copied over itself.
+    """
+    database = mdb.Database(source_root)
+    owned = set()
+    for name in database.names():
+        entry = database.get(name)
+        if entry is not None:
+            owned.update(entry.paths())
+
+    base = os.path.join(source_root, "etc") if source_root != "/" else "/etc"
+    handled = set(handled)
+    actions, excluded = [], []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        names = filenames + [d for d in dirnames
+                             if os.path.islink(os.path.join(dirpath, d))]
+        for name in names:
+            full = os.path.join(dirpath, name)
+            shown = "/" + os.path.relpath(full, source_root) \
+                if source_root != "/" else full
+            if shown in owned or shown in handled:
+                continue
+            if never.search(shown):
+                excluded.append((shown, "machine identity, runtime state or "
+                                        "regenerated"))
+                continue
+            actions.append(Action("copy", shown, source=full, mode=None,
+                                  why="unowned /etc file, swept"))
+    actions.sort(key=lambda a: a.path)
+    return actions, excluded
+
+
+def post_install_commands(target=TARGET):
+    """What must run in the target because stage 3 deliberately left it out.
+
+    Each line here is the other half of an exclusion: a file not copied has
+    to be created, or the thing that needed it is broken. SSH host keys are
+    the clearest - excluding them is right, and without `ssh-keygen -A` the
+    target's sshd will not start at all.
+    """
+    return [
+        # 8 host key files were excluded. Without new ones, sshd refuses to
+        # start; with copied ones, every install shares an identity.
+        ["chroot", target, "ssh-keygen", "-A"],
+        # hwdb.bin was excluded as generated. Without it, udev has no
+        # hardware database and key remapping quietly stops working.
+        ["chroot", target, "systemd-hwdb", "update"],
+    ]
+
+
 def skeleton_sources(source_home, names=HOME_SKELETON):
     """Which allowlisted paths actually exist in `source_home`."""
     present, absent = [], []
@@ -402,18 +485,27 @@ def home_actions(source_home, target_home=None, names=HOME_SKELETON):
         out.append(Action(kind, os.path.join(target_home, rel), source=full,
                           why="the desktop configuration no package owns"))
     out.append(Action("chown", target_home, owner=(USER_UID, USER_GID),
-                      why=f"uid {USER_UID} is what the package files use"))
+                      why=f"create the home if the skeleton did not, and give "
+                          f"it uid {USER_UID}, which the package files use"))
     return out
 
 
 def plan(luks_uuid, root_uuid, esp_uuid, swap_uuid=None, source_root="/",
          source_home=None, **kw):
-    """Every action stage 3 would take. Reads only; writes nothing."""
+    """Every action stage 3 would take, and what it refused to copy.
+
+    Returns (actions, excluded). Reads only; writes nothing.
+    """
     source_home = source_home or os.path.join(source_root, "home", USERNAME)
     actions = etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid,
                           source_root=source_root, **kw)
+    # The sweep must not re-copy anything the explicit actions already write,
+    # or a generated /etc/fstab would be overwritten by the source's own.
+    handled = {a.path for a in actions}
+    swept, excluded = etc_sweep(source_root, handled)
+    actions += swept
     actions += home_actions(source_home)
-    return actions
+    return actions, excluded
 
 
 # -------------------------------------------------------------- the writer --
@@ -468,9 +560,15 @@ def apply(actions, target=TARGET, dry_run=True, say=None,
             if a.mode is not None:
                 os.chmod(dest, a.mode)
         elif a.kind == "copy":
-            shutil.copy2(a.source, dest)
-            if a.mode is not None:
-                os.chmod(dest, a.mode)
+            if os.path.islink(a.source):
+                os.symlink(os.readlink(a.source), dest)
+            else:
+                shutil.copy2(a.source, dest)
+                # mode=None means keep what the source has. /etc/sudoers is
+                # 0440 and /etc/opt files are 0600; forcing 0644 on a sweep
+                # would quietly widen permissions across 186 files.
+                if a.mode is not None:
+                    os.chmod(dest, a.mode)
         elif a.kind == "tree":
             def ignore(dirpath, names):
                 return [n for n in names
@@ -484,6 +582,10 @@ def apply(actions, target=TARGET, dry_run=True, say=None,
             os.symlink(a.content, dest)
         elif a.kind == "chown":
             uid, gid = a.owner
+            # The home directory itself must exist even when the skeleton is
+            # empty: an account whose home is missing cannot log in to a
+            # desktop, and makedirs above only created its parent.
+            os.makedirs(dest, exist_ok=True)
             for dirpath, dirnames, filenames in os.walk(dest):
                 for n in dirnames + filenames:
                     p = os.path.join(dirpath, n)

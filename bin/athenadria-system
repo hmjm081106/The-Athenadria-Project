@@ -101,12 +101,12 @@ def main():
                  "--root-uuid and --esp-uuid")
 
     try:
-        actions = S.plan(u["luks"], u["root"], u["esp"], u["swap"],
-                         source_root=args.source_root,
-                         source_home=source_home,
-                         vg=args.vg, luks_name=args.luks_name,
-                         timezone=args.timezone, keymap=args.keymap,
-                         locale=args.locale)
+        actions, excluded = S.plan(u["luks"], u["root"], u["esp"], u["swap"],
+                                   source_root=args.source_root,
+                                   source_home=source_home,
+                                   vg=args.vg, luks_name=args.luks_name,
+                                   timezone=args.timezone, keymap=args.keymap,
+                                   locale=args.locale)
     except S.SystemError_ as exc:
         sys.exit(f"athenadria-system: {exc}")
 
@@ -120,6 +120,10 @@ def main():
         print(f"keymap      {args.keymap}\n")
         S.apply(actions, target=args.target, dry_run=True, say=print)
         print(f"\n{len(actions)} actions. Nothing has been written.")
+        if excluded:
+            print(f"\n{len(excluded)} /etc file(s) deliberately NOT copied:")
+            for path, why in excluded:
+                print(f"    {path}\n        {why}")
         if suspect:
             print(f"\nWARNING: {len(suspect)} file(s) in the home skeleton "
                   f"look like secrets.\n--apply will refuse. Run --audit.")
@@ -137,6 +141,9 @@ def main():
     except S.SystemError_ as exc:
         sys.exit(f"athenadria-system: {exc}")
 
+    if excluded:
+        print(f"{len(excluded)} /etc file(s) will not be copied "
+              f"(machine identity or runtime state)\n")
     print(f"writing the system identity into {args.target}\n")
     done = S.apply(actions, target=args.target, dry_run=False, say=print)
     print(f"\n{done} actions applied")
