@@ -14,7 +14,7 @@ import tarfile
 import urllib.request
 import zipfile
 
-from . import diagnose, pkg
+from . import diagnose, elf, pkg
 from .recipe import Recipe, RecipeError
 
 CACHE = "/var/cache/minerva/sources"
@@ -214,6 +214,45 @@ def _lint(recipe, stage, say):
                     f"ships {len(shared)} shared {noun} but no headers or "
                     ".pc file (add options=(nodev) if intended)")
 
+    # A RUNPATH pointing into the build tree makes a binary that works on the
+    # machine that built it and nowhere else. It happens whenever a package is
+    # built against dependencies in a scratch prefix instead of installed ones,
+    # which is the only way to build a new dependency chain without root.
+    leaked = _leaked_runpaths(stage)
+    if leaked:
+        shown = ", ".join(sorted(leaked)[:3])
+        problems.append(f"{len(leaked)} file(s) carry a RUNPATH into the "
+                        f"build tree ({shown})")
+
     if problems:
         raise RecipeError(recipe.name + ": " + "; ".join(problems))
     say("  lint ok")
+
+
+def _leaked_runpaths(stage):
+    """Staged files whose RUNPATH names a directory that will not exist.
+
+    Only absolute entries are judged. `$ORIGIN`-relative ones are correct by
+    construction, and a path under /usr, /lib or /opt is a real install
+    location. Anything else - the stage itself, /var/tmp/minerva, a scratch
+    prefix under /tmp or /home - is a reference to the build machine.
+    """
+    bad = set()
+    for root, _dirs, files in os.walk(stage):
+        for name in files:
+            path = os.path.join(root, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                binary = elf.read(path)
+            except Exception:
+                continue          # not an ELF, or unreadable: not our business
+            if binary is None:
+                continue
+            for entry in getattr(binary, "runpath", ()) or ():
+                if not entry.startswith("/"):
+                    continue
+                if entry.split("/")[1] in ("usr", "lib", "lib64", "opt"):
+                    continue
+                bad.add("/" + os.path.relpath(path, stage))
+    return bad

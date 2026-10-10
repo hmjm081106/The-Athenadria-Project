@@ -24,7 +24,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
-from minerva import db, deps, elf, graph, index, pkg, version  # noqa: E402
+from minerva import build, db, deps, elf, graph, index, pkg, version  # noqa: E402
 
 PASS = FAIL = 0
 
@@ -564,6 +564,41 @@ for argv, why in ((["nosuchcommand"], "an unknown subcommand"),
         check(f"{why} is rejected", False)
     except SystemExit as exc:
         check(f"{why} is rejected", exc.code != 0, str(exc.code))
+
+print("\nbuild lint: a RUNPATH into the build tree")
+
+# Built, not faked: the point is what the linker really records, and a
+# hand-written ELF would only prove the test's own assumptions.
+_cc = shutil.which("gcc")
+if not _cc:
+    check("gcc present to build the lint fixtures", False, "no gcc")
+else:
+    _d = tempfile.mkdtemp(prefix="minerva-lint-")
+    try:
+        _lib = os.path.join(_d, "usr", "lib")
+        os.makedirs(_lib)
+        _src = os.path.join(_d, "f.c")
+        with open(_src, "w") as fh:
+            fh.write("int f(void){return 1;}\n")
+        for _name, _extra in (("bad",  ["-Wl,-rpath,/tmp/scratch-prefix/lib"]),
+                              ("good", ["-Wl,-rpath,/usr/lib/athenadria"]),
+                              ("none", [])):
+            subprocess.run([_cc, "-shared", "-fPIC", "-o",
+                            os.path.join(_lib, f"lib{_name}.so"), _src] + _extra,
+                           check=True, capture_output=True)
+        _leaks = build._leaked_runpaths(_d)
+        check("a RUNPATH into a scratch prefix is caught",
+              _leaks == {"/usr/lib/libbad.so"}, repr(_leaks))
+        check("a RUNPATH under /usr is not a leak",
+              "/usr/lib/libgood.so" not in _leaks)
+        check("a file with no RUNPATH is not a leak",
+              "/usr/lib/libnone.so" not in _leaks)
+    finally:
+        shutil.rmtree(_d, ignore_errors=True)
+
+check("a tree with no ELF files at all yields no leaks",
+      build._leaked_runpaths(tempfile.mkdtemp(prefix="minerva-empty-")) == set())
+
 
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

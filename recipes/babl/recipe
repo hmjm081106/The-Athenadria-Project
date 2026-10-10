@@ -1,0 +1,31 @@
+name=babl
+version=0.1.128
+release=1
+summary="Pixel format conversion library, the colour engine under GEGL and GIMP"
+homepage=https://gegl.org/babl/
+license="LGPL-3.0-or-later"
+
+sources=(https://download.gimp.org/pub/babl/0.1/babl-${version}.tar.xz)
+sha256=(e676507b421d414d49db8627415dc1eadbd787536baa7d6fe94a1f1971cbe73e)
+watch=index:https://download.gimp.org/pub/babl/0.1/
+
+# GIMP 3.2.6 requires babl >= 0.1.118 (meson.build: babl_minver).
+#
+# -Dwith-lcms=disabled is deliberate and not a workaround: athenadria-base ships
+# liblcms2.so with no headers and no .pc file, so an "auto" setting would
+# silently resolve differently once lcms2-dev is installed. GIMP links lcms2
+# itself; babl does not need it.
+
+build() {
+    # -Dwith-docs=false: the docs build wants graphviz and w3m, which are not
+    # installed and which nothing else needs.
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dwith-docs=false \
+        -Dwith-lcms=disabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}
