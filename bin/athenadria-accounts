@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Stage 5 of the Athenadria installer: passwords, and Timeshift's disk.
+
+    athenadria-accounts --plan      what it would do
+    athenadria-accounts --apply     do it (needs root; prompts for passwords)
+    athenadria-accounts --verify    check an installed target is usable
+    athenadria-accounts --state     which accounts are locked
+
+Stage 3 locked every account, so until this runs the target boots and nobody
+can log in. This unlocks root and athenadriauser and leaves the rest locked.
+
+Passwords are typed here, at the machine, and go straight into chpasswd
+inside the target. Nothing stores, logs or echoes them.
+"""
+
+import argparse
+import getpass
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_accounts as A  # noqa: E402
+
+MIN_LENGTH = 1          # a policy choice, not a security claim: see below
+
+
+def ask(user):
+    """Prompt twice for one account's password, and return it once.
+
+    Returned, not stored: the caller hands it straight to chpasswd and drops
+    it. Typed twice because a mistyped root password on a fresh install is
+    discovered at the login prompt, with no way in.
+    """
+    while True:
+        first = getpass.getpass(f"    password for {user}: ")
+        if not first:
+            print("    empty - an empty password field means no password is "
+                  "needed. Try again.")
+            continue
+        if len(first) < MIN_LENGTH:
+            print(f"    too short; at least {MIN_LENGTH} characters.")
+            continue
+        again = getpass.getpass(f"    retype it: ")
+        if first != again:
+            print("    they do not match. Try again.")
+            continue
+        return first
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true",
+                      help="show what would happen (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="prompt for passwords and set them")
+    mode.add_argument("--verify", action="store_true",
+                      help="check the target is usable and Timeshift is right")
+    mode.add_argument("--state", action="store_true",
+                      help="print each account's lock state")
+    ap.add_argument("--target", default=A.TARGET)
+    ap.add_argument("--source-root", default="/")
+    args = ap.parse_args()
+
+    if args.state:
+        try:
+            for line in A.locked_report(args.target):
+                print(f"  {line}")
+        except A.AccountError as exc:
+            sys.exit(f"athenadria-accounts: {exc}")
+        print("\n'locked' is correct for a system account. root and "
+              f"{A.USERNAME} must end up 'set'.")
+        return 0
+
+    if args.verify:
+        problems = A.verify(args.target)
+        if problems:
+            print(f"{len(problems)} problem(s):\n")
+            for p in problems:
+                print(f"  {p}")
+            return 1
+        print(f"{args.target} is ready:")
+        print(f"  root and {A.USERNAME} have passwords set")
+        print("  every other account is still locked")
+        print("  Timeshift is in btrfs mode and points at the target's own "
+              "filesystem")
+        return 0
+
+    try:
+        steps, conf = A.plan(args.target, source_root=args.source_root)
+    except A.AccountError as exc:
+        sys.exit(f"athenadria-accounts: {exc}")
+
+    print(f"target      {args.target}")
+    print(f"root UUID   {conf['root_uuid']}\n")
+    for what, detail in steps:
+        print(f"  {what}")
+        print(f"      {detail}")
+
+    if not args.apply:
+        print("\nNothing has been written, and nothing was asked for.")
+        print("--apply prompts for each password at this terminal and pipes "
+              "it\nstraight into chpasswd inside the target. No password is "
+              "stored,\nlogged, echoed, or passed as a command argument.")
+        return 0
+
+    # -- from here on it writes --
+    if os.geteuid() != 0:
+        sys.exit("--apply needs root")
+    try:
+        A.check_target(args.target)
+    except A.AccountError as exc:
+        sys.exit(f"athenadria-accounts: {exc}")
+
+    print(f"\nsetting passwords in {args.target}")
+    print("nothing you type here is stored or shown\n")
+    try:
+        done = A.apply(args.target, get_secret=ask,
+                       source_root=args.source_root, dry_run=False,
+                       say=print, conf=conf)
+    except A.AccountError as exc:
+        sys.exit(f"\nathenadria-accounts: {exc}")
+    print(f"\n{done} things done")
+
+    problems = A.verify(args.target, conf=conf)
+    if problems:
+        print(f"\n{len(problems)} problem(s) remain:")
+        for p in problems:
+            print(f"  {p}")
+        return 1
+    print("\n  ok   root and " + A.USERNAME + " can log in")
+    print("  ok   every other account is still locked")
+    print("  ok   Timeshift points at the target, not at this USB stick")
+    print("\nThe install is complete. Shut down, unplug the USB, and boot.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Where an Athenadria install has got to, and what runs next.
+
+    athenadria-stages              report on the target
+    athenadria-stages --commands   print the commands, in order
+
+Each stage is its own program, because each one fails differently and a
+half-finished install needs to say which half. This only reports; it runs
+nothing. The stages themselves all default to --plan and only write with
+--apply.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(HERE, "..", "lib")
+sys.path.insert(0, LIB)
+
+TARGET = "/mnt/athenadria"
+
+STAGES = (
+    (1, "disk", "athenadria-disk",
+     "partition, LUKS, LVM, btrfs subvolumes"),
+    (2, "packages", "athenadria-packages",
+     "the 299 exported Minerva packages"),
+    (3, "apps", "athenadria-extras",
+     "flatpaks (Steam, GIMP) and the software no package contains"),
+    (4, "system", "athenadria-system",
+     "fstab, crypttab, accounts, the /etc sweep, the desktop config"),
+    (5, "boot", "athenadria-boot",
+     "the kernel, the modules, the initramfs and GRUB"),
+    (6, "accounts", "athenadria-accounts",
+     "the two passwords, and Timeshift's disk"),
+)
+
+
+def state(target):
+    """How far the install has got, as a dict of stage name -> bool."""
+    done = {}
+    done["disk"] = os.path.ismount(target) and os.path.ismount(
+        os.path.join(target, "boot"))
+    dbdir = os.path.join(target, "var/lib/minerva/db")
+    done["packages"] = os.path.isdir(dbdir) and len(os.listdir(dbdir)) > 200 \
+        if os.path.isdir(dbdir) else False
+    done["apps"] = os.path.isdir(os.path.join(target, "var/lib/flatpak/app"))
+    done["system"] = os.path.exists(
+        os.path.join(target, "etc/athenadria/install.conf"))
+    done["boot"] = os.path.exists(os.path.join(target, "boot/grub/grub.cfg"))
+    done["accounts"] = False
+    try:
+        sys.path.insert(0, LIB)
+        import athenadria_accounts as A
+        st = A.shadow_state(target)
+        done["accounts"] = st.get("root") == "set" and \
+            st.get(A.USERNAME) == "set"
+    except Exception:                                   # noqa: BLE001
+        pass
+    return done
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--target", default=TARGET)
+    ap.add_argument("--commands", action="store_true",
+                    help="print the commands in order and stop")
+    args = ap.parse_args()
+
+    if args.commands:
+        print("# Each stage plans first. Look at the plan, then --apply.\n")
+        print(f"sudo athenadria-disk      --apply --disk /dev/sdX")
+        print(f"sudo athenadria-packages  --apply")
+        print(f"sudo athenadria-extras    --apply        "
+              f"# add --with-ollama for the 4.9 GiB model")
+        print(f"sudo athenadria-system    --apply --disk /dev/sdX")
+        print(f"sudo athenadria-boot      --apply")
+        print(f"sudo athenadria-accounts  --apply        "
+              f"# prompts for the two passwords")
+        print("\n# then: shut down, unplug the USB, boot.")
+        return 0
+
+    done = state(args.target)
+    print(f"target  {args.target}\n")
+    nxt = None
+    for num, key, cmd, what in STAGES:
+        ok = done.get(key, False)
+        mark = "done" if ok else "    "
+        print(f"  [{mark}] {num}. {cmd}")
+        print(f"         {what}")
+        if not ok and nxt is None:
+            nxt = (num, cmd)
+    if nxt is None:
+        print("\nAll stages are complete. Shut down, unplug the USB, and boot.")
+        return 0
+    if not done["disk"]:
+        print(f"\nNothing is mounted at {args.target}, so nothing has been "
+              f"installed yet.")
+        print(f"Start with:  sudo {nxt[1]} --plan")
+        return 0
+    print(f"\nNext:  sudo {nxt[1]} --plan      (then --apply)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
