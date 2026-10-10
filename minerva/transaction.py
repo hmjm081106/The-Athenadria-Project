@@ -395,20 +395,34 @@ class Transaction:
 def verify(root, name):
     """Check an installed package against its recorded digests.
 
-    Returns (missing, changed, unverifiable, unreadable).
+    Returns (missing, changed, unverifiable, unreadable, volatile).
 
-    Not everything can be checked. Packages adopted from a source that kept no
-    digests have none to compare against, and a record may name a device node
-    or fifo rather than a regular file. Reporting either as "modified" would be
-    false: it says a file changed when all we know is that we cannot tell. A
-    verifier that cries wolf is one people stop reading.
+    Not everything can be checked, and not every difference is a problem.
+
+    `unverifiable` is "we cannot tell": a package adopted from a source that
+    kept no digests has none to compare against, and a record may name a
+    device node or fifo rather than a regular file.
+
+    `volatile` is the opposite - we can tell it differs, and the difference
+    means nothing. db.VOLATILE lists caches generated from other packages'
+    files, so the digest recorded when the owning package was installed is
+    wrong the moment anything else is installed. These were reported as
+    modified until the exporter, which has to leave them out of every
+    archive, made it obvious that verify was describing normal operation as
+    damage. athenadria-base - the package every install depends on - was
+    permanently "2 modified".
+
+    Reporting any of these as "modified" would be false in a particular way:
+    it says a file changed when all we know is that we cannot tell, or that
+    it changed exactly as intended. A verifier that cries wolf is one people
+    stop reading.
     """
     database = db.Database(root)
     entry = database.get(name)
     if entry is None:
         raise TransactionError(f"{name} is not installed")
     base = (lambda p: p) if root == "/" else (lambda p: os.path.join(root, p.lstrip("/")))
-    missing, changed, unverifiable, unreadable = [], [], [], []
+    missing, changed, unverifiable, unreadable, volatile = [], [], [], [], []
     for digest, path in entry.files():
         live = base(path)
         if not os.path.lexists(live):
@@ -425,6 +439,12 @@ def verify(root, name):
                 # would cry wolf; skipping it silently would hide the hole.
                 unreadable.append(path)
                 continue
-            if live_digest != digest:
+            if live_digest == digest:
+                continue
+            # It differs. Whether that matters depends on the path: a
+            # generated cache differing is the system working.
+            if path in db.VOLATILE:
+                volatile.append(path)
+            else:
                 changed.append(path)
-    return missing, changed, unverifiable, unreadable
+    return missing, changed, unverifiable, unreadable, volatile

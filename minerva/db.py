@@ -26,6 +26,28 @@ LINK_MODE = "l"
 UNOWNED = "-"       # the soname resolves to a file no package owns
 MISSING = "?"       # nothing on the system provides the soname
 
+# Paths whose recorded digest is expected to go stale, and whose staleness
+# means nothing.
+#
+# These are caches generated FROM other packages' files. Installing any
+# package that ships a GSettings schema rewrites gschemas.compiled; anything
+# that ships an icon rewrites the icon caches; anything with a library
+# rewrites ld.so.cache. So the digest recorded when the owning package was
+# installed is wrong the moment anything else is installed, by design.
+#
+# This lives here, next to the records themselves, because it is a fact about
+# what a recorded digest is worth - not about installing or exporting. It is
+# why `minerva verify` reported athenadria-base, the one package every
+# install depends on, as permanently "2 modified": true, meaningless, and
+# exactly the noise that teaches people to ignore a verifier.
+VOLATILE = (
+    "/usr/share/glib-2.0/schemas/gschemas.compiled",
+    "/usr/share/icons/hicolor/icon-theme.cache",
+    "/usr/share/icons/Adwaita/icon-theme.cache",
+    "/usr/share/applications/mimeinfo.cache",
+    "/etc/ld.so.cache",
+)
+
 
 class Entry:
     """One installed package."""

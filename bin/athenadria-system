@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Stage 3 of the Athenadria installer: the system identity into the target.
+
+    athenadria-system --disk /dev/sdX --plan      what it would write
+    athenadria-system --disk /dev/sdX --apply     write it (needs root)
+    athenadria-system --audit                     scan the home skeleton only
+
+--plan is the default, and --apply is the only thing that writes. The UUIDs
+come from blkid on the disk the earlier stages built, or can be given
+explicitly for a target that is already open under different names.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_disk as D       # noqa: E402
+import athenadria_system as S     # noqa: E402
+
+
+def uuids_from_disk(disk, vg, luks_name):
+    """Ask blkid for the four UUIDs the configs need."""
+    esp = D.partition_path(disk, 1)
+    luks = D.partition_path(disk, 2)
+    root = f"/dev/{vg}/{D.LV_ROOT}"
+    swap = f"/dev/{vg}/{D.LV_SWAP}"
+    out = {}
+    for label, dev in (("esp", esp), ("luks", luks), ("root", root)):
+        if not os.path.exists(dev):
+            raise S.SystemError_(
+                f"{dev} does not exist; the earlier stages have not run, or "
+                f"the container is not open")
+        out[label] = D.uuid_of(dev)
+    out["swap"] = D.uuid_of(swap) if os.path.exists(swap) else None
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true",
+                      help="show what would be written (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="actually write into the target")
+    mode.add_argument("--audit", action="store_true",
+                      help="scan the home skeleton for secrets and stop")
+    ap.add_argument("--target", default=S.TARGET)
+    ap.add_argument("--disk", help="the disk the earlier stages built")
+    ap.add_argument("--vg", default=D.VG_NAME)
+    ap.add_argument("--luks-name", default=D.LUKS_NAME)
+    ap.add_argument("--luks-uuid")
+    ap.add_argument("--root-uuid")
+    ap.add_argument("--esp-uuid")
+    ap.add_argument("--swap-uuid")
+    ap.add_argument("--timezone", default="UTC")
+    ap.add_argument("--keymap", default="us")
+    ap.add_argument("--locale", default="en_US.UTF-8")
+    ap.add_argument("--source-root", default="/",
+                    help="the system to copy accounts and config from")
+    ap.add_argument("--source-home",
+                    help=f"default: <source-root>/home/{S.USERNAME}")
+    args = ap.parse_args()
+
+    source_home = args.source_home or os.path.join(
+        args.source_root, "home", S.USERNAME)
+
+    # The audit runs with no UUIDs and writes nothing, so it comes first.
+    present, absent = S.skeleton_sources(source_home)
+    suspect = S.audit_skeleton(source_home)
+    if args.audit:
+        print(f"home skeleton in {source_home}")
+        print(f"  {len(present)} of {len(S.HOME_SKELETON)} allowlisted paths "
+              f"present")
+        for rel in absent:
+            print(f"    absent  {rel}")
+        if suspect:
+            print(f"\n{len(suspect)} file(s) look like secrets:")
+            for p, why in suspect:
+                print(f"    {p}\n        {why}")
+            print("\nThe allowlist is meant to make this impossible. Fix "
+                  "HOME_SKELETON\nrather than filtering these out.")
+            return 1
+        print("\nno file in the skeleton looks like a secret")
+        return 0
+
+    if args.luks_uuid and args.root_uuid and args.esp_uuid:
+        u = {"luks": args.luks_uuid, "root": args.root_uuid,
+             "esp": args.esp_uuid, "swap": args.swap_uuid}
+    elif args.disk:
+        try:
+            u = uuids_from_disk(args.disk, args.vg, args.luks_name)
+        except (S.SystemError_, D.DiskError) as exc:
+            sys.exit(f"athenadria-system: {exc}")
+    else:
+        sys.exit("athenadria-system: need --disk, or --luks-uuid with "
+                 "--root-uuid and --esp-uuid")
+
+    try:
+        actions = S.plan(u["luks"], u["root"], u["esp"], u["swap"],
+                         source_root=args.source_root,
+                         source_home=source_home,
+                         vg=args.vg, luks_name=args.luks_name,
+                         timezone=args.timezone, keymap=args.keymap,
+                         locale=args.locale)
+    except S.SystemError_ as exc:
+        sys.exit(f"athenadria-system: {exc}")
+
+    if not args.apply:
+        print(f"target      {args.target}")
+        print(f"root UUID   {u['root']}")
+        print(f"LUKS UUID   {u['luks']}")
+        print(f"ESP UUID    {u['esp']}")
+        print(f"swap UUID   {u['swap'] or '(none)'}")
+        print(f"timezone    {args.timezone}")
+        print(f"keymap      {args.keymap}\n")
+        S.apply(actions, target=args.target, dry_run=True, say=print)
+        print(f"\n{len(actions)} actions. Nothing has been written.")
+        if suspect:
+            print(f"\nWARNING: {len(suspect)} file(s) in the home skeleton "
+                  f"look like secrets.\n--apply will refuse. Run --audit.")
+        return 0
+
+    # -- from here on it writes --
+    if os.geteuid() != 0:
+        sys.exit("--apply needs root")
+    if suspect:
+        sys.exit(f"athenadria-system: refusing to copy a home skeleton with "
+                 f"{len(suspect)} file(s) that look like secrets. "
+                 f"Run --audit.")
+    try:
+        S.check_target(args.target)
+    except S.SystemError_ as exc:
+        sys.exit(f"athenadria-system: {exc}")
+
+    print(f"writing the system identity into {args.target}\n")
+    done = S.apply(actions, target=args.target, dry_run=False, say=print)
+    print(f"\n{done} actions applied")
+    print("\nroot and " + S.USERNAME + " are LOCKED. Stage 5 sets their "
+          "passwords;\nuntil it runs there is no way to log in.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

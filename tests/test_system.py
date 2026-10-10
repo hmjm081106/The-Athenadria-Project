@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Tests for stage 3: the system identity into the target. No root needed.
+
+The target gets none of this from the packages - every file stage 3 writes
+was checked with `minerva owns` and is unowned - so a mistake here is not
+caught by anything else. Two in particular would be silent and serious:
+
+    an empty hash field in /etc/shadow means NO PASSWORD IS NEEDED, where "!"
+    means no password can match. One character, and whether the installed
+    system has an open root account.
+
+    a copied /etc/machine-id gives every install the same identity.
+
+    python3 tests/test_system.py
+"""
+
+import os
+import shutil
+import stat
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_system as S  # noqa: E402
+
+PASS = FAIL = 0
+
+
+def check(label, cond, detail=""):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  ok    {label}")
+    else:
+        FAIL += 1
+        print(f"  FAIL  {label}" + (f"\n          {detail}" if detail else ""))
+
+
+PASSWD = (
+    "root:x:0:0:root:/root:/bin/bash\n"
+    "daemon:x:6:6:Daemon User:/dev/null:/usr/bin/false\n"
+    "nobody:x:65534:65534:Unprivileged User:/dev/null:/usr/bin/false\n"
+    "builder:x:1000:1000::/home/builder:/bin/bash\n"
+    "athenadriauser:x:1001:1001::/home/athenadriauser:/bin/bash\n"
+)
+GROUP = (
+    "root:x:0:\n"
+    "tty:x:5:\n"
+    "wheel:x:97:athenadriauser\n"
+    "athenadriauser:x:1001:\n"
+)
+
+
+class Fixture:
+    """A fake source system and a fake target directory."""
+
+    def __init__(self):
+        self.tmp = tempfile.mkdtemp(prefix="athenadria-sys-test-")
+        self.src = os.path.join(self.tmp, "src")
+        self.target = os.path.join(self.tmp, "target")
+        self.home = os.path.join(self.src, "home", S.USERNAME)
+        os.makedirs(os.path.join(self.src, "etc"))
+        os.makedirs(self.home)
+        os.makedirs(self.target)
+        for name, text in (("passwd", PASSWD), ("group", GROUP)):
+            self.write_src(f"/etc/{name}", text)
+        for name in ("nsswitch.conf", "ld.so.conf", "profile", "inputrc",
+                     "shells", "login.defs"):
+            self.write_src(f"/etc/{name}", f"# {name}\n")
+        self.write_src("/etc/shadow", "root:$6$REALHASHDONOTCOPY:20000:0:::::\n")
+
+    def write_src(self, path, text):
+        full = os.path.join(self.src, path.lstrip("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+        return full
+
+    def write_home(self, rel, text):
+        full = os.path.join(self.home, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write(text)
+        return full
+
+    def target_text(self, path):
+        with open(os.path.join(self.target, path.lstrip("/"))) as fh:
+            return fh.read()
+
+    def target_path(self, path):
+        return os.path.join(self.target, path.lstrip("/"))
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ shadow --
+print("the locked shadow file")
+text = S.shadow_file(PASSWD)
+fields = {l.split(":")[0]: l.split(":")[1]
+          for l in text.splitlines() if l and not l.startswith("#")}
+check("every account in passwd has a shadow line",
+      set(fields) == {"root", "daemon", "nobody", "builder", "athenadriauser"},
+      str(sorted(fields)))
+check("the hash field is '!', meaning no password can match",
+      set(fields.values()) == {"!"}, str(fields))
+check("NO account has an empty hash field, which would mean no password "
+      "is needed",
+      "" not in fields.values(), str(fields))
+check("root in particular is locked", fields.get("root") == "!")
+check("no real hash from the source shadow appears",
+      "$6$" not in text and "REALHASH" not in text)
+check("each line has the nine fields shadow expects",
+      all(l.count(":") == 8 for l in text.splitlines()
+          if l and not l.startswith("#")), text)
+
+gs = S.gshadow_file(GROUP)
+check("gshadow locks every group",
+      all(l.split(":")[1] == "!" for l in gs.splitlines() if l), gs)
+check("gshadow keeps the group members",
+      "wheel:!::athenadriauser" in gs, gs)
+
+# --------------------------------------------------------------- machine-id --
+print("\nmachine identity is not inherited")
+f = Fixture()
+actions = S.etc_actions("LUKSUUID", "ROOTUUID", "ESPUUID", "SWAPUUID",
+                        source_root=f.src)
+mid = [a for a in actions if a.path == "/etc/machine-id"]
+check("machine-id is written, not copied",
+      len(mid) == 1 and mid[0].kind == "write", str(mid))
+check("and it is written empty", mid[0].content == "", repr(mid[0].content))
+check("machine-id is not in the copy list",
+      "/etc/machine-id" not in S.COPY_ETC)
+check("shadow is not in the copy list either",
+      "/etc/shadow" not in S.COPY_ETC and "/etc/gshadow" not in S.COPY_ETC)
+
+print("\nhosts does not inherit the QEMU address")
+hosts = S.hosts_file()
+check("the live file's 10.0.2.9 is nowhere in it", "10.0.2.9" not in hosts)
+check("the hostname resolves to loopback",
+      "127.0.1.1" in hosts and S.HOSTNAME in hosts, hosts)
+check("localhost is defined", "127.0.0.1   localhost" in hosts, hosts)
+check("IPv6 loopback is defined", "::1" in hosts, hosts)
+
+print("\nthe other generated files")
+check("hostname is the fixed one plus a newline",
+      S.hostname_file() == f"{S.HOSTNAME}\n", repr(S.hostname_file()))
+check("vconsole carries the chosen keymap",
+      "KEYMAP=de\n" in S.vconsole_conf("de"), S.vconsole_conf("de"))
+check("locale carries the chosen locale",
+      S.locale_conf("fr_FR.UTF-8") == "LANG=fr_FR.UTF-8\n")
+check("adjtime says UTC", S.adjtime_file().strip().endswith("UTC"))
+check("adjtime inherits no drift", S.adjtime_file().startswith("0.0 0 0.0"))
+
+tz = [a for a in actions if a.path == "/etc/localtime"]
+check("localtime is a relative symlink into zoneinfo",
+      tz[0].kind == "symlink"
+      and tz[0].content == "../usr/share/zoneinfo/UTC",
+      str(tz[0]))
+conf = [a for a in actions if a.path == "/etc/athenadria/install.conf"][0]
+check("install.conf carries the UUIDs for stages 4 and 5",
+      "luks_uuid=LUKSUUID" in conf.content
+      and "root_uuid=ROOTUUID" in conf.content
+      and "esp_uuid=ESPUUID" in conf.content, conf.content)
+check("install.conf carries the kernel cmdline, built from the same UUIDs",
+      "cmdline=" in conf.content and "rd.luks.uuid=LUKSUUID" in conf.content
+      and "root=UUID=ROOTUUID" in conf.content, conf.content)
+f.close()
+
+print("\nrefusing a source with no user account")
+f = Fixture()
+f.write_src("/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n")
+try:
+    S.etc_actions("a", "b", "c", source_root=f.src)
+    check("a source without the user account is refused", False)
+except S.SystemError_ as exc:
+    check("a source without the user account is refused",
+          S.USERNAME in str(exc), str(exc))
+f.close()
+
+print("\nrefusing a source with no accounts at all")
+f = Fixture()
+os.unlink(os.path.join(f.src, "etc/passwd"))
+try:
+    S.etc_actions("a", "b", "c", source_root=f.src)
+    check("an unreadable source passwd is refused", False)
+except S.SystemError_ as exc:
+    check("an unreadable source passwd is refused",
+          "accounts" in str(exc), str(exc))
+f.close()
+
+# ------------------------------------------------------- the home skeleton --
+print("\nthe home skeleton is an allowlist")
+f = Fixture()
+f.write_home(".config/i3/config", "bar { }\n")
+f.write_home(".config/polybar/config.ini", "[bar/main]\n")
+f.write_home(".bashrc", "export PATH\n")
+# things that must NOT travel, named the way they really are
+f.write_home(".config/mozilla/profile/logins.json", '{"logins":[]}\n')
+f.write_home(".ssh/id_ed25519", "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+f.write_home(".bash_history", "sudo cryptsetup luksOpen\n")
+f.write_home(".config/Code/User/settings.json", "{}\n")
+
+present, absent = S.skeleton_sources(f.home)
+acts = S.home_actions(f.home)
+copied = {a.source for a in acts if a.kind in ("copy", "tree")}
+check("the allowlisted config is copied",
+      any(p.endswith(".config/i3") for p in copied), str(copied))
+check("a Firefox profile is not copied",
+      not any("mozilla" in p for p in copied), str(copied))
+check("an ssh private key is not copied",
+      not any(".ssh" in p for p in copied), str(copied))
+check("shell history is not copied",
+      not any("bash_history" in p for p in copied), str(copied))
+check("VS Code state is not copied",
+      not any("/Code" in p for p in copied), str(copied))
+check("nothing outside the allowlist is copied at all",
+      all(any(p.endswith(rel) for rel in S.HOME_SKELETON) for p in copied),
+      str(copied))
+check("the home is chowned to the uid the package files use",
+      any(a.kind == "chown" and a.owner == (S.USER_UID, S.USER_GID)
+          for a in acts), str([str(a) for a in acts]))
+f.close()
+
+print("\nthe audit catches a secret inside an allowlisted directory")
+f = Fixture()
+f.write_home(".config/i3/config", "bar { }\n")
+f.write_home(".config/i3/secrets.sh", 'api_key = "abcdefghijklmnop1234"\n')
+sus = S.audit_skeleton(f.home)
+check("a planted api key is found",
+      any("secrets.sh" in p for p, _ in sus), str(sus))
+f.close()
+
+f = Fixture()
+f.write_home(".config/i3/id_rsa", "anything\n")
+sus = S.audit_skeleton(f.home)
+check("a file named like a private key is found by name",
+      any("id_rsa" in p for p, _ in sus), str(sus))
+f.close()
+
+f = Fixture()
+f.write_home(".config/i3/config", "bar { }\n")
+f.write_home(".config/i3/lock.sh",
+             '# a password prompt has nothing to pipe in\nrofi -password\n')
+f.write_home(".config/polybar/wifi_menu.sh",
+             'nmcli device wifi connect "$ssid" password "$pass"\n')
+sus = S.audit_skeleton(f.home)
+check("the word 'password' in a comment or a flag is NOT a secret",
+      sus == [], str(sus))
+f.close()
+
+print("\nstale backup files do not travel")
+f = Fixture()
+f.write_home(".config/i3/config", "real\n")
+f.write_home(".config/i3/config.pre-nolock-20260927-165830", "old\n")
+f.write_home(".config/i3/config.bak-clock", "older\n")
+f.write_home(".config/i3/gtk.css.orig", "oldest\n")
+acts = S.home_actions(f.home)
+S.apply(acts[:-1], target=f.target, dry_run=False)
+landed = sorted(os.listdir(
+    f.target_path(f"/home/{S.USERNAME}/.config/i3")))
+check("the real config lands", "config" in landed, str(landed))
+check("a .pre- backup does not",
+      not any(x.startswith("config.pre-") for x in landed), str(landed))
+check("a .bak- backup does not",
+      not any(".bak" in x for x in landed), str(landed))
+check("a .orig does not", not any(x.endswith(".orig") for x in landed),
+      str(landed))
+check("the audit skips them too, rather than flagging them",
+      S.audit_skeleton(f.home) == [])
+f.close()
+
+# -------------------------------------------------------------- the writer --
+print("\napply defaults to writing nothing")
+f = Fixture()
+actions = S.etc_actions("L", "R", "E", "S", source_root=f.src)
+said = []
+done = S.apply(actions, target=f.target, say=said.append)
+check("the default is a dry run", done == 0)
+check("it says what it would do", any("/etc/fstab" in s for s in said))
+check("and writes nothing at all", os.listdir(f.target) == [],
+      str(os.listdir(f.target)))
+check("a secret file's content is never printed",
+      not any("$6$" in s or "20000:0:99999" in s for s in said))
+f.close()
+
+print("\napply writes what the plan said")
+f = Fixture()
+f.write_home(".config/i3/config", "bar { }\n")
+actions = S.plan("LUKS-U", "ROOT-U", "ESP-U", "SWAP-U",
+                 source_root=f.src, source_home=f.home)
+done = S.apply(actions, target=f.target, dry_run=False)
+check("every action ran", done == len(actions), f"{done} of {len(actions)}")
+check("fstab names the root UUID", "ROOT-U" in f.target_text("/etc/fstab"))
+check("fstab names the ESP UUID", "ESP-U" in f.target_text("/etc/fstab"))
+check("crypttab names the LUKS UUID", "LUKS-U" in f.target_text("/etc/crypttab"))
+check("crypttab does NOT name the root UUID (a classic mix-up)",
+      "ROOT-U" not in f.target_text("/etc/crypttab"))
+check("hostname is written", f.target_text("/etc/hostname").strip() == S.HOSTNAME)
+check("machine-id exists and is empty",
+      os.path.exists(f.target_path("/etc/machine-id"))
+      and f.target_text("/etc/machine-id") == "")
+check("passwd came over with the user at uid 1001",
+      f"{S.USERNAME}:x:1001:1001" in f.target_text("/etc/passwd"))
+check("shadow is locked on the target",
+      all(l.split(":")[1] == "!" for l in
+          f.target_text("/etc/shadow").splitlines()
+          if l and not l.startswith("#")))
+mode = stat.S_IMODE(os.lstat(f.target_path("/etc/shadow")).st_mode)
+check("shadow is mode 0600", mode == 0o600, oct(mode))
+check("gshadow is mode 0600",
+      stat.S_IMODE(os.lstat(f.target_path("/etc/gshadow")).st_mode) == 0o600)
+check("fstab is mode 0644",
+      stat.S_IMODE(os.lstat(f.target_path("/etc/fstab")).st_mode) == 0o644)
+check("localtime is a symlink",
+      os.path.islink(f.target_path("/etc/localtime")))
+check("localtime points into zoneinfo",
+      os.readlink(f.target_path("/etc/localtime")).endswith(
+          "zoneinfo/UTC"))
+check("resolv.conf is a symlink",
+      os.path.islink(f.target_path("/etc/resolv.conf")))
+check("install.conf landed for the later stages",
+      "cmdline=" in f.target_text("/etc/athenadria/install.conf"))
+check("the i3 config reached the target home",
+      os.path.exists(f.target_path(f"/home/{S.USERNAME}/.config/i3/config")))
+check("applying twice is not an error",
+      S.apply(actions, target=f.target, dry_run=False) == len(actions))
+f.close()
+
+print("\nrefusing a target stage 2 has not filled")
+f = Fixture()
+try:
+    S.check_target(os.path.join(f.tmp, "nope"))
+    check("a nonexistent target is refused", False)
+except S.SystemError_ as exc:
+    check("a nonexistent target is refused", "does not exist" in str(exc))
+try:
+    S.check_target(f.target)
+    check("a target that is not a mount point is refused", False)
+except S.SystemError_ as exc:
+    check("a target that is not a mount point is refused",
+          "mount point" in str(exc), str(exc))
+f.close()
+
+print(f"\n{PASS} passed, {FAIL} failed")
+sys.exit(1 if FAIL else 0)

@@ -1,0 +1,496 @@
+"""Write the system identity into the target root.
+
+Stage 3 of the installer. Stage 1 made the filesystems, stage 2 filled them
+with 299 packages. This writes everything the packages do not carry.
+
+WHY THERE IS ANYTHING LEFT TO WRITE
+
+`minerva owns` was asked about each of these, and the answer decided this
+module's whole contents:
+
+    /etc/fstab      /etc/passwd     /etc/hostname    /etc/nsswitch.conf
+    /etc/crypttab   /etc/shadow     /etc/hosts       /etc/ld.so.conf
+    /etc/machine-id /etc/group      /etc/localtime   /etc/profile
+
+Every one is unowned - no package contains it, so after stage 2 the target
+has none of them. A root with no /etc/passwd cannot resolve uid 0, and one
+with no /etc/fstab cannot find its own disk on the second boot.
+
+The desktop is the same story, and worse. Nothing under /home, /etc/skel or
+/root belongs to any package: i3, polybar, dunst, picom and the rice live in
+39 directories of one user's ~/.config and are owned by nothing. Without this
+stage, an install that succeeded at every earlier step would boot to a bare
+shell, which is not what "i3 and the theme are preinstalled" means.
+
+WHY passwd AND group ARE COPIED, NOT GENERATED
+
+13,758 files in the exported packages are owned by uid 1001, and the rest by
+uid 0. A regenerated passwd that gave athenadriauser any other number would
+leave 13,758 files owned by a user that does not exist. The UIDs are part of
+the package set, so the file that defines them travels with it. Neither file
+holds a secret: every password field in /etc/passwd is "x".
+
+WHY shadow IS GENERATED, LOCKED
+
+The live /etc/shadow holds this machine's real password hashes, and copying
+it would put them on every install. It is written fresh with every account
+locked, and stage 5 unlocks exactly two - root and athenadriauser - with the
+passwords the installer collected. A target that never reaches stage 5 has no
+way in at all, which is the right direction for that failure.
+
+WHY THE HOME SKELETON IS AN ALLOWLIST
+
+~/.config also holds 113 MiB of Firefox profile, 20 MiB of VS Code state, and
+alongside it ~/.ssh, ~/.pki, ~/.ollama and ~/.bash_history. A denylist fails
+open: the next directory someone's browser invents ships by default, with
+whatever is in it. So nothing is copied unless it is named in HOME_SKELETON,
+and what is named is scanned for secrets anyway before it goes.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import athenadria_disk as D  # noqa: E402
+
+TARGET = "/mnt/athenadria"
+HOSTNAME = "athenadria"
+USERNAME = "athenadriauser"
+USER_UID = 1001          # not a choice: 13,758 package files are owned by it
+USER_GID = 1001
+
+# Copied verbatim from the source root. Each is needed for the target to
+# function and holds no machine identity. passwd and group are here for the
+# reason in the module docstring; the rest are plain configuration that the
+# packages expect to exist and that nothing generates.
+COPY_ETC = (
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/nsswitch.conf",
+    "/etc/ld.so.conf",
+    "/etc/profile",
+    "/etc/inputrc",
+    "/etc/shells",
+    "/etc/login.defs",
+)
+
+# Under the installing user's home. An allowlist, for the reason in the
+# docstring. These are the desktop and application configs that make the
+# system look and behave like Athenadria rather than like a bare i3.
+HOME_SKELETON = (
+    ".config/i3",
+    ".config/i3status",
+    ".config/polybar",
+    ".config/dunst",
+    ".config/picom",
+    ".config/rofi",
+    ".config/alacritty",
+    ".config/conky",
+    ".config/btop",
+    ".config/fastfetch",
+    ".config/gtk-3.0",
+    ".config/fontconfig",
+    ".config/glib-2.0",
+    ".config/autostart",
+    ".config/pcmanfm",
+    ".config/libfm",
+    ".config/OpenRGB",
+    ".config/dosbox",
+    ".config/Cemu",
+    ".config/atmosphere",
+    ".config/systemd",
+    ".config/mimeapps.list",
+    ".bashrc",
+    ".fehbg",
+)
+
+# Never copied, even from inside an allowlisted directory. The rice tree
+# carries 23 of these: config.pre-nolock-20260927-165830 and friends, left by
+# edits that worked. They are this machine's history, not configuration.
+SKELETON_EXCLUDE = re.compile(
+    r"(\.bak[^/]*|\.pre-[^/]*|\.orig|\.rej|~|\.swp|"
+    r"\.root-version|\.old)$")
+
+# Belt and braces over the allowlist. A hit refuses the install rather than
+# shipping it: the point of the allowlist is that a secret cannot reach the
+# image, so one appearing means the list is wrong.
+SECRET_CONTENT = re.compile(
+    rb"-----BEGIN [A-Z ]*PRIVATE KEY|"
+    rb"aws_secret_access_key|"
+    rb"(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)"
+    rb"\s*[:=]\s*[\"']?[A-Za-z0-9/+_-]{16}",
+    re.IGNORECASE)
+SECRET_NAMES = re.compile(
+    r"(^|/)(id_(rsa|dsa|ecdsa|ed25519)|\.netrc|\.pgpass|"
+    r"credentials|cookies\.sqlite|logins\.json|key4\.db)$")
+
+
+class SystemError_(Exception):
+    """Raised for anything that should stop stage 3 before it writes."""
+
+
+class Action:
+    """One thing stage 3 does to the target.
+
+    kind is "write", "copy", "tree", "symlink" or "chown". `secret` marks a
+    file whose content must not be printed or logged - not because this stage
+    writes a password, it does not, but because /etc/shadow's shape should
+    not be echoed to a screen someone is watching.
+    """
+
+    def __init__(self, kind, path, content=None, source=None, mode=None,
+                 why="", secret=False, owner=None):
+        self.kind = kind
+        self.path = path
+        self.content = content
+        self.source = source
+        self.mode = mode
+        self.why = why
+        self.secret = secret
+        self.owner = owner
+
+    def __str__(self):
+        if self.kind == "write":
+            size = len(self.content or "")
+            shown = "(not shown)" if self.secret else f"{size} bytes"
+            return f"write    {self.path}  {shown}"
+        if self.kind == "copy":
+            return f"copy     {self.source} -> {self.path}"
+        if self.kind == "tree":
+            return f"copy -r  {self.source} -> {self.path}"
+        if self.kind == "symlink":
+            return f"symlink  {self.path} -> {self.content}"
+        if self.kind == "chown":
+            return f"chown    {self.owner[0]}:{self.owner[1]}  {self.path}"
+        return f"{self.kind} {self.path}"
+
+
+# ------------------------------------------------------------- generators --
+
+def hostname_file(hostname=HOSTNAME):
+    return f"{hostname}\n"
+
+
+def hosts_file(hostname=HOSTNAME):
+    """A loopback-only /etc/hosts.
+
+    The live one carries "10.0.2.9 athenadria.local athenadria", a QEMU NAT
+    address from when this was a virtual machine. Copying it would hard-code
+    an address that is wrong on every real machine, and resolving the system's
+    own name to an unreachable host makes anything that looks itself up hang
+    until it times out.
+    """
+    return (
+        "# Begin /etc/hosts\n"
+        "#\n"
+        "# Written by athenadria-install. Loopback only: the hostname\n"
+        "# resolves locally, and anything else comes from the network.\n"
+        "\n"
+        f"127.0.0.1   localhost\n"
+        f"127.0.1.1   {hostname}.localdomain {hostname}\n"
+        "::1         localhost ip6-localhost ip6-loopback\n"
+        "ff02::1     ip6-allnodes\n"
+        "ff02::2     ip6-allrouters\n"
+        "\n"
+        "# End /etc/hosts\n"
+    )
+
+
+def vconsole_conf(keymap="us", font="lat0-16"):
+    return f"KEYMAP={keymap}\nFONT={font}\n"
+
+
+def locale_conf(locale="en_US.UTF-8"):
+    return f"LANG={locale}\n"
+
+
+def adjtime_file():
+    """A fresh /etc/adjtime: no drift measured yet, hardware clock in UTC.
+
+    The live file carries this machine's measured RTC drift, which is a
+    property of one piece of hardware. The third line is what matters and is
+    not a measurement: UTC, so the clock is not reinterpreted as local time.
+    """
+    return "0.0 0 0.0\n0\nUTC\n"
+
+
+def shadow_file(passwd_text):
+    """A locked /etc/shadow for every account in `passwd_text`.
+
+    "!" in the hash field means no password can match, which is not the same
+    as "" - an empty field means no password is NEEDED, and would let anyone
+    log in as root. The difference is one character and the whole security of
+    the installed system, so it has a test.
+    """
+    lines = ["# Written by athenadria-install. Every account is locked;",
+             "# the installer sets root and the user's passwords after this.",
+             ""]
+    for line in passwd_text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        name = line.split(":", 1)[0]
+        # name:!:lastchange:min:max:warn:inactive:expire:reserved
+        lines.append(f"{name}:!:20000:0:99999:7:::")
+    return "\n".join(lines) + "\n"
+
+
+def gshadow_file(group_text):
+    """A locked /etc/gshadow for every group in `group_text`."""
+    lines = []
+    for line in group_text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = line.split(":")
+        name = parts[0]
+        members = parts[3] if len(parts) > 3 else ""
+        lines.append(f"{name}:!::{members}")
+    return "\n".join(lines) + "\n"
+
+
+def install_conf(luks_uuid, root_uuid, esp_uuid, swap_uuid, vg, luks_name,
+                 timezone, keymap):
+    """What stages 4 and 5 need to know, written where they can read it.
+
+    Stage 4 builds a bootloader entry from the same UUIDs stage 3 wrote into
+    fstab. Recomputing them there would mean running blkid twice and hoping
+    both runs saw the same disk; reading them from one file means a mismatch
+    is impossible rather than unlikely.
+    """
+    cmdline = D.kernel_cmdline(luks_uuid, root_uuid, vg=vg)
+    return (
+        "# Written by athenadria-install, stage 3. Read by stages 4 and 5.\n"
+        f"luks_uuid={luks_uuid}\n"
+        f"root_uuid={root_uuid}\n"
+        f"esp_uuid={esp_uuid}\n"
+        f"swap_uuid={swap_uuid or ''}\n"
+        f"vg={vg}\n"
+        f"luks_name={luks_name}\n"
+        f"timezone={timezone}\n"
+        f"keymap={keymap}\n"
+        f"cmdline={cmdline}\n"
+    )
+
+
+# ----------------------------------------------------------------- the plan --
+
+def etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid=None,
+                vg=D.VG_NAME, luks_name=D.LUKS_NAME, timezone="UTC",
+                keymap="us", locale="en_US.UTF-8", hostname=HOSTNAME,
+                source_root="/"):
+    """Everything stage 3 writes under /etc. Pure: builds a list, writes none."""
+    src = (lambda p: p) if source_root == "/" else \
+        (lambda p: os.path.join(source_root, p.lstrip("/")))
+
+    try:
+        with open(src("/etc/passwd"), encoding="utf-8") as fh:
+            passwd_text = fh.read()
+        with open(src("/etc/group"), encoding="utf-8") as fh:
+            group_text = fh.read()
+    except OSError as exc:
+        raise SystemError_(f"cannot read the source accounts: {exc}") from exc
+
+    if f"\n{USERNAME}:" not in "\n" + passwd_text:
+        raise SystemError_(f"{USERNAME} is not in {src('/etc/passwd')}; the "
+                           f"target would have no user account")
+
+    out = [
+        Action("write", "/etc/fstab",
+               D.fstab(root_uuid, esp_uuid, swap_uuid), mode=0o644,
+               why="how the target finds its own filesystems on every boot"),
+        Action("write", "/etc/crypttab",
+               D.crypttab(luks_uuid, luks_name), mode=0o644,
+               why="how the initramfs knows which container to unlock"),
+        Action("write", "/etc/hostname", hostname_file(hostname), mode=0o644,
+               why="the system's name"),
+        Action("write", "/etc/hosts", hosts_file(hostname), mode=0o644,
+               why="loopback resolution; the live file hard-codes a QEMU address"),
+        Action("write", "/etc/vconsole.conf", vconsole_conf(keymap), mode=0o644,
+               why="the keyboard layout chosen in the installer"),
+        Action("write", "/etc/locale.conf", locale_conf(locale), mode=0o644,
+               why="the system locale"),
+        Action("write", "/etc/adjtime", adjtime_file(), mode=0o644,
+               why="hardware clock in UTC, with no drift inherited"),
+        Action("symlink", "/etc/localtime",
+               content=f"../usr/share/zoneinfo/{timezone}",
+               why="the timezone chosen in the installer"),
+        Action("symlink", "/etc/resolv.conf",
+               content="../run/systemd/resolve/stub-resolv.conf",
+               why="systemd-resolved owns name resolution"),
+        # Empty, not absent and not copied. systemd writes a fresh id on the
+        # first boot only when the file exists and is empty; copying this
+        # machine's would give every install the same identity, which breaks
+        # anything keyed on it and is a fingerprint besides.
+        Action("write", "/etc/machine-id", "", mode=0o444,
+               why="empty so the first boot generates a unique one"),
+    ]
+    for path in COPY_ETC:
+        out.append(Action("copy", path, source=src(path), mode=0o644,
+                          why="needed by the target, holds no machine identity"))
+    out += [
+        Action("write", "/etc/shadow", shadow_file(passwd_text), mode=0o600,
+               secret=True,
+               why="every account locked; stage 5 sets the two real passwords"),
+        Action("write", "/etc/gshadow", gshadow_file(group_text), mode=0o600,
+               secret=True, why="group passwords, all locked"),
+        Action("write", "/etc/athenadria/install.conf",
+               install_conf(luks_uuid, root_uuid, esp_uuid, swap_uuid, vg,
+                            luks_name, timezone, keymap),
+               mode=0o644,
+               why="the UUIDs stages 4 and 5 must agree with"),
+    ]
+    return out
+
+
+def skeleton_sources(source_home, names=HOME_SKELETON):
+    """Which allowlisted paths actually exist in `source_home`."""
+    present, absent = [], []
+    for rel in names:
+        full = os.path.join(source_home, rel)
+        (present if os.path.exists(full) else absent).append(rel)
+    return present, absent
+
+
+def audit_skeleton(source_home, names=HOME_SKELETON, exclude=SKELETON_EXCLUDE):
+    """Files in the skeleton that look like secrets. Empty is the only pass.
+
+    Reads every file that would be copied. A hit means the allowlist is
+    wrong, so the caller refuses rather than filtering - quietly dropping it
+    would leave the next one to be found by whoever receives the image.
+    """
+    suspect = []
+    present, _ = skeleton_sources(source_home, names)
+    for rel in present:
+        full = os.path.join(source_home, rel)
+        paths = [full]
+        if os.path.isdir(full):
+            paths = [os.path.join(dp, f)
+                     for dp, _dn, fn in os.walk(full) for f in fn]
+        for path in paths:
+            shown = os.path.relpath(path, source_home)
+            if exclude.search(path):
+                continue
+            if SECRET_NAMES.search(path):
+                suspect.append((shown, "the name is one secrets use"))
+                continue
+            try:
+                if os.path.getsize(path) > 4 * 1024 * 1024:
+                    continue          # not a config file; not scanned
+                with open(path, "rb") as fh:
+                    blob = fh.read()
+            except OSError:
+                continue
+            m = SECRET_CONTENT.search(blob)
+            if m:
+                suspect.append((shown, f"content matches {m.group(0)[:24]!r}"))
+    return suspect
+
+
+def home_actions(source_home, target_home=None, names=HOME_SKELETON):
+    """Copy the allowlisted desktop config into the target user's home."""
+    target_home = target_home or f"/home/{USERNAME}"
+    present, _ = skeleton_sources(source_home, names)
+    out = []
+    for rel in present:
+        full = os.path.join(source_home, rel)
+        kind = "tree" if os.path.isdir(full) else "copy"
+        out.append(Action(kind, os.path.join(target_home, rel), source=full,
+                          why="the desktop configuration no package owns"))
+    out.append(Action("chown", target_home, owner=(USER_UID, USER_GID),
+                      why=f"uid {USER_UID} is what the package files use"))
+    return out
+
+
+def plan(luks_uuid, root_uuid, esp_uuid, swap_uuid=None, source_root="/",
+         source_home=None, **kw):
+    """Every action stage 3 would take. Reads only; writes nothing."""
+    source_home = source_home or os.path.join(source_root, "home", USERNAME)
+    actions = etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid,
+                          source_root=source_root, **kw)
+    actions += home_actions(source_home)
+    return actions
+
+
+# -------------------------------------------------------------- the writer --
+
+def check_target(target=TARGET):
+    """Refuse a target stage 2 has not finished with."""
+    if not os.path.isdir(target):
+        raise SystemError_(f"{target} does not exist; run the disk stage first")
+    if not os.path.ismount(target):
+        raise SystemError_(f"{target} is not a mount point")
+    db_dir = os.path.join(target, "var/lib/minerva/db")
+    if not os.path.isdir(db_dir) or not os.listdir(db_dir):
+        raise SystemError_(f"{target} has no installed packages; run stage 2 "
+                           f"(athenadria-packages --apply) first")
+    if not os.path.isdir(os.path.join(target, "usr/bin")):
+        raise SystemError_(f"{target}/usr/bin is missing; stage 2 did not "
+                           f"finish")
+    return True
+
+
+def apply(actions, target=TARGET, dry_run=True, say=None,
+          exclude=SKELETON_EXCLUDE):
+    """Carry out `actions` against `target`. Returns how many ran.
+
+    dry_run defaults to True, for the same reason the disk stage's executor
+    does: a caller that forgets gets the harmless behaviour.
+
+    Idempotent: every action can be applied again over its own result, so a
+    run that failed halfway can simply be repeated.
+    """
+    say = say or (lambda *_a: None)
+    done = 0
+    for i, a in enumerate(actions, 1):
+        say(f"  [{i}/{len(actions)}] {a}")
+        if a.why:
+            say(f"      {a.why}")
+        if dry_run:
+            continue
+        dest = os.path.join(target, a.path.lstrip("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if a.kind in ("write", "copy"):
+            # Unlink first, so a second run works. /etc/machine-id is written
+            # 0444, which is correct - and made a re-run die with
+            # PermissionError on a path that explains nothing. A stage that
+            # cannot be retried after a partial failure is a stage that turns
+            # one problem into two.
+            if os.path.lexists(dest):
+                os.unlink(dest)
+        if a.kind == "write":
+            with open(dest, "w", encoding="utf-8") as fh:
+                fh.write(a.content)
+            if a.mode is not None:
+                os.chmod(dest, a.mode)
+        elif a.kind == "copy":
+            shutil.copy2(a.source, dest)
+            if a.mode is not None:
+                os.chmod(dest, a.mode)
+        elif a.kind == "tree":
+            def ignore(dirpath, names):
+                return [n for n in names
+                        if exclude.search(os.path.join(dirpath, n))]
+            if os.path.exists(dest):
+                shutil.rmtree(dest)
+            shutil.copytree(a.source, dest, symlinks=True, ignore=ignore)
+        elif a.kind == "symlink":
+            if os.path.lexists(dest):
+                os.unlink(dest)
+            os.symlink(a.content, dest)
+        elif a.kind == "chown":
+            uid, gid = a.owner
+            for dirpath, dirnames, filenames in os.walk(dest):
+                for n in dirnames + filenames:
+                    p = os.path.join(dirpath, n)
+                    if not os.path.islink(p):
+                        os.chown(p, uid, gid)
+            os.chown(dest, uid, gid)
+        else:
+            raise SystemError_(f"unknown action kind: {a.kind}")
+        done += 1
+    return done

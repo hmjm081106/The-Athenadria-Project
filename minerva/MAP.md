@@ -1,6 +1,6 @@
 # Minerva: what is where
 
-5,075 lines in 21 files. Nothing imports anything above it in this list, so you
+5,125 lines in 21 files. Nothing imports anything above it in this list, so you
 can read it top to bottom and never need a file you have not met yet. The
 ordering is checked mechanically by `tests/test_layering.py`, which fails if
 a module grows an import this list does not allow.
@@ -9,33 +9,33 @@ a module grows an import this list does not allow.
 
 | file | lines | what it does |
 |---|---|---|
-| `version.py` | 62 | Compare two version strings. Is 12.2.0 newer than 11.2.0. |
-| `elf.py` | 154 | Read a binary: its soname, its `DT_NEEDED`, its `RUNPATH`. **This is the foundation of everything Minerva claims to know.** |
-| `pkg.py` | 166 | The `.mnv.zst` archive format, and file hashing. |
-| `db.py` | 193 | The installed-package database in `/var/lib/minerva/db`. One directory per package. |
-| `recipe.py` | 170 | Parse a recipe by asking bash what it defines. |
-| `diagnose.py` | 129 | Match a failed build's output against known error shapes. Pure data + regex. |
+| `version.py` | 93 | Compare two version strings. Is 12.2.0 newer than 11.2.0. |
+| `elf.py` | 190 | Read a binary: its soname, its `DT_NEEDED`, its `RUNPATH`. **This is the foundation of everything Minerva claims to know.** |
+| `pkg.py` | 210 | The `.mnv.zst` archive format, and file hashing. |
+| `db.py` | 257 | The installed-package database in `/var/lib/minerva/db`. One directory per package. Also `VOLATILE`: the paths whose recorded digest is *expected* to go stale. |
+| `recipe.py` | 208 | Parse a recipe by asking bash what it defines. |
+| `diagnose.py` | 142 | Match a failed build's output against known error shapes. Pure data + regex. |
 
 ## Built on those
 
 | file | lines | needs | what it does |
 |---|---|---|---|
-| `deps.py` | 107 | elf | What one package links against, measured. |
-| `index.py` | 150 | db, elf | Which package provides which soname. |
-| `graph.py` | 381 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
-| `watch.py` | 206 | version | Ask upstream what the latest release is. |
-| `build.py` | 166 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
-| `adopt.py` | 282 | db, pkg | Take ownership of files installed by something else. |
-| `export.py` | 275 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
-| `transaction.py` | 318 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
+| `deps.py` | 135 | elf | What one package links against, measured. |
+| `index.py` | 182 | db, elf | Which package provides which soname. |
+| `graph.py` | 457 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
+| `watch.py` | 276 | version | Ask upstream what the latest release is. |
+| `build.py` | 213 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
+| `adopt.py` | 342 | db, pkg | Take ownership of files installed by something else. |
+| `export.py` | 270 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
+| `transaction.py` | 450 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
 
 ## The top
 
 | file | lines | needs | what it does |
 |---|---|---|---|
-| `update.py` | 193 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
-| `cascade.py` | 144 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
-| `cli.py` | 678 | everything | Argument parsing and output. Nothing clever lives here. |
+| `update.py` | 250 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
+| `cascade.py` | 187 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
+| `cli.py` | 691 | everything | Argument parsing and output. Nothing clever lives here. |
 
 ## Where to look when something breaks
 
@@ -49,6 +49,7 @@ a module grows an import this list does not allow.
 | a recipe patch stopped working | run the build and read the `prepare()` lines. A `STALE:` line means upstream fixed it. |
 | an exported package is huge | `export.py` - it must hardlink into the stage, not copy. `/usr/libexec/git-core` is 146 names on one inode: copied, git goes from 140 MiB to 3 GiB. |
 | an exported package is refused | a file no longer matches its recorded digest. That is `minerva verify`'s complaint too, and exporting anyway would ship a package that lies about itself. |
+| `verify` calls a working system damaged | `db.VOLATILE`. Caches generated from other packages' files - `gschemas.compiled`, the icon caches, `ld.so.cache` - are stale by design the moment anything else is installed. They were reported as **modified**, so `athenadria-base` was permanently "2 modified". They are now their own category. |
 | an export refuses something that is not wrong | `export.py` must classify a path the way `transaction.verify` does. A device node, a file since replaced by a symlink, and a record with no digest are all **unverifiable, not modified**. The first 299-package run refused `libfuse` and `athenadria-base` for exactly those, because export had its own weaker rule. |
 
 ## Two rules that keep it honest

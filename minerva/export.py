@@ -35,7 +35,7 @@ that package, unless the operator overrides it.
 Generated caches are the known exception: gschemas.compiled and
 icon-theme.cache are rewritten by whatever installs a schema or an icon, so
 they drift immediately and legitimately. They are not content, they are
-derived state, and the installer regenerates them. See REGENERATED.
+derived state, and the installer regenerates them. See db.VOLATILE.
 
 WHAT COUNTS AS A MISMATCH
 
@@ -64,16 +64,11 @@ import tempfile
 
 from . import db, pkg
 
-# Files that any install regenerates, and that therefore drift from their
-# recorded digest as soon as anything else is installed. Shipping a stale one
-# is worse than shipping none: the post-install step rebuilds them anyway.
-REGENERATED = (
-    "/usr/share/glib-2.0/schemas/gschemas.compiled",
-    "/usr/share/icons/hicolor/icon-theme.cache",
-    "/usr/share/icons/Adwaita/icon-theme.cache",
-    "/usr/share/applications/mimeinfo.cache",
-    "/etc/ld.so.cache",
-)
+# Which files those are is db.VOLATILE: the same list verify needs, kept
+# where the records are rather than duplicated here. Shipping a stale one is
+# worse than shipping none, because the post-install step rebuilds them
+# anyway.
+REGENERATED = db.VOLATILE
 
 # The commands that rebuild them, for the installer to run in the target.
 REGENERATE_WITH = (
