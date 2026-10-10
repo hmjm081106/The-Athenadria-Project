@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Stage 2 of the Athenadria installer: the package set into the target root.
+
+    athenadria-packages --plan              what it would install, and why
+    athenadria-packages --apply             install it (needs root)
+    athenadria-packages --cycles            the dependency cycles it breaks
+
+--plan is the default, and --apply is the only thing that writes.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_packages as P  # noqa: E402
+
+
+def human(n):
+    return f"{n / 2 ** 30:.2f} GiB" if n >= 2 ** 30 else f"{n / 2 ** 20:.0f} MiB"
+
+
+def show_plan(ordered, missing, unmeasured, cycles, args):
+    print(f"repository  {args.repo}")
+    print(f"target      {args.target}")
+    print(f"packages    {len(ordered)} selected, {human(P.total_bytes(ordered))} "
+          f"of archives to read")
+    print()
+    print("install order (first 15)")
+    for i, a in enumerate(ordered[:15], 1):
+        print(f"  {i:3}  {a.name:28} {a.fullversion}")
+    if len(ordered) > 15:
+        print(f"       ... {len(ordered) - 15} more")
+    print()
+    if missing:
+        print(f"{len(missing)} installed package(s) the repository cannot supply "
+              f"at the installed version:")
+        for name, want in missing:
+            print(f"    {name} {want}")
+        print("  run  minerva export  for these before installing.")
+        print()
+    if unmeasured:
+        print(f"{len(unmeasured)} package(s) have no measured dependencies, so "
+              f"their place in the order is alphabetical:")
+        for name in unmeasured[:10]:
+            print(f"    {name}")
+        print()
+    if cycles:
+        print(f"{len(cycles)} dependency cycle(s), broken by name order:")
+        for g in cycles:
+            print(f"    {len(g)} packages, including {', '.join(g[:4])}")
+        print("  one group around athenadria-base is expected: it provides "
+              "libc and\n  also consumes libgtk-3 and libQt6Qml. See "
+              "lib/athenadria_packages.py.")
+        print()
+    print("afterwards, in the target:")
+    for argv in P.regenerate_commands(args.target):
+        print(f"    {' '.join(argv)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true",
+                      help="show what would happen (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="actually install into the target")
+    mode.add_argument("--cycles", action="store_true",
+                      help="print the dependency cycles in full")
+    ap.add_argument("--target", default=P.TARGET)
+    ap.add_argument("--repo", default=P.REPO_DIR)
+    ap.add_argument("--source-root", default="/",
+                    help="the database describing what to install")
+    ap.add_argument("--force", action="store_true",
+                    help="pass --force to each transaction")
+    args = ap.parse_args()
+
+    try:
+        ordered, missing, unmeasured, cycles = P.plan(
+            target=args.target, repo_dir=args.repo, source_root=args.source_root)
+    except P.PackageError as exc:
+        sys.exit(f"athenadria-packages: {exc}")
+
+    if args.cycles:
+        for g in cycles:
+            print(f"{len(g)} packages:")
+            for n in g:
+                print(f"    {n}")
+        return 0
+
+    if not args.apply:
+        show_plan(ordered, missing, unmeasured, cycles, args)
+        return 0
+
+    # -- from here on it writes --
+    if os.geteuid() != 0:
+        sys.exit("--apply needs root")
+    if missing:
+        sys.exit(f"athenadria-packages: refusing to install an incomplete set; "
+                 f"{len(missing)} package(s) have no archive at the installed "
+                 f"version. Run --plan to see them.")
+    try:
+        P.check_target(args.target)
+    except P.PackageError as exc:
+        sys.exit(f"athenadria-packages: {exc}")
+
+    print(f"installing {len(ordered)} packages into {args.target}")
+    print(f"{human(P.total_bytes(ordered))} of archives\n")
+    try:
+        done = P.install_all(ordered, target=args.target, dry_run=False,
+                             say=print, force=args.force)
+    except P.PackageError as exc:
+        sys.exit(f"\nathenadria-packages: {exc}")
+    print(f"\n{len(done)} packages installed")
+
+    print("\nrebuilding the caches export left out")
+    results = P.regenerate(args.target, dry_run=False, say=print)
+    failed = [a for a, rc in results if rc not in (0, None)]
+    if failed:
+        print(f"\n{len(failed)} cache command(s) did not succeed. The system "
+              f"will still boot;\nicons or schemas may be missing until they "
+              f"are rerun.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
