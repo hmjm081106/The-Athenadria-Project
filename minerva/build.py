@@ -200,6 +200,18 @@ def _lint(recipe, stage, say):
         problems.append("installs configuration into /usr/etc "
                         "(pass --sysconfdir=/etc)")
 
+    # Files under /usr/local mean the build ignored --prefix=/usr. Minerva owns
+    # /usr; /usr/local is for things it does not manage, so a package landing
+    # there installs software nothing can find. A single stray `#` mid-line in
+    # a recipe's meson invocation is enough to cause it, by commenting out the
+    # --prefix that followed.
+    local = os.path.join(stage, "usr/local")
+    if os.path.isdir(local):
+        count = sum(len(f) for _r, _d, f in os.walk(local))
+        if count:
+            problems.append(f"installs {count} file(s) under /usr/local "
+                            "(the build ignored --prefix=/usr)")
+
     # A shared library with no headers and no pkg-config file cannot be built
     # against - that is how libx264 became unusable here.
     libdir = os.path.join(stage, "usr/lib")

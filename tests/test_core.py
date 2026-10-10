@@ -24,6 +24,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 
+from minerva.recipe import RecipeError  # noqa: E402
 from minerva import build, db, deps, elf, graph, index, pkg, version  # noqa: E402
 
 PASS = FAIL = 0
@@ -598,6 +599,39 @@ else:
 
 check("a tree with no ELF files at all yields no leaks",
       build._leaked_runpaths(tempfile.mkdtemp(prefix="minerva-empty-")) == set())
+
+
+print("\nbuild lint: a prefix that was ignored")
+
+
+class _FakeRecipe:
+    name = "fake"
+    arrays = {"options": []}
+
+
+def _lint_refuses(rel):
+    """True if _lint rejects a stage containing one file at `rel`."""
+    d = tempfile.mkdtemp(prefix="minerva-prefix-")
+    try:
+        full = os.path.join(d, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write("x")
+        try:
+            build._lint(_FakeRecipe(), d, say=lambda *a: None)
+            return False
+        except RecipeError:
+            return True
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+check("a stage installing into /usr/local is refused",
+      _lint_refuses("usr/local/include/x.h"))
+check("a stage installing into /usr is accepted",
+      not _lint_refuses("usr/include/x.h"))
+check("a stage installing into /usr/etc is refused",
+      _lint_refuses("usr/etc/x.conf"))
 
 
 print(f"\n{PASS} passed, {FAIL} failed")

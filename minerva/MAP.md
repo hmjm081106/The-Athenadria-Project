@@ -1,6 +1,6 @@
 # Minerva: what is where
 
-5,640 lines in 21 files. Nothing imports anything above it in this list, so you
+5,652 lines in 21 files. Nothing imports anything above it in this list, so you
 can read it top to bottom and never need a file you have not met yet. The
 ordering is checked mechanically by `tests/test_layering.py`, which fails if
 a module grows an import this list does not allow.
@@ -24,7 +24,7 @@ a module grows an import this list does not allow.
 | `index.py` | 200 | db, elf | Which package provides which soname. |
 | `graph.py` | 516 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
 | `watch.py` | 302 | version | Ask upstream what the latest release is. |
-| `build.py` | 258 | diagnose, elf, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
+| `build.py` | 270 | diagnose, elf, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
 | `adopt.py` | 358 | db, pkg | Take ownership of files installed by something else. |
 | `export.py` | 271 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
 | `transaction.py` | 501 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
@@ -49,6 +49,7 @@ a module grows an import this list does not allow.
 | a recipe patch stopped working | run the build and read the `prepare()` lines. A `STALE:` line means upstream fixed it. |
 | an exported package is huge | `export.py` - it must hardlink into the stage, not copy. `/usr/libexec/git-core` is 146 names on one inode: copied, git goes from 140 MiB to 3 GiB. |
 | an **installed** package is huge, though its archive was small | `pkg.Archive.extract` - the hardlink half. It rewrote `member.name` to strip the `root/` prefix and left `member.linkname` carrying it, so tarfile could not find the target and silently extracted a full copy of it. Both halves have to hold, or the archive stores one inode and the install makes 146. |
+| a package installs but nothing can find it | `build.py` lint. Files under /usr/local mean --prefix=/usr was ignored; Minerva owns /usr. One stray `#` mid-line in a recipe commented out the prefix and lcms2-dev's first build landed entirely in /usr/local. |
 | a package runs on the machine that built it and nowhere else | `build.py:_leaked_runpaths`. A RUNPATH naming the build tree, which is what you get building against a scratch prefix instead of installed dependencies - the only way to build a new chain without root. `$ORIGIN` and /usr are fine; /tmp, /home and the stage are not. |
 | an exported package is refused | a file no longer matches its recorded digest. That is `minerva verify`'s complaint too, and exporting anyway would ship a package that lies about itself. |
 | `verify` calls a working system damaged | `db.VOLATILE`. Caches generated from other packages' files - `gschemas.compiled`, the icon caches, `ld.so.cache` - are stale by design the moment anything else is installed. They were reported as **modified**, so `athenadria-base` was permanently "2 modified". They are now their own category. |

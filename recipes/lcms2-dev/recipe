@@ -1,0 +1,48 @@
+name=lcms2-dev
+version=2.19
+release=1
+summary="Headers and pkg-config file for the lcms2 that athenadria-base already ships"
+homepage=https://littlecms.com/
+license="MIT"
+
+# Upstream tags 2.19 as "lcms2.19", dropping the "2." - not lcms2.2.19.
+sources=(https://github.com/mm2/Little-CMS/releases/download/lcms2.${version#2.}/lcms2-${version}.tar.gz)
+sha256=(49e7e134e4299733dd0eda434fa468997a28ab3d33fa397c642b03644f552216)
+watch=github:mm2/Little-CMS
+
+# WHY THIS PACKAGE EXISTS
+#
+# athenadria-base ships /usr/lib/liblcms2.so with no header and no .pc file,
+# so nothing on this system could be built against lcms2 - and GIMP requires
+# it unconditionally (meson.build: dependency('lcms2') with no required:false).
+#
+# This package ships ONLY the headers and the .pc file. It deliberately does
+# not ship the library: base owns /usr/lib/liblcms2.so, and taking that path
+# over would need --force, which is how a working libc gets replaced by a
+# broken one. The linker finds base's copy via -llcms2 as it always did.
+#
+# The version is not a choice. Base's library reports 2190 from
+# cmsGetEncodedCMMversion() and carries a liblcms2.so.2.0.19 debug link, so
+# base is lcms2 2.19 and these headers must be 2.19 too. Newer headers would
+# declare functions base's library does not export, and the mismatch would
+# surface as a link error in whatever was unlucky enough to use one.
+
+build() {
+    # lcms2-$version, not $name-$version: the tarball unpacks to lcms2-2.19
+    # while this package is called lcms2-dev.
+    meson setup lcms2-$version build --prefix=/usr --buildtype=release
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # Keep the headers and the .pc; drop everything base already owns or that
+    # a dev-files package has no business shipping.
+    rm -rf "$STAGE"/usr/lib/liblcms2.so* \
+           "$STAGE"/usr/lib/liblcms2.a \
+           "$STAGE"/usr/lib/liblcms2_fast_float.* \
+           "$STAGE"/usr/lib/liblcms2_threaded.* \
+           "$STAGE"/usr/bin \
+           "$STAGE"/usr/share
+}
