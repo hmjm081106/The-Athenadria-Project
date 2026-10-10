@@ -1,0 +1,39 @@
+set timeout=3
+set default=0
+set gfxpayload=keep
+
+search --no-floppy --file --set=root /athenadria/vmlinuz-7.2.8-pm3.efi
+
+# Athenadria runs one kernel: 7.2.8-pm3, built from the 7.2.8 source with this
+# machine's own patch series. What each round added, kept here because the
+# reasons are not recoverable from the config alone:
+#
+#   pm   - INTEL_IDLE (acpi_idle was being used on this CPU), the Lenovo
+#          GameZone driver for power profiles, IKCONFIG.
+#   pm2  - the Intel MEI GSC stack (INTEL_MEI_GSC, _GSC_PROXY, _PXP, _HDCP as
+#          modules) and DRM_I915_PXP, fixing "i915 GT1: GSC proxy handler
+#          failed to init" - the GSC firmware loaded, the mei side was never
+#          built. Affects PXP and HDCP only.
+#   pm3  - the media and USB-audio subsystems, missing entirely before:
+#          CONFIG_MEDIA_SUPPORT unset meant no V4L2, so the built-in Syntek
+#          camera and the NexiGo N970P were invisible; CONFIG_SND_USB_AUDIO
+#          unset meant every USB audio device was dead, the Dell dock
+#          included. Added as modules: USB_VIDEO_CLASS, SND_USB_AUDIO,
+#          videobuf2-*. Built in: MEDIA_SUPPORT, VIDEO_DEV, MEDIA_CONTROLLER.
+#
+# NVIDIA 595.99.02 is built against this kernel. A new kernel needs the module
+# rebuilt against it before its entry is added here.
+#
+# The earlier entries (7.2.8, -pm, -pm2) and the pre-GRUB EFISTUB escape hatch
+# were removed on request. Their images are still under /athenadria and
+# /EFI/BOOT, so any of them can be restored by re-adding a menuentry.
+menuentry "Athenadria" {
+    linux  /athenadria/vmlinuz-7.2.8-pm3.efi rd.luks.uuid=e5124944-0440-41df-8f13-5d935d3cb9a4 rd.lvm.vg=athenadria_usb root=UUID=15f31f30-46d6-46b3-a160-3f072218d68f rootflags=subvol=@ rw rootwait console=tty0
+    initrd /athenadria/initramfs-7.2.8-pm3.img
+}
+
+# Not an Athenadria entry; kept so the firmware's boot-device menu stays
+# reachable without a keyboard shortcut during POST.
+menuentry "Reboot into firmware setup" {
+    fwsetup
+}

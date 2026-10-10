@@ -29,3 +29,11 @@ On a from-source distro "AMD GPU: supported" is four independent claims —
 hardware present, kernel module built, firmware on disk, and mesa compiled
 with that gallium/Vulkan driver. Two of those are build-time and cannot be
 fixed by installing anything, so each is checked and reported separately.
+
+## boot/
+
+`grub.cfg.new` is the single-entry GRUB menu (one `Athenadria`, booting
+7.2.8-pm3, plus firmware setup). `install-grub-cfg.sh` installs it under
+sudo: it verifies the kernel and initramfs it points at exist, refuses to run
+unless 7.2.8-pm3 is the running kernel, backs up the live config with a
+timestamp, and prints the one-line undo.
