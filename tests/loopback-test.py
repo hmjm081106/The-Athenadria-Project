@@ -64,11 +64,13 @@ def main():
     if os.geteuid() != 0:
         sys.exit("needs root: sudo python3 tests/loopback-test.py")
 
-    missing = [t for t in ("losetup", "sgdisk", "wipefs", "cryptsetup",
-                           "pvcreate", "vgcreate", "lvcreate", "mkfs.vfat",
-                           "mkfs.btrfs", "mkswap", "partprobe", "udevadm",
-                           "blkid", "btrfs")
-               if not have(t)]
+    # Derived from the plan, not hardcoded. A hand-written list drifts: this
+    # one still demanded sgdisk and partprobe after the plan had stopped using
+    # them, so the harness refused to run over tools it no longer needed.
+    needed = {s.argv[0] for s in D.plan("/dev/null-placeholder")}
+    # Plus what only the harness itself uses, for setup and teardown.
+    needed |= {"losetup", "blkid", "vgs", "vgchange", "swapoff"}
+    missing = sorted(t for t in needed if not have(t))
     if missing:
         sys.exit(f"missing tools, cannot run: {', '.join(missing)}")
 

@@ -285,5 +285,14 @@ if os.path.exists("/sys/class/block/sda1"):
           D.disk_size_mib("/dev/sda") > 0)
     check("sda has holders (it is in use)", len(D.holders_of("/dev/sda")) > 0)
 
+# This one is about the machine, not the code, and it is here because the
+# alternative was finding out from a user mid-install: the plan once called
+# sgdisk and partprobe, which Athenadria does not ship at all.
+print("\nevery tool the plan calls is actually installed")
+import shutil  # noqa: E402
+
+for tool in sorted({st.argv[0] for st in D.plan("/dev/sdz")}):
+    check(f"{tool} is on PATH", shutil.which(tool) is not None)
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
