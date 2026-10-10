@@ -187,6 +187,53 @@ class Transaction:
             return
         shutil.rmtree(self._backup_dir, ignore_errors=True)
 
+    # -- pre-flight guards --------------------------------------------------
+    #
+    # Both run before anything is written, so refusing costs nothing and
+    # leaves no partial state. Separate functions because each is a complete
+    # question with its own answer, and because the body of install() should
+    # read as the sequence of things it does rather than the things it first
+    # checks.
+
+    def _refuse_on_conflicts(self, archive, name, force):
+        """Refuse if another package already owns a file this one ships.
+
+        Two packages owning one path means whichever is removed last deletes
+        a file the other still needs. `force` takes the files over instead.
+        """
+        paths = [p for k, _, p in archive.records if k != pkg.KIND_DIR]
+        clashes = self.database.conflicts(paths, ignoring=name)
+        if clashes and not force:
+            listing = "\n".join(f"    {p}  (owned by {o})"
+                                for p, o in sorted(clashes.items())[:10])
+            raise TransactionError(
+                f"{name}: {len(clashes)} file(s) already owned by another package:\n{listing}")
+
+    def _refuse_on_lost_setuid(self, archive, name, force):
+        """Refuse if a program that is setuid now would stop being setuid.
+
+        A sudo that cannot become root, or an Xorg that cannot start, is a
+        lockout rather than an upgrade - and the cause is invisible, because
+        the install succeeded. `force` downgrades it to a warning.
+        """
+        special = stat.S_ISUID | stat.S_ISGID
+        lost = []
+        for path, mode in archive.modes().items():
+            try:
+                live = os.lstat(self._abs(path))
+            except OSError:
+                continue
+            if stat.S_ISREG(live.st_mode) and live.st_mode & special and not mode & special:
+                lost.append(f"{path} ({stat.filemode(live.st_mode)} -> {stat.filemode(stat.S_IFREG | mode)})")
+        if not lost:
+            return
+        listing = "\n".join(f"    {l}" for l in lost)
+        msg = (f"{name}: would remove setuid/setgid from:\n{listing}\n"
+               f"  add a chmod to the recipe's stage(), or use --force")
+        if not force:
+            raise TransactionError(msg)
+        self._say(f"  warning: {msg}")
+
     # -- install ------------------------------------------------------------
 
     def install(self, archive_path, force=False):
@@ -202,33 +249,8 @@ class Transaction:
         name = archive.name
         existing = self.database.get(name)
 
-        paths = [p for k, _, p in archive.records if k != pkg.KIND_DIR]
-        clashes = self.database.conflicts(paths, ignoring=name)
-        if clashes and not force:
-            listing = "\n".join(f"    {p}  (owned by {o})"
-                                for p, o in sorted(clashes.items())[:10])
-            raise TransactionError(
-                f"{name}: {len(clashes)} file(s) already owned by another package:\n{listing}")
-
-        # A program that is setuid now must not quietly stop being setuid:
-        # a sudo that cannot become root, or an Xorg that cannot start, is
-        # a lockout rather than an upgrade.
-        special = stat.S_ISUID | stat.S_ISGID
-        lost = []
-        for path, mode in archive.modes().items():
-            try:
-                live = os.lstat(self._abs(path))
-            except OSError:
-                continue
-            if stat.S_ISREG(live.st_mode) and live.st_mode & special and not mode & special:
-                lost.append(f"{path} ({stat.filemode(live.st_mode)} -> {stat.filemode(stat.S_IFREG | mode)})")
-        if lost:
-            listing = "\n".join(f"    {l}" for l in lost)
-            msg = (f"{name}: would remove setuid/setgid from:\n{listing}\n"
-                   f"  add a chmod to the recipe's stage(), or use --force")
-            if not force:
-                raise TransactionError(msg)
-            self._say(f"  warning: {msg}")
+        self._refuse_on_conflicts(archive, name, force)
+        self._refuse_on_lost_setuid(archive, name, force)
 
         # before anything is written, so a failure can put the record back
         self._snapshot_db(name)

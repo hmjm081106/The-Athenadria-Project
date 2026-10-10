@@ -401,5 +401,169 @@ check("newer() agrees with compare()",
       and version.newer("1.9", "1.10") is False)
 check("an equal version is not newer", version.newer("1.0", "1.0") is False)
 
+# ====================================================== transaction.py =====
+# Nothing covered install, remove or either guard. The setuid guard in
+# particular protects against a failure that is invisible after the fact: the
+# install succeeds, and sudo simply stops being able to become root.
+print("\ntransaction: install, guards, rollback and remove")
+from minerva import transaction  # noqa: E402
+
+tmp = tempfile.mkdtemp(prefix="minerva-core-test-")
+stage = os.path.join(tmp, "stage")
+out = os.path.join(tmp, "out")
+root = os.path.join(tmp, "root")
+os.makedirs(os.path.join(stage, "usr/bin"))
+os.makedirs(out)
+os.makedirs(os.path.join(root, "var/lib/minerva/db"))
+
+
+def restage(content, mode):
+    with open(os.path.join(stage, "usr/bin/prog"), "w") as fh:
+        fh.write(content)
+    os.chmod(os.path.join(stage, "usr/bin/prog"), mode)
+
+
+import stat as _stat  # noqa: E402
+
+restage("v1\n", 0o4755)                       # setuid
+a1 = pkg.create(stage, {"name": "p", "version": "1", "release": "1"}, "", out)
+tx = transaction.Transaction(root, verbose=False)
+tx.install(a1)
+tx.commit()
+live = os.path.join(root, "usr/bin/prog")
+check("an install puts the file in place", os.path.exists(live))
+check("and keeps its setuid bit",
+      bool(os.stat(live).st_mode & _stat.S_ISUID))
+check("the database records it", db.Database(root).get("p") is not None)
+
+restage("v2\n", 0o755)                        # setuid dropped
+a2 = pkg.create(stage, {"name": "p", "version": "2", "release": "1"}, "", out)
+try:
+    tx = transaction.Transaction(root, verbose=False)
+    tx.install(a2)
+    tx.commit()
+    check("an upgrade that would drop setuid is refused", False)
+except transaction.TransactionError as exc:
+    check("an upgrade that would drop setuid is refused",
+          "setuid" in str(exc), str(exc).splitlines()[0])
+check("and the refusal left the old version in place",
+      open(live).read().strip() == "v1")
+check("still setuid after the refusal",
+      bool(os.stat(live).st_mode & _stat.S_ISUID))
+check("the database still describes the old version",
+      db.Database(root).get("p").version == "1")
+
+tx = transaction.Transaction(root, verbose=False)
+tx.install(a2, force=True)
+tx.commit()
+check("--force upgrades anyway", open(live).read().strip() == "v2")
+check("and the database follows", db.Database(root).get("p").version == "2")
+
+a3 = pkg.create(stage, {"name": "other", "version": "1", "release": "1"}, "", out)
+try:
+    tx = transaction.Transaction(root, verbose=False)
+    tx.install(a3)
+    tx.commit()
+    check("a package claiming another's file is refused", False)
+except transaction.TransactionError as exc:
+    check("a package claiming another's file is refused",
+          "already owned" in str(exc), str(exc).splitlines()[0])
+check("and it was not recorded", db.Database(root).get("other") is None)
+
+missing, changed, unver, unread, volatile = transaction.verify(root, "p")
+check("verify finds nothing wrong with a fresh install",
+      not (missing or changed), f"{missing} {changed}")
+with open(live, "w") as fh:
+    fh.write("tampered\n")
+missing, changed, _u, _r, _v = transaction.verify(root, "p")
+check("verify notices a tampered file", changed == ["/usr/bin/prog"],
+      str(changed))
+os.unlink(live)
+missing, changed, _u, _r, _v = transaction.verify(root, "p")
+check("verify notices a deleted file", missing == ["/usr/bin/prog"],
+      str(missing))
+
+restage("v2\n", 0o755)
+tx = transaction.Transaction(root, verbose=False)
+tx.install(a2, force=True)
+tx.commit()
+tx = transaction.Transaction(root, verbose=False)
+tx.remove("p")
+tx.commit()
+check("remove deletes the file", not os.path.exists(live))
+check("and forgets the record", db.Database(root).get("p") is None)
+try:
+    transaction.verify(root, "p")
+    check("verifying a removed package raises", False)
+except transaction.TransactionError as exc:
+    check("verifying a removed package raises", "not installed" in str(exc))
+shutil.rmtree(tmp, ignore_errors=True)
+
+# ============================================================== cli.py =====
+# Written before main() was split into per-group helpers, so the split has
+# something to be checked against. Nothing here runs a command: it checks
+# that every subcommand still parses and still dispatches to the handler it
+# is supposed to, which is exactly what rearranging the parser can break.
+print("\ncli: every subcommand parses and dispatches")
+from minerva import cli  # noqa: E402
+
+EXPECTED = {
+    "build": cli.cmd_build, "install": cli.cmd_install,
+    "remove": cli.cmd_remove, "measure": cli.cmd_measure,
+    "deps": cli.cmd_deps, "rdeps": cli.cmd_rdeps,
+    "cascade": cli.cmd_cascade, "why": cli.cmd_why,
+    "orphans": cli.cmd_orphans, "stale": cli.cmd_stale,
+    "diff": cli.cmd_diff, "list": cli.cmd_list, "info": cli.cmd_info,
+    "files": cli.cmd_files, "export": cli.cmd_export, "owns": cli.cmd_owns,
+    "verify": cli.cmd_verify, "adopt": cli.cmd_adopt,
+    "import": cli.cmd_import, "claim": cli.cmd_claim,
+    "check": cli.cmd_check, "outdated": cli.cmd_outdated,
+    "upgrade": cli.cmd_upgrade,
+}
+# One minimal valid invocation per subcommand.
+ARGS = {
+    "build": ["recipe"], "install": ["pkg"], "remove": ["pkg"],
+    "measure": [], "deps": ["pkg"], "rdeps": ["pkg"], "cascade": ["pkg"],
+    "why": ["libc.so.6"], "orphans": [], "stale": [], "diff": [],
+    "list": [], "info": ["pkg"], "files": ["pkg"], "export": [],
+    "owns": ["/usr/bin/git"], "verify": [], "adopt": [], "import": ["path"],
+    "claim": ["name", "/usr/bin/git"], "check": [], "outdated": [],
+    "upgrade": [],
+}
+
+wrong = []
+for name, func in sorted(EXPECTED.items()):
+    argv = [name] + ARGS[name]
+    try:
+        args = cli.parse_args(argv)
+    except SystemExit as exc:
+        wrong.append(f"{name}: argparse rejected {argv} (exit {exc.code})")
+        continue
+    if getattr(args, "func", None) is not func:
+        wrong.append(f"{name}: dispatches to "
+                     f"{getattr(getattr(args, 'func', None), '__name__', None)}")
+check(f"all {len(EXPECTED)} subcommands parse and dispatch correctly",
+      not wrong, "; ".join(wrong[:6]))
+
+check("every cmd_* handler is reachable from a subcommand",
+      sorted(EXPECTED.values(), key=lambda f: f.__name__) ==
+      sorted((getattr(cli, n) for n in dir(cli)
+              if n.startswith("cmd_") and callable(getattr(cli, n))),
+             key=lambda f: f.__name__),
+      str(sorted(n for n in dir(cli) if n.startswith("cmd_"))))
+
+check("--root defaults to /", cli.parse_args(["list"]).root == "/")
+check("--root is accepted before the subcommand",
+      cli.parse_args(["--root", "/mnt/x", "list"]).root == "/mnt/x")
+
+for argv, why in ((["nosuchcommand"], "an unknown subcommand"),
+                  ([], "no subcommand at all"),
+                  (["info"], "a subcommand missing its required argument")):
+    try:
+        cli.parse_args(argv)
+        check(f"{why} is rejected", False)
+    except SystemExit as exc:
+        check(f"{why} is rejected", exc.code != 0, str(exc.code))
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

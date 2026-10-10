@@ -603,14 +603,9 @@ def cmd_upgrade(args):
     return 0
 
 
-def main(argv=None):
-    """Parse the command line and dispatch. Returns the process exit code."""
-    p = argparse.ArgumentParser(
-        prog="minerva", description="Minerva - Athenadria's package manager")
-    p.add_argument("--version", action="version", version=f"minerva {VERSION}")
-    p.add_argument("--root", default="/", help="operate on an alternate root")
-    sub = p.add_subparsers(dest="command", required=True)
 
+def _add_build_commands(sub):
+    """Building, installing and removing: the commands that change the system."""
     b = sub.add_parser("build", help="build a package from a recipe")
     b.add_argument("recipe")
     b.add_argument("--outdir", default=buildmod.OUTDIR)
@@ -656,6 +651,16 @@ def main(argv=None):
                     help="proceed even if some dependents have no recipe to rebuild from")
     ca.set_defaults(func=cmd_cascade)
 
+    u = sub.add_parser("upgrade", help="rebuild at the newest upstream version")
+    u.add_argument("name", nargs="*")
+    u.add_argument("--to", help="upgrade to a specific version")
+    u.add_argument("--build-only", action="store_true", help="build but do not install")
+    u.set_defaults(func=cmd_upgrade)
+
+
+def _add_graph_commands(sub):
+    """Questions about the dependency graph. All read-only except measure,
+    which records what it measured."""
     wy = sub.add_parser(
         "why", help="what actually loads this soname, and from which file")
     wy.add_argument("soname", help="e.g. libfmt.so.11")
@@ -680,6 +685,10 @@ def main(argv=None):
                     help="snapshot date, e.g. 20260929 (default: the most recent)")
     df.set_defaults(func=cmd_diff)
 
+
+def _add_inspect_commands(sub):
+    """Looking at what is installed, and checking it is still what was
+    installed."""
     sub.add_parser("list", help="list installed packages").set_defaults(func=cmd_list)
 
     n = sub.add_parser("info", help="show package details")
@@ -713,6 +722,9 @@ def main(argv=None):
     v.add_argument("name", nargs="*")
     v.set_defaults(func=cmd_verify)
 
+
+def _add_adopt_commands(sub):
+    """Bringing software Minerva did not install under its management."""
     a = sub.add_parser("adopt", help="import packages another manager installed")
     a.add_argument("name", nargs="*")
     a.add_argument("--dry-run", action="store_true", help="report, change nothing")
@@ -739,6 +751,9 @@ def main(argv=None):
     cl.add_argument("--dry-run", action="store_true")
     cl.set_defaults(func=cmd_claim)
 
+
+def _add_upstream_commands(sub):
+    """Asking upstreams what they have released, and acting on the answer."""
     c = sub.add_parser("check", help="ask upstreams what they have released")
     c.add_argument("name", nargs="*")
     c.set_defaults(func=cmd_check)
@@ -747,16 +762,45 @@ def main(argv=None):
     d.add_argument("name", nargs="*")
     d.set_defaults(func=cmd_outdated)
 
-    u = sub.add_parser("upgrade", help="rebuild at the newest upstream version")
-    u.add_argument("name", nargs="*")
-    u.add_argument("--to", help="upgrade to a specific version")
-    u.add_argument("--build-only", action="store_true", help="build but do not install")
-    u.set_defaults(func=cmd_upgrade)
 
-    args = p.parse_args(argv)
+def build_parser():
+    """The full argument parser, with every subcommand registered.
 
-    # A closed terminal (SIGHUP) or a kill (SIGTERM) would otherwise end the
-    # process without unwinding, skipping every cleanup and rollback path.
+    Separate from main() so a test can ask what the command line accepts
+    without running anything, and so the 23 subcommands are declared in five
+    topical groups instead of one 145-line run. Adding a command then has an
+    obvious home, and reading one group does not mean reading all of them.
+    """
+    p = argparse.ArgumentParser(
+        prog="minerva", description="Minerva - Athenadria's package manager")
+    p.add_argument("--version", action="version", version=f"minerva {VERSION}")
+    p.add_argument("--root", default="/", help="operate on an alternate root")
+    sub = p.add_subparsers(dest="command", required=True)
+    for register in (_add_build_commands, _add_graph_commands,
+                     _add_inspect_commands, _add_adopt_commands,
+                     _add_upstream_commands):
+        register(sub)
+    return p
+
+
+def parse_args(argv=None):
+    """Parse `argv` (or sys.argv) into a Namespace carrying `func`."""
+    return build_parser().parse_args(argv)
+
+
+def _install_signal_handlers():
+    """Turn SIGHUP and SIGTERM into SystemExit.
+
+    A closed terminal or a kill would otherwise end the process without
+    unwinding, skipping every cleanup and rollback path a transaction
+    depends on.
+    """
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, lambda signum, _frame: sys.exit(128 + signum))
+
+
+def main(argv=None):
+    """Parse the command line and dispatch. Returns the process exit code."""
+    args = parse_args(argv)
+    _install_signal_handlers()
     return args.func(args)

@@ -1,6 +1,6 @@
 # Minerva: what is where
 
-5,494 lines in 21 files. Nothing imports anything above it in this list, so you
+5,601 lines in 21 files. Nothing imports anything above it in this list, so you
 can read it top to bottom and never need a file you have not met yet. The
 ordering is checked mechanically by `tests/test_layering.py`, which fails if
 a module grows an import this list does not allow.
@@ -22,12 +22,12 @@ a module grows an import this list does not allow.
 |---|---|---|---|
 | `deps.py` | 147 | elf | What one package links against, measured. |
 | `index.py` | 200 | db, elf | Which package provides which soname. |
-| `graph.py` | 475 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
+| `graph.py` | 516 | db, elf | `why`, `orphans`, `stale`, `diff`, and graph snapshots. |
 | `watch.py` | 302 | version | Ask upstream what the latest release is. |
 | `build.py` | 219 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
 | `adopt.py` | 358 | db, pkg | Take ownership of files installed by something else. |
 | `export.py` | 271 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
-| `transaction.py` | 479 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
+| `transaction.py` | 501 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
 
 ## The top
 
@@ -35,7 +35,7 @@ a module grows an import this list does not allow.
 |---|---|---|---|
 | `update.py` | 261 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
 | `cascade.py` | 188 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
-| `cli.py` | 762 | everything | Argument parsing and output. Nothing clever lives here. |
+| `cli.py` | 806 | everything | Argument parsing and output. Nothing clever lives here. The 23 subcommands are declared in five topical groups; `build_parser()` assembles them and `main()` is five lines. |
 
 ## Where to look when something breaks
 
@@ -52,6 +52,19 @@ a module grows an import this list does not allow.
 | an exported package is refused | a file no longer matches its recorded digest. That is `minerva verify`'s complaint too, and exporting anyway would ship a package that lies about itself. |
 | `verify` calls a working system damaged | `db.VOLATILE`. Caches generated from other packages' files - `gschemas.compiled`, the icon caches, `ld.so.cache` - are stale by design the moment anything else is installed. They were reported as **modified**, so `athenadria-base` was permanently "2 modified". They are now their own category. |
 | an export refuses something that is not wrong | `export.py` must classify a path the way `transaction.verify` does. A device node, a file since replaced by a symlink, and a record with no digest are all **unverifiable, not modified**. The first 299-package run refused `libfuse` and `athenadria-base` for exactly those, because export had its own weaker rule. |
+
+## Where the long functions are, and which are long on purpose
+
+`elf.py:_parse_data` is the longest at 119 lines and is **meant to be**. It is
+a two-pass walk over the dynamic section sharing eight locals — the offsets,
+the endianness, the string table's bounds. Splitting it means either eight
+parameters or eight attributes on `self`, and either one makes a binary parser
+harder to follow, not easier. The two passes are documented in place.
+
+`export.py:_stage_one` is a dispatch over record kinds where every branch is
+short and the length is the reasoning beside each one. `transaction.py:remove`
+and `cascade.py:run` are ordered sequences whose steps cannot be reordered;
+naming each step would add indirection without adding a seam.
 
 ## Two rules that keep it honest
 

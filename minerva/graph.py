@@ -177,16 +177,18 @@ def _looks_like_plugins(pkg, sonames):
     return False
 
 
-def orphans(root="/", safe=False, say=print):
-    """Installed packages nothing else links against.
 
-    An orphan is a candidate for removal, not a verdict: a package can be
-    wanted for its programs rather than its libraries, and ELF linkage
-    cannot see a script or a dlopen(). `safe` restricts the report to the
-    ones nothing could plausibly want.
+def _classify_orphans(database, root):
+    """Sort every installed package into candidates, tools and plugins.
+
+    Three outcomes, because "nothing links this" means three different
+    things. A package that ships programs is there to be run, so its
+    libraries being unlinked says nothing - cryptsetup and sudo land there.
+    A package whose libraries are loaded by name at runtime cannot show up
+    in the linkage graph at all, so absence of a reference proves nothing
+    about it. Only what is left is a candidate.
     """
-    database = db.Database(root)
-
+    candidates, tools, plugins = {}, [], {}
     candidates, tools, plugins = {}, [], {}
     for name in database.names():
         d = database.deps(name)
@@ -204,7 +206,17 @@ def orphans(root="/", safe=False, say=print):
             plugins[name] = sonames
         else:
             candidates[name] = sonames
+    return candidates, tools, plugins
 
+
+def _report_classification(candidates, tools, plugins, safe, say):
+    """Print what was skipped and why, then the candidates themselves.
+
+    Returns 0 when there is nothing further to do - no candidates at all, or
+    candidates but no deep scan asked for - and None when the caller should
+    carry on. `safe` is taken as a parameter rather than read from an
+    enclosing scope, which is what broke when this was first extracted.
+    """
     if tools:
         say(f"skipped {len(tools)} package(s) that ship programs - a tool is "
             f"not an orphan because its libraries are unlinked:")
@@ -236,7 +248,18 @@ def orphans(root="/", safe=False, say=print):
         say("These are candidates, not conclusions. Re-run with --safe to walk "
             "real files, including ones no package owns, before removing any.")
         return 0
+    return None
 
+
+def _deep_scan(database, candidates, root, say):
+    """Walk real ELF files for references the database cannot see.
+
+    The `--safe` pass. The database only knows about files packages own, so
+    a library held by something unpackaged - or reached through a private
+    RUNPATH - looks unreferenced. This reads every ELF object on the system
+    instead, and returns the set of candidate packages something still
+    needs.
+    """
     # --- the deep pass ------------------------------------------------------
     wanted = {}
     for name, sonames in candidates.items():
@@ -307,6 +330,24 @@ def orphans(root="/", safe=False, say=print):
     say("  Residual risk: dlopen() at runtime leaves no DT_NEEDED and cannot be "
         "measured this way.")
     return 0
+
+
+def orphans(root="/", safe=False, say=print):
+    """Installed packages nothing else links against.
+
+    An orphan is a candidate for removal, not a verdict: a package can be
+    wanted for its programs rather than its libraries, and ELF linkage
+    cannot see a script or a dlopen(). `safe` walks the real files too,
+    including ones no package owns, before calling anything removable.
+    """
+    database = db.Database(root)
+    candidates, tools, plugins = _classify_orphans(database, root)
+
+    early = _report_classification(candidates, tools, plugins, safe, say)
+    if early is not None:
+        return early
+    return _deep_scan(database, candidates, root, say)
+
 
 
 # -- stale -------------------------------------------------------------------
