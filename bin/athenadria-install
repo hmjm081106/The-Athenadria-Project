@@ -22,6 +22,19 @@ The detection is not duplicated here; it is the same code athenadria-drivers
 uses, loaded from that file. It has a hyphen in its name and so cannot be
 imported normally, which is the only reason for the importlib dance below.
 
+WHY THE MENU IS SHORTER THAN ARCHINSTALL'S
+
+archinstall asks which desktop, which filesystem, which kernel, because Arch
+has no opinion about any of them. Athenadria does. i3 with its own theme and
+its applications are what the system IS, btrfs with Timeshift is what makes
+the rollbacks in this installer's own safety story possible, and there is one
+kernel. Offering those as menu items would imply they can be varied, and
+every combination the menu implied would need to work.
+
+So they are printed, not offered: a "fixed" block below the choices, visible
+so nothing is hidden, with no key to press. The only real decisions are the
+ones a given machine actually differs on.
+
 WHAT IS AND IS NOT IMPLEMENTED
 
 Driver detection, selection and the install refusal logic are real. The
@@ -91,7 +104,9 @@ class Config:
         self.kernel = os.uname().release
         self.cpu_drivers = list(self.detected_cpu)
         self.gpu_drivers = list(self.detected_gpu)
-        self.profile = "i3 + Egyptian rice"
+        self.filesystem = "btrfs  subvol @ / @home,  compress=zstd:3"
+        self.snapshots = "Timeshift (btrfs mode), 5 daily / 3 weekly / 2 monthly"
+        self.profile = "i3 + Egyptian rice, applications preinstalled"
         self.audio = "pipewire"
         self.network = "systemd-networkd"
 
@@ -138,15 +153,22 @@ def main_menu(cfg):
         ("4", "Root password", "set" if cfg.root_password else f"{WARN}not set{R}", True),
         ("5", "User accounts",
          ", ".join(cfg.users) if cfg.users else f"{WARN}none{R}", True),
-        ("6", "Disk / partitioning",
-         cfg.disk or f"{BAD}not selected{R}", False),
-        ("7", "Bootloader", cfg.bootloader, True),
-        ("8", "Kernel", cfg.kernel, True),
-        ("9", "CPU drivers", drv("cpu", cfg.cpu_drivers), True),
-        ("10", "GPU drivers", drv("gpu", cfg.gpu_drivers), True),
-        ("11", "Profile / desktop", cfg.profile, True),
-        ("12", "Audio", cfg.audio, True),
-        ("13", "Network", cfg.network, True),
+        ("6", "Disk", cfg.disk or f"{BAD}not selected{R}", False),
+        ("7", "CPU drivers", drv("cpu", cfg.cpu_drivers), True),
+        ("8", "GPU drivers", drv("gpu", cfg.gpu_drivers), True),
+    ]
+
+
+def fixed_rows(cfg):
+    """What Athenadria decides for you. Printed so it is visible, not offered."""
+    return [
+        ("Filesystem", f"{cfg.filesystem}"),
+        ("Snapshots", f"{cfg.snapshots}"),
+        ("Bootloader", cfg.bootloader),
+        ("Kernel", cfg.kernel),
+        ("Desktop", cfg.profile),
+        ("Audio", cfg.audio),
+        ("Network", cfg.network),
     ]
 
 
@@ -157,6 +179,10 @@ def render_main(cfg):
     for key, label, value, impl in main_menu(cfg):
         mark = "" if impl else f"  {BAD}(not implemented){R}"
         print(f"  {SEL}{key:>2}{R}  {label:<22} {value}{mark}")
+    print(f"  {DIM}{'-' * 62}{R}")
+    print(f"  {DIM}fixed by Athenadria - shown, not offered{R}")
+    for label, value in fixed_rows(cfg):
+        print(f"      {DIM}{label:<22} {value}{R}")
     print(f"  {DIM}{'-' * 62}{R}")
     print(f"   {SEL}i{R}  Install")
     print(f"   {SEL}q{R}  Abort")
@@ -271,8 +297,8 @@ def main():
             if render_install(cfg) == 0:
                 print(f"  {DIM}(install stages are not implemented yet){R}")
             continue
-        if choice in ("9", "10"):
-            kind = "cpu" if choice == "9" else "gpu"
+        if choice in ("7", "8"):
+            kind = "cpu" if choice == "7" else "gpu"
             while True:
                 render_driver_menu(cfg, kind)
                 try:
