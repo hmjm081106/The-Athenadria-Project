@@ -1,6 +1,6 @@
 # Minerva: what is where
 
-5,000 lines in 21 files. Nothing imports anything above it in this list, so you
+5,075 lines in 21 files. Nothing imports anything above it in this list, so you
 can read it top to bottom and never need a file you have not met yet. The
 ordering is checked mechanically by `tests/test_layering.py`, which fails if
 a module grows an import this list does not allow.
@@ -26,7 +26,7 @@ a module grows an import this list does not allow.
 | `watch.py` | 206 | version | Ask upstream what the latest release is. |
 | `build.py` | 166 | diagnose, pkg | fetch → unpack → prepare() → build() → stage() → archive. |
 | `adopt.py` | 282 | db, pkg | Take ownership of files installed by something else. |
-| `export.py` | 225 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
+| `export.py` | 275 | db, pkg | Rebuild a `.mnv.zst` from what is **already installed**, instead of from source. This is how install media gets a package for all 299 when only 132 were ever cached. |
 | `transaction.py` | 318 | db, deps, index, pkg | Install or remove **atomically**, with rollback. |
 
 ## The top
@@ -35,7 +35,7 @@ a module grows an import this list does not allow.
 |---|---|---|---|
 | `update.py` | 193 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
 | `cascade.py` | 144 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
-| `cli.py` | 496 | everything | Argument parsing and output. Nothing clever lives here. |
+| `cli.py` | 678 | everything | Argument parsing and output. Nothing clever lives here. |
 
 ## Where to look when something breaks
 
@@ -49,6 +49,7 @@ a module grows an import this list does not allow.
 | a recipe patch stopped working | run the build and read the `prepare()` lines. A `STALE:` line means upstream fixed it. |
 | an exported package is huge | `export.py` - it must hardlink into the stage, not copy. `/usr/libexec/git-core` is 146 names on one inode: copied, git goes from 140 MiB to 3 GiB. |
 | an exported package is refused | a file no longer matches its recorded digest. That is `minerva verify`'s complaint too, and exporting anyway would ship a package that lies about itself. |
+| an export refuses something that is not wrong | `export.py` must classify a path the way `transaction.verify` does. A device node, a file since replaced by a symlink, and a record with no digest are all **unverifiable, not modified**. The first 299-package run refused `libfuse` and `athenadria-base` for exactly those, because export had its own weaker rule. |
 
 ## Two rules that keep it honest
 

@@ -183,9 +183,18 @@ def main():
         check("the root mount really carries compress=zstd:3",
               root_opts.get("compress") == "zstd:3", str(root_opts))
         check("the root mount really carries noatime", "noatime" in root_opts)
+        def fstype_at(mountpoint):
+            """The filesystem type mounted at `mountpoint`, or None."""
+            found = None
+            for line in open("/proc/self/mounts"):
+                f = line.split()
+                if len(f) > 2 and os.path.normpath(f[1]) == os.path.normpath(mountpoint):
+                    found = f[2]
+            return found
+
         check("the ESP is mounted at the target's /boot",
-              any(f"{target}/boot" in l and "vfat" in l
-                  for l in mounts.splitlines()))
+              fstype_at(f"{target}/boot") == "vfat",
+              str(fstype_at(f"{target}/boot")))
 
 
         print("\ngenerated configs against the real UUIDs")

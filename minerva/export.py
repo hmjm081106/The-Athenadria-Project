@@ -36,6 +36,26 @@ Generated caches are the known exception: gschemas.compiled and
 icon-theme.cache are rewritten by whatever installs a schema or an icon, so
 they drift immediately and legitimately. They are not content, they are
 derived state, and the installer regenerates them. See REGENERATED.
+
+WHAT COUNTS AS A MISMATCH
+
+Only a regular file whose content differs. That distinction is not invented
+here: transaction.verify already draws it, and the first full export proved
+why by refusing two packages for things that are not wrong at all.
+
+    /dev/fuse        a character device. It has no content to hash, the db
+                     recorded no digest for it, and devtmpfs creates it on
+                     any running system. Carrying it would need root at both
+                     ends to gain nothing. Left out, and reported.
+    /usr/local/bin/  recorded as a regular file, and it was one; installing
+    ivpn             ivpn later replaced it with a symlink to /usr/bin/ivpn.
+                     Hashing it followed the link to a different program, so
+                     it looked modified. The installed system really does
+                     have a symlink there, so that is what gets exported.
+
+The rule: export what is installed, refuse only when a file claims to be
+content that it no longer is. Anything else is reported as a note so the
+drift is visible instead of silent.
 """
 
 import os
@@ -74,13 +94,17 @@ class Result:
     """What came of exporting one package."""
 
     def __init__(self, name, archive=None, skipped=(), problems=(), inodes=0,
-                 links=0):
+                 links=0, notes=()):
         self.name = name
         self.archive = archive
         self.skipped = list(skipped)
         self.problems = list(problems)
         self.inodes = inodes
         self.links = links
+        # Drift that is real but not a reason to refuse: a device node left
+        # out, a record whose kind no longer matches the disk, a file with no
+        # recorded digest to compare against.
+        self.notes = list(notes)
 
     @property
     def ok(self):
@@ -104,7 +128,7 @@ def recipe_text(name, entry, recipe_dir=RECIPE_DIR):
 
 
 def _stage_one(kind, digest, path, stage, root, seen_inodes, counters,
-               verify=True, problems=None, skipped=None):
+               verify=True, problems=None, skipped=None, notes=None):
     """Put one recorded entry into the stage tree. Returns True if included."""
     src = os.path.join(root, path.lstrip("/"))
     dest = os.path.join(stage, path.lstrip("/"))
@@ -120,23 +144,48 @@ def _stage_one(kind, digest, path, stage, root, seen_inodes, counters,
 
     os.makedirs(os.path.dirname(dest), exist_ok=True)
 
-    if kind == pkg.KIND_LINK:
-        target = digest  # for links the manifest stores the target here
+    def _link(target):
         if os.path.lexists(dest):
             os.unlink(dest)
         os.symlink(target, dest)
+
+    if kind == pkg.KIND_LINK:
+        _link(digest)  # for links the manifest stores the target here
         return True
 
-    # A regular file.
+    # A regular file, according to the record. The disk gets the final say.
     if path in REGENERATED:
         skipped.append((path, "regenerated after install"))
         return False
 
-    if not os.path.exists(src):
+    # lexists, not exists: a symlink to something absent is still installed,
+    # and "missing" should mean the path itself is gone.
+    if not os.path.lexists(src):
         problems.append((path, "missing from the installed system"))
         return False
 
-    if verify:
+    if os.path.islink(src):
+        # Something replaced the file with a symlink after it was recorded.
+        # Hashing it would follow the link to another program's content and
+        # read as a modification. Export the link, which is what is there.
+        target = os.readlink(src)
+        _link(target)
+        notes.append((path, f"recorded as a file, installed as a symlink "
+                            f"to {target}; exported as the symlink"))
+        return True
+
+    if not os.path.isfile(src):
+        # Device node, fifo or socket. No content, nothing to hash, and the
+        # kernel or udev provides it on a running system.
+        notes.append((path, "not a regular file (device node, fifo or "
+                            "socket); left out"))
+        return False
+
+    if not digest:
+        # Adopted from a source that kept no digests. Nothing to compare
+        # against, but the content is real and belongs in the package.
+        notes.append((path, "no digest was ever recorded; exported unverified"))
+    elif verify:
         try:
             actual = pkg.hash_file(src)
         except OSError as exc:
@@ -183,7 +232,7 @@ def export(name, outdir, root="/", database=None, verify=True,
     if "version" not in meta:
         raise ExportError(f"{name} has no version in its db record")
 
-    problems, skipped = [], []
+    problems, skipped, notes = [], [], []
     counters = {"inodes": 0, "links": 0}
     seen_inodes = {}
 
@@ -194,17 +243,18 @@ def export(name, outdir, root="/", database=None, verify=True,
                          key=lambda r: (r[0] != pkg.KIND_DIR, r[2]))
         for kind, digest, path in records:
             _stage_one(kind, digest, path, stage, root, seen_inodes, counters,
-                       verify=verify, problems=problems, skipped=skipped)
+                       verify=verify, problems=problems, skipped=skipped,
+                       notes=notes)
 
         if problems and not allow_problems:
             return Result(name, None, skipped, problems,
-                          counters["inodes"], counters["links"])
+                          counters["inodes"], counters["links"], notes)
 
         archive = pkg.create(stage, meta, recipe_text(name, entry, recipe_dir),
                              outdir)
         say(f"  {name}: {os.path.basename(archive)}")
         return Result(name, archive, skipped, problems,
-                      counters["inodes"], counters["links"])
+                      counters["inodes"], counters["links"], notes)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 

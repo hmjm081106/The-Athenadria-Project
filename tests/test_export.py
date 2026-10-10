@@ -82,6 +82,27 @@ class Fixture:
         with open(os.path.join(base, "files"), "w") as fh:
             fh.write("\n".join(lines) + "\n")
 
+    def record_raw(self, name, lines, version="1.0", release="1"):
+        """Write a db record verbatim, so it can disagree with the disk.
+
+        record() derives each kind from what is on disk, which is exactly what
+        cannot be used to test drift between the record and the disk.
+        """
+        base = os.path.join(self.root, "var/lib/minerva/db", name)
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "meta"), "w") as fh:
+            fh.write(f"name={name}\nversion={version}\nrelease={release}\n")
+        with open(os.path.join(base, "files"), "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+
+    def fifo(self, relpath):
+        """A fifo stands in for a device node: both are non-regular files with
+        no content, and mknod for a character device needs root."""
+        full = os.path.join(self.root, relpath.lstrip("/"))
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        os.mkfifo(full)
+        return full
+
     def corrupt(self, relpath, content="tampered"):
         with open(os.path.join(self.root, relpath.lstrip("/")), "w") as fh:
             fh.write(content)
@@ -304,6 +325,124 @@ results = export.export_all(f.out, root=f.root, database=f.database,
                             names=["nope"])
 check("an unknown name is reported, not raised",
       len(results) == 1 and not results[0].ok)
+f.close()
+
+# ------------------------------------- what the first full export turned up --
+# All three of these refused a package on the first 299-package run, and none
+# of them is a corrupt file. transaction.verify already classified each one as
+# unverifiable rather than modified; export now agrees with it.
+print("\nrecords that disagree with the disk")
+
+# libfuse records /dev/fuse: a character device, with no digest, that devtmpfs
+# provides on any running system.
+f = Fixture()
+f.write("/usr/lib/libfuse3.so.3", "ELF\n")
+f.fifo("/dev/fuse")
+f.record_raw("libfuse", [
+    f"{pkg.KIND_DIR}\t-\t/usr",
+    f"{pkg.KIND_DIR}\t-\t/usr/lib",
+    f"{pkg.KIND_FILE}\t\t/dev/fuse",
+    f"{pkg.KIND_FILE}\t{pkg.hash_file(os.path.join(f.root, 'usr/lib/libfuse3.so.3'))}\t/usr/lib/libfuse3.so.3",
+])
+r = export.export("libfuse", f.out, root=f.root, database=f.database)
+check("a package holding a device node still exports", r.ok, str(r.problems))
+check("the device node is not treated as a corrupt file", not r.problems,
+      str(r.problems))
+check("leaving it out is reported as a note",
+      any("/dev/fuse" == path for path, _ in r.notes), str(r.notes))
+check("the note says why",
+     any("not a regular file" in why for _, why in r.notes), str(r.notes))
+check("the archive does not contain it",
+      "root/dev/fuse" not in f.members(r.archive), str(list(f.members(r.archive))))
+check("the real file is still there",
+      "root/usr/lib/libfuse3.so.3" in f.members(r.archive))
+f.close()
+
+# athenadria-base records /usr/local/bin/ivpn as a regular file. Installing
+# ivpn later replaced it with a symlink to a different program, so hashing it
+# followed the link and read as a modification.
+f = Fixture()
+real = f.write("/usr/bin/ivpn", "the real ivpn binary\n", 0o755)
+was = f.write("/usr/local/bin/ivpn", "the original file\n", 0o755)
+digest = pkg.hash_file(was)
+os.unlink(was)
+f.symlink("/usr/bin/ivpn", "/usr/local/bin/ivpn")
+f.record_raw("athenadria-base", [
+    f"{pkg.KIND_DIR}\t-\t/usr",
+    f"{pkg.KIND_DIR}\t-\t/usr/local",
+    f"{pkg.KIND_DIR}\t-\t/usr/local/bin",
+    f"{pkg.KIND_FILE}\t{digest}\t/usr/local/bin/ivpn",
+])
+r = export.export("athenadria-base", f.out, root=f.root, database=f.database)
+check("a file replaced by a symlink does not refuse the package", r.ok,
+      str(r.problems))
+check("it is not called a digest mismatch",
+      not any("digest" in why for _, why in r.problems), str(r.problems))
+check("the drift is reported as a note",
+      any("symlink" in why for _, why in r.notes), str(r.notes))
+m = f.members(r.archive)
+check("the archive carries a symlink, not a file",
+      "root/usr/local/bin/ivpn" in m
+      and m["root/usr/local/bin/ivpn"].issym(), str(list(m)))
+check("the symlink points where the installed one points",
+      m["root/usr/local/bin/ivpn"].linkname == "/usr/bin/ivpn",
+      m["root/usr/local/bin/ivpn"].linkname)
+f.close()
+
+# A record adopted from a source that kept no digests has nothing to compare
+# against. That is not a mismatch, and the content still belongs in the package.
+f = Fixture()
+f.write("/usr/bin/adopted", "content nobody hashed\n", 0o755)
+f.record_raw("claimed", [
+    f"{pkg.KIND_DIR}\t-\t/usr",
+    f"{pkg.KIND_DIR}\t-\t/usr/bin",
+    f"{pkg.KIND_FILE}\t\t/usr/bin/adopted",
+])
+r = export.export("claimed", f.out, root=f.root, database=f.database)
+check("a file with no recorded digest still exports", r.ok, str(r.problems))
+check("exporting it unverified is reported",
+      any("unverified" in why for _, why in r.notes), str(r.notes))
+check("its content is in the archive",
+      "root/usr/bin/adopted" in f.members(r.archive))
+got = {path: d for _k, d, path in pkg.Archive(r.archive).records}
+check("the archive records a real digest for it, measured from the stage",
+      len(got.get("/usr/bin/adopted", "")) == 64,
+      str(got.get("/usr/bin/adopted")))
+f.close()
+
+# And a genuine mismatch must still refuse, or none of the above is safe.
+f = Fixture()
+f.write("/usr/bin/real", "original\n", 0o755)
+f.record("real", paths=["/usr", "/usr/bin", "/usr/bin/real"])
+f.corrupt("/usr/bin/real", "changed\n")
+r = export.export("real", f.out, root=f.root, database=f.database)
+check("a regular file whose content changed is still refused", not r.ok)
+check("and it is still called a digest mismatch",
+      any("digest" in why for _, why in r.problems), str(r.problems))
+f.close()
+
+# A dangling symlink is installed, not missing.
+f = Fixture()
+f.symlink("/nowhere", "/usr/bin/dangling")
+f.record_raw("dangle", [
+    f"{pkg.KIND_DIR}\t-\t/usr",
+    f"{pkg.KIND_DIR}\t-\t/usr/bin",
+    f"{pkg.KIND_LINK}\t/nowhere\t/usr/bin/dangling",
+])
+r = export.export("dangle", f.out, root=f.root, database=f.database)
+check("a dangling symlink is exported, not reported missing", r.ok,
+      str(r.problems))
+f.close()
+
+# A path that really is gone is still a problem.
+f = Fixture()
+f.write("/usr/bin/gone", "x\n")
+f.record("gone", paths=["/usr", "/usr/bin", "/usr/bin/gone"])
+os.unlink(os.path.join(f.root, "usr/bin/gone"))
+r = export.export("gone", f.out, root=f.root, database=f.database)
+check("a deleted file is still refused", not r.ok)
+check("and it is still called missing",
+      any("missing" in why for _, why in r.problems), str(r.problems))
 f.close()
 
 print(f"\n{PASS} passed, {FAIL} failed")

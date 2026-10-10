@@ -226,10 +226,19 @@ def cmd_export(args):
     bad = [r for r in results if not r.ok]
     skipped = sum(len(r.skipped) for r in results)
     links = sum(r.links for r in results)
+    noted = [r for r in results if r.notes]
 
     print(f"\n{len(good)} exported, {len(bad)} refused, "
           f"{skipped} regenerated file(s) left out, "
           f"{links} hardlink(s) preserved")
+    if noted:
+        # Real drift, but not a reason to refuse. Printed so it is visible
+        # rather than silently absorbed.
+        print(f"\n{sum(len(r.notes) for r in noted)} path(s) in "
+              f"{len(noted)} package(s) needed judgement:")
+        for r in noted:
+            for path, why in r.notes:
+                print(f"    {r.name}: {path}\n        {why}")
     for r in bad:
         print(f"\n{r.name}: refused")
         for path, why in r.problems[:10]:
