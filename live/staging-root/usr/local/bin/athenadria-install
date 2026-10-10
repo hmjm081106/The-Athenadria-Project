@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""athenadria-install - a guided installer, in the shape of archinstall.
+
+WHY IT LOOKS LIKE ARCHINSTALL
+
+A numbered menu that shows every decision and its current value, which you
+revisit in any order until you choose Install, is a good design: nothing is
+hidden behind a wizard you cannot go back through, and the screen itself is
+the record of what is about to happen. This copies that shape.
+
+WHY THE DRIVER ROWS ARE NOT A FREE CHOICE
+
+archinstall can offer you any driver because Arch ships every driver as a
+module and a package. Athenadria compiles its kernel and its mesa from
+recipes, so some driver choices are build-time facts that an installer cannot
+change. Rather than list an option that would silently produce a machine with
+no display, each driver is checked on all four layers - kernel, firmware,
+mesa, Vulkan - and an unavailable one is shown struck out, with the rebuild
+that would make it real.
+
+The detection is not duplicated here; it is the same code athenadria-drivers
+uses, loaded from that file. It has a hyphen in its name and so cannot be
+imported normally, which is the only reason for the importlib dance below.
+
+WHY THE MENU IS SHORTER THAN ARCHINSTALL'S
+
+archinstall asks which desktop, which filesystem, which kernel, because Arch
+has no opinion about any of them. Athenadria does. i3 with its own theme and
+its applications are what the system IS, btrfs with Timeshift is what makes
+the rollbacks in this installer's own safety story possible, and there is one
+kernel. Offering those as menu items would imply they can be varied, and
+every combination the menu implied would need to work.
+
+So they are printed, not offered: a "fixed" block below the choices, visible
+so nothing is hidden, with no key to press. The only real decisions are the
+ones a given machine actually differs on.
+
+WHAT IS AND IS NOT IMPLEMENTED
+
+Driver detection, selection and the install refusal logic are real. The
+stages that write to disks are marked "not implemented" on screen and in
+--preview, and the installer refuses to run them. An installer that looked
+ready to partition a disk but quietly skipped it would be worse than one that
+says so.
+"""
+
+import argparse
+import getpass
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_detector():
+    """Load athenadria-drivers as a module, wherever it is installed."""
+    for cand in (os.path.join(HERE, "athenadria-drivers"),
+                 "/usr/local/bin/athenadria-drivers"):
+        if os.path.exists(cand):
+            spec = importlib.util.spec_from_loader(
+                "hwdetect", importlib.machinery.SourceFileLoader("hwdetect", cand))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    sys.exit("athenadria-install: cannot find athenadria-drivers")
+
+
+hw = _load_detector()
+
+if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
+    B, DIM, R = "\033[1m", "\033[2m", "\033[0m"
+    GOOD, WARN, BAD, SEL = "\033[32m", "\033[33m", "\033[31m", "\033[36m"
+else:
+    B = DIM = R = GOOD = WARN = BAD = SEL = ""
+
+STRIKE = "\033[9m" if sys.stdout.isatty() and not os.environ.get("NO_COLOR") else ""
+
+
+class Config:
+    """Every decision the installer will act on, and its current value."""
+
+    def __init__(self):
+        cfg = hw.kernel_config()
+        cpus, family = hw.cpu_vendors()
+        cards = hw.gpus()
+        self.kernel_cfg = cfg
+        self.family = family
+        self.detected_cpu = sorted(cpus)
+        self.detected_gpu = sorted({c["vendor"] for c in cards})
+        self.cards = cards
+        # True once --cpu/--gpu override detection: the connected displays of
+        # THIS machine say nothing about the one being planned for, so the
+        # "that display would go dark" guard must not fire on them.
+        self.planning = False
+
+        self.keyboard = "us"
+        self.timezone = _guess_timezone()
+        self.disk = None
+        # Identity is not a question. One distro, one user account.
+        self.hostname = "athenadria"
+        self.username = "athenadriauser"
+        # Three passwords, all required. Held only as "has it been set",
+        # never as the secret itself - see _ask_password.
+        self.pw_disk = False
+        self.pw_root = False
+        self.pw_user = False
+        self.bootloader = "GRUB (UEFI)"
+        self.kernel = os.uname().release
+        self.cpu_drivers = list(self.detected_cpu)
+        self.gpu_drivers = list(self.detected_gpu)
+        self.filesystem = "btrfs  subvol @ / @home,  compress=zstd:3"
+        self.snapshots = "Timeshift (btrfs mode), 5 daily / 3 weekly / 2 monthly"
+        self.profile = "i3 + Egyptian rice, applications preinstalled"
+        self.audio = "pipewire"
+        self.network = "systemd-networkd"
+
+    # -- driver availability, measured ------------------------------------
+    def driver_state(self, kind, vendor):
+        """(verdict, rows) for one vendor: 'ok', 'install' or 'rebuild'."""
+        rows = (hw.cpu_plan(vendor, self.family, self.kernel_cfg) if kind == "cpu"
+                else hw.gpu_plan(vendor, self.kernel_cfg))
+        states = {r[2] for r in rows}
+        if hw.REBUILD in states:
+            return "rebuild", rows
+        if hw.MISSING in states:
+            return "install", rows
+        return "ok", rows
+
+
+def _guess_timezone():
+    """The system timezone, from the /etc/localtime symlink, else UTC."""
+    try:
+        return os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
+    except (OSError, IndexError):
+        return "UTC"
+
+
+NOT_IMPLEMENTED = {"disk"}
+
+
+def main_menu(cfg):
+    """The rows of the main menu: (key, label, value, implemented)."""
+    def drv(kind, chosen):
+        if not chosen:
+            return f"{BAD}none{R}"
+        bits = []
+        for v in chosen:
+            verdict, _ = cfg.driver_state(kind, v)
+            tint = {"ok": GOOD, "install": WARN, "rebuild": BAD}[verdict]
+            bits.append(f"{tint}{v}{R}")
+        return " + ".join(bits)
+
+    def pw(flag):
+        return f"{GOOD}set{R}" if flag else f"{BAD}required{R}"
+
+    return [
+        ("1", "Keyboard layout", cfg.keyboard, True),
+        ("2", "Timezone", cfg.timezone, True),
+        ("3", "Disk", cfg.disk or f"{BAD}not selected{R}", False),
+        ("4", "CPU drivers", drv("cpu", cfg.cpu_drivers), True),
+        ("5", "GPU drivers", drv("gpu", cfg.gpu_drivers), True),
+        ("6", "Disk password (LUKS)", pw(cfg.pw_disk), True),
+        ("7", "Root password", pw(cfg.pw_root), True),
+        ("8", f"Password for {cfg.username}", pw(cfg.pw_user), True),
+    ]
+
+
+def fixed_rows(cfg):
+    """What Athenadria decides for you. Printed so it is visible, not offered."""
+    return [
+        ("Filesystem", f"{cfg.filesystem}"),
+        ("Snapshots", f"{cfg.snapshots}"),
+        ("Hostname", cfg.hostname),
+        ("Username", cfg.username),
+        ("Bootloader", cfg.bootloader),
+        ("Kernel", cfg.kernel),
+        ("Desktop", cfg.profile),
+        ("Audio", cfg.audio),
+        ("Network", cfg.network),
+    ]
+
+
+def render_main(cfg):
+    print(f"\n{B}  Athenadria installer{R}   {DIM}guided install, "
+          f"kernel {cfg.kernel}{R}")
+    print(f"  {DIM}{'-' * 68}{R}")
+    for key, label, value, impl in main_menu(cfg):
+        mark = "" if impl else f"  {BAD}(not implemented){R}"
+        print(f"  {SEL}{key:>2}{R}  {label:<28} {value}{mark}")
+    print(f"  {DIM}{'-' * 68}{R}")
+    print(f"  {DIM}fixed by Athenadria - shown, not offered{R}")
+    for label, value in fixed_rows(cfg):
+        print(f"      {DIM}{label:<28} {value}{R}")
+    print(f"  {DIM}{'-' * 68}{R}")
+    print(f"   {SEL}i{R}  Install")
+    print(f"   {SEL}q{R}  Abort")
+
+
+def render_driver_menu(cfg, kind):
+    """The driver submenu, with unavailable vendors struck out."""
+    vendors = ("intel", "amd") if kind == "cpu" else ("intel", "amd", "nvidia")
+    chosen = cfg.cpu_drivers if kind == "cpu" else cfg.gpu_drivers
+    detected = cfg.detected_cpu if kind == "cpu" else cfg.detected_gpu
+
+    print(f"\n{B}  {kind.upper()} drivers{R}   "
+          f"{DIM}detected: {', '.join(detected) or 'none'}{R}")
+    print(f"  {DIM}{'-' * 68}{R}")
+    for n, v in enumerate(vendors, 1):
+        verdict, rows = cfg.driver_state(kind, v)
+        box = "x" if v in chosen else " "
+        here = f"{DIM}(present){R}" if v in detected else ""
+        if verdict == "rebuild":
+            blockers = [r[1] for r in rows if r[2] == hw.REBUILD]
+            print(f"  {SEL}{n}{R}  [{box}] {STRIKE}{v:<8}{R} "
+                  f"{BAD}needs rebuild{R}  {DIM}{', '.join(blockers[:2])}{R}")
+        elif verdict == "install":
+            need = [r[1] for r in rows if r[2] == hw.MISSING]
+            print(f"  {SEL}{n}{R}  [{box}] {v:<8} "
+                  f"{WARN}installable{R}   {DIM}needs {', '.join(need[:2])}{R} {here}")
+        else:
+            print(f"  {SEL}{n}{R}  [{box}] {v:<8} {GOOD}ready{R} {here}")
+    print(f"  {DIM}{'-' * 68}{R}")
+    print(f"   {SEL}b{R}  Back")
+
+
+def _ask_password(label):
+    """Read a password twice without echoing it. Returns True once accepted.
+
+    The secret itself is deliberately not kept: this returns only whether one
+    was set, and the caller stores that boolean. The installer writes each
+    password straight into the step that consumes it (cryptsetup, chpasswd)
+    and never into its own state, a log, or the screen.
+    """
+    while True:
+        first = getpass.getpass(f"  {label}: ")
+        if not first:
+            print(f"  {BAD}empty passwords are not allowed{R}")
+            continue
+        if first != getpass.getpass(f"  {label} (again): "):
+            print(f"  {BAD}they did not match{R}")
+            continue
+        return True
+
+
+def blockers(cfg):
+    """Everything that would make Install dishonest. Empty means go."""
+    out = []
+    for kind, chosen in (("cpu", cfg.cpu_drivers), ("gpu", cfg.gpu_drivers)):
+        for v in chosen:
+            verdict, rows = cfg.driver_state(kind, v)
+            if verdict == "rebuild":
+                for r in rows:
+                    if r[2] == hw.REBUILD:
+                        out.append(f"{kind}/{v}: {r[1]} is a build-time choice ({r[3]})")
+    for flag, what in ((cfg.pw_disk, "disk password (LUKS)"),
+                       (cfg.pw_root, "root password"),
+                       (cfg.pw_user, f"password for {cfg.username}")):
+        if not flag:
+            out.append(f"{what} is not set - it is mandatory")
+    if not cfg.disk:
+        out.append("no disk selected - nothing to install onto")
+    if not cfg.gpu_drivers:
+        out.append("no GPU driver selected - the machine would have no display")
+    # A GPU that drives a connected panel must keep its driver. Only
+    # meaningful when the hardware in front of us is the target.
+    for c in ([] if cfg.planning else cfg.cards):
+        if c["outputs"] and c["vendor"] not in cfg.gpu_drivers:
+            out.append(f"gpu/{c['vendor']} drives {', '.join(c['outputs'])} "
+                       f"but is not selected - that display would go dark")
+    if not cfg.planning:
+        for key, label, _v, impl in main_menu(cfg):
+            if not impl:
+                out.append(f"{label}: not implemented, cannot be run")
+    return out
+
+
+def render_install(cfg):
+    print(f"\n{B}  Install{R}")
+    print(f"  {DIM}{'-' * 68}{R}")
+    bad = blockers(cfg)
+    if not bad:
+        print(f"  {GOOD}all selections satisfied; ready to install.{R}")
+        return 0
+    print(f"  {BAD}refusing to install.{R} {DIM}Each line is a thing that would "
+          f"not work:{R}\n")
+    for b in bad:
+        print(f"    {BAD}x{R} {b}")
+    print(f"\n  {DIM}A build-time blocker needs a kernel or mesa rebuild, not an "
+          f"install.{R}")
+    print(f"  {DIM}Run: athenadria-drivers --cpu <v> --gpu <v> for the full "
+          f"four-layer report.{R}")
+    return 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Guided Athenadria installer.")
+    ap.add_argument("--preview", action="store_true",
+                    help="render every screen and exit; reads no input, "
+                         "changes nothing")
+    # Diagnostics, not a mode: there is one installer and it detects the
+    # machine it is on. These exist to ask "what would this other box need".
+    ap.add_argument("--cpu", metavar="VENDORS",
+                    help="diagnostic: report as if the CPU were these vendors")
+    ap.add_argument("--gpu", metavar="VENDORS",
+                    help="diagnostic: report as if the GPUs were these vendors")
+    args = ap.parse_args()
+
+    cfg = Config()
+    cfg.planning = bool(args.cpu or args.gpu)
+    if args.cpu:
+        cfg.cpu_drivers = [x.strip() for x in args.cpu.split(",") if x.strip()]
+        cfg.detected_cpu = cfg.cpu_drivers
+    if args.gpu:
+        cfg.gpu_drivers = [x.strip() for x in args.gpu.split(",") if x.strip()]
+        cfg.detected_gpu = cfg.gpu_drivers
+
+    if args.preview:
+        render_main(cfg)
+        render_driver_menu(cfg, "cpu")
+        render_driver_menu(cfg, "gpu")
+        render_install(cfg)
+        print(f"\n  {DIM}(--preview: nothing was read, nothing was changed){R}")
+        return 0
+
+    while True:
+        render_main(cfg)
+        try:
+            choice = input("\n  > ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 130
+        if choice == "q":
+            return 130
+        if choice == "i":
+            if render_install(cfg) == 0:
+                print(f"  {DIM}(install stages are not implemented yet){R}")
+            continue
+        if choice in ("6", "7", "8"):
+            label = {"6": "Disk password (LUKS)", "7": "Root password",
+                     "8": f"Password for {cfg.username}"}[choice]
+            try:
+                got = _ask_password(label)
+            except (EOFError, KeyboardInterrupt):
+                print()
+                continue
+            setattr(cfg, {"6": "pw_disk", "7": "pw_root", "8": "pw_user"}[choice], got)
+            continue
+        if choice in ("4", "5"):
+            kind = "cpu" if choice == "4" else "gpu"
+            while True:
+                render_driver_menu(cfg, kind)
+                try:
+                    pick = input("\n  > ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    return 130
+                if pick == "b":
+                    break
+                vendors = ("intel", "amd") if kind == "cpu" else ("intel", "amd", "nvidia")
+                if pick.isdigit() and 1 <= int(pick) <= len(vendors):
+                    v = vendors[int(pick) - 1]
+                    target = cfg.cpu_drivers if kind == "cpu" else cfg.gpu_drivers
+                    if v in target:
+                        target.remove(v)
+                    else:
+                        target.append(v)
+            continue
+        print(f"  {DIM}(that screen is not implemented yet){R}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

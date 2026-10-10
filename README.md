@@ -37,3 +37,18 @@ fixed by installing anything, so each is checked and reported separately.
 sudo: it verifies the kernel and initramfs it points at exist, refuses to run
 unless 7.2.8-pm3 is the running kernel, backs up the live config with a
 timestamp, and prints the one-line undo.
+
+## live/
+
+Autostart for the install medium. `athenadria-install.service` runs
+`athenadria-install-boot` on tty1, which runs the installer and reboots **only**
+on a clean success — a refusal would otherwise become a reboot loop.
+
+Two independent checks stop this running on an installed system: the unit's
+`ConditionPathExists` and the wrapper's own test, both on
+`/etc/athenadria/live-installer`. That marker exists only on the install medium
+and must never be copied to the target root.
+
+`install-live-autostart.sh` deploys into a staging root by default and refuses
+`--root /` without `--i-mean-it`, because arming this on a running machine means
+its next boot starts partitioning.

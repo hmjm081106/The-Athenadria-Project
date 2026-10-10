@@ -43,3 +43,47 @@ echo "entries now:"
 grep '^menuentry' "$LIVE" | sed 's/^/   /'
 echo
 echo "To undo:  sudo cp -a $BACKUP $LIVE"
+
+# ---------------------------------------------------------------- phase 2 --
+# The old kernels were kept only because grub.cfg offered them. It no longer
+# does, so they are dead weight. This runs only after the new menu is in
+# place, and only removes images the new menu does not mention.
+RUNNING=$(uname -r)
+STALE=(7.2.8 7.2.8-pm 7.2.8-pm2)
+
+echo
+echo "== phase 2: removing kernels the new menu no longer offers"
+
+for k in "${STALE[@]}"; do
+    if [ "$k" = "$RUNNING" ]; then
+        echo "   SKIP $k - it is the running kernel"
+        continue
+    fi
+    if grep -q "vmlinuz-$k\.efi\|initramfs-$k\.img" "$LIVE"; then
+        echo "   SKIP $k - the new menu still references it"
+        continue
+    fi
+    for f in "/boot/athenadria/vmlinuz-$k.efi" \
+             "/boot/athenadria/initramfs-$k.img" \
+             "/boot/config-$k" "/boot/System.map-$k"; do
+        [ -e "$f" ] && { echo "   rm   $f ($(du -h "$f" | cut -f1))"; rm -f "$f"; }
+    done
+    if [ -d "/lib/modules/$k" ]; then
+        echo "   rm   /lib/modules/$k ($(du -sh "/lib/modules/$k" | cut -f1))"
+        rm -rf "/lib/modules/$k"
+    fi
+done
+
+echo
+echo "   kept: $RUNNING"
+ls -1 /boot/athenadria/ | sed 's/^/     /'
+echo "   module trees:"
+ls -1 /lib/modules/ | sed 's/^/     /'
+
+echo
+echo "== space"
+echo "   /boot  (vfat, real reclaim): $(df -h /boot | tail -1 | awk '{print $4}') free"
+echo "   /      (btrfs + Timeshift):  $(df -h / | tail -1 | awk '{print $4}') free"
+echo "   The module trees lived on btrfs, so their space stays pinned by the"
+echo "   Timeshift snapshots until those rotate out. /boot is not snapshotted,"
+echo "   so that reclaim is immediate."
