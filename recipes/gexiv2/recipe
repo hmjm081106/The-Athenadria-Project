@@ -1,0 +1,44 @@
+name=gexiv2
+version=0.14.7
+release=1
+summary="GObject binding for exiv2, the metadata layer GIMP reads and writes through"
+homepage=https://wiki.gnome.org/Projects/gexiv2
+license="GPL-2.0-or-later"
+
+sources=(https://download.gnome.org/sources/gexiv2/0.14/gexiv2-${version}.tar.xz)
+sha256=(373b67b24f1a7b5c0606aaf0ea00b352f9511751e21deba0bac650bd5159c93d)
+watch=index:https://download.gnome.org/sources/gexiv2/0.14/
+
+# 0.14.7, NOT the newest. GIMP 3.2.6 declares an upper bound as well as a
+# lower one:
+#     gexiv2_minver = '0.14.0'
+#     gexiv2_maxver = '0.15.0'
+#     dependency('gexiv2', version: ['>=0.14.0', '<0.15.0'])
+# so 0.14.7 is the newest release GIMP will accept. 0.16.2 was built here
+# first and would have been refused.
+#
+# The upper bound is not arbitrary. 0.16 renamed the pkg-config module and
+# the library to carry the API version - gexiv2-0.16.pc and
+# libgexiv2-0.16.so - while GIMP and gegl both ask for plain `gexiv2`. In
+# 0.14.x the module is `gexiv2`, which is what they look for.
+#
+# python3=false and tools=false: the command line tools and the PyGObject
+# check are not what GIMP consumes, and both pull in build-time machinery
+# that has nothing to do with the metadata API. Introspection stays on
+# because GIMP's Python plug-ins reach metadata through the typelib.
+
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dintrospection=true \
+        -Dvapi=false \
+        -Dpython3=false \
+        -Dtools=false \
+        -Dtests=false \
+        -Dgtk_doc=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

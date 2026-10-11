@@ -1,0 +1,26 @@
+name=libmypaint
+version=1.6.1
+release=1
+summary="Brush engine used by MyPaint and by GIMP's paint tools"
+homepage=https://github.com/mypaint/libmypaint
+license="ISC"
+
+sources=(https://github.com/mypaint/libmypaint/releases/download/v${version}/libmypaint-${version}.tar.xz)
+sha256=(741754f293f6b7668f941506da07cd7725629a793108bb31633fb6c3eae5315f)
+watch=github:mypaint/libmypaint
+
+# GIMP 3.2.6 requires libmypaint >= 1.5.0 and declares it with no
+# required:false, so it is not optional. json-c 0.19 is already installed.
+
+build() {
+    cd $name-$version
+    # --sysconfdir=/etc so configuration does not land in /usr/etc, which the
+    # build lint refuses and which six packages on this system got wrong.
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-static
+    make
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

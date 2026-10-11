@@ -1,0 +1,63 @@
+name=at-spi2-core-introspection
+version=2.52.0
+release=1
+summary="GObject introspection data for ATK and AT-SPI, which at-spi2-core was built without"
+homepage=https://gitlab.gnome.org/GNOME/at-spi2-core
+license="LGPL-2.1-or-later"
+
+sources=(https://download.gnome.org/sources/at-spi2-core/2.52/at-spi2-core-${version}.tar.xz)
+sha256=(0ac3fc8320c8d01fa147c272ba7fa03806389c6b03d3c406d0823e30e35ff5ab)
+watch=index:https://download.gnome.org/sources/at-spi2-core/2.52/
+
+# WHY THIS PACKAGE EXISTS
+#
+# gtk3-introspection cannot generate Gtk-3.0.gir without Atk-1.0.gir, and this
+# system has none. ATK no longer ships separately: it was merged into
+# at-spi2-core, so Atk-1.0.gir comes from here.
+#
+# HOW THAT WAS ESTABLISHED, because the packages disagree. The installed `atk`
+# package is 2.38.0 and ships libatk-1.0.so.0.23809.1. at-spi2-core 2.52.0
+# ships libatk-1.0.so.0.25209.1. Both files are on disk. The SONAME link
+# /usr/lib/libatk-1.0.so.0 resolves to the 2.52.0 one, and that is what
+# libgtk-3 actually loads, so 2.52.0 is the live ABI and 2.38.0 is dead weight
+# nothing links. atk.pc agrees: it says Version 2.52.0 even though the package
+# that owns it records 2.38.0. The data has to describe the library that is
+# really loaded, so this tracks 2.52.0.
+#
+# WHY at-spi2-core SHIPPED NO INTROSPECTION IN THE FIRST PLACE
+#
+# Its recipe never disabled it. The meson option defaults to 'auto', and the
+# package was built before gobject-introspection was installed, so auto
+# resolved to off and stayed off - a silent, invisible difference between two
+# builds of the same recipe. This is exactly why gegl's 28 features are all
+# pinned rather than left at auto.
+#
+# Additive, like gtk3-introspection: at-spi2-core ships zero .gir and .typelib
+# files, so there is nothing to conflict over and no --force. If at-spi2-core
+# is ever rebuilt with introspection enabled, remove this package rather than
+# leaving the two to overlap.
+
+build() {
+    # at-spi2-core-$version, not $name-$version: the tarball unpacks to
+    # at-spi2-core-2.52.0, while this package carries a longer name.
+    meson setup at-spi2-core-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Ddocs=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # Keep ONLY the introspection data; the rest belongs to at-spi2-core.
+    find "$STAGE" -mindepth 1 -maxdepth 1 -type d ! -name usr -exec rm -rf {} +
+    find "$STAGE/usr" -mindepth 1 -maxdepth 1 \
+        ! -name share ! -name lib -exec rm -rf {} +
+    find "$STAGE/usr/share" -mindepth 1 -maxdepth 1 \
+        ! -name gir-1.0 -exec rm -rf {} +
+    find "$STAGE/usr/lib" -mindepth 1 -maxdepth 1 \
+        ! -name girepository-1.0 -exec rm -rf {} +
+
+    test -f "$STAGE/usr/share/gir-1.0/Atk-1.0.gir"
+}

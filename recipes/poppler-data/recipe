@@ -1,0 +1,24 @@
+name=poppler-data
+version=0.4.12
+release=1
+summary="Encoding data for poppler: CJK and cyrillic text in PDFs"
+homepage=https://poppler.freedesktop.org/
+license="BSD-3-Clause AND GPL-2.0-only"
+
+sources=(https://poppler.freedesktop.org/poppler-data-${version}.tar.gz)
+sha256=(c835b640a40ce357e1b83666aabd95edffa24ddddd49b8daff63adb851cdab74)
+watch=index:https://poppler.freedesktop.org/
+
+# GIMP 3.2.6 requires poppler-data >= 0.4.9 unconditionally, alongside
+# poppler-glib - PDF import is not a feature that can be switched off.
+# Data only; there is nothing to compile. Without it, poppler renders CJK and
+# cyrillic text in PDFs as blanks.
+
+build() {
+    :
+}
+
+stage() {
+    cd $name-$version
+    make prefix=/usr DESTDIR="$STAGE" install
+}

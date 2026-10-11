@@ -1,0 +1,40 @@
+name=openjpeg
+version=2.5.4
+release=1
+summary="JPEG 2000 codec, for .jp2 files and JPX images inside PDFs"
+homepage=https://www.openjpeg.org/
+license="BSD-2-Clause"
+
+sources=(https://github.com/uclouvain/openjpeg/archive/refs/tags/v${version}/openjpeg-${version}.tar.gz)
+sha256=(a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a)
+watch=github:uclouvain/openjpeg
+
+# A full package, not a dev-files one, because openjpeg is genuinely absent
+# from this system. It looked present at first: a grep for "libopenjp2" in
+# athenadria-base's file list matched /usr/lib/libopenjph.so - OpenJPH, a
+# different library implementing HTJ2K - and a copy vendored inside pillow's
+# wheel. The real libopenjp2 exists only inside the flatpak runtimes.
+#
+# It unlocks two things at once: JPX images inside PDFs for poppler, and
+# GIMP's own jpeg2000 plug-in for .jp2 and .j2k files.
+#
+# zlib, libpng, libtiff and lcms2 are all present, the last one only because
+# lcms2-dev now ships its headers.
+
+build() {
+    cd $name-$version
+    cmake -B build \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_STATIC_LIBS=OFF \
+        -DBUILD_CODEC=ON \
+        -DBUILD_TESTING=OFF
+    cmake --build build --parallel "$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    DESTDIR="$STAGE" cmake --install build
+}

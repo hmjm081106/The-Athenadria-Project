@@ -1,0 +1,73 @@
+name=gegl
+version=0.4.72
+release=1
+summary="Generic Graphics Library: the tiled, non-destructive image engine GIMP runs on"
+homepage=https://gegl.org/
+license="LGPL-3.0-or-later"
+
+sources=(https://download.gimp.org/pub/gegl/0.4/gegl-${version}.tar.xz)
+sha256=(ccbb8cdd1db56ecd4ece5dbabae0118ab2c46b5b3439c94f3cec467798ce956d)
+watch=index:https://download.gimp.org/pub/gegl/0.4/
+
+# GIMP 3.2.6 requires gegl >= 0.4.66 (meson.build: gegl_minver).
+#
+# EVERY FEATURE IS PINNED. gegl ships 28 options defaulting to 'auto', which
+# means the package's contents depend on what happened to be installed on the
+# machine that built it - two builds of the same recipe would produce
+# different packages, and a missing operation would only show up as a GIMP
+# filter that silently does not exist. Minerva measures dependencies from the
+# binaries it builds, so the binaries have to be deterministic first.
+#
+# Enabled are the ones whose .pc file was confirmed present: babl, cairo,
+# gdk-pixbuf, gexiv2, lcms2, librsvg, libtiff, pango, pangocairo and webp.
+# poppler is enabled: the poppler package is built earlier in this chain
+# because GIMP requires it unconditionally.
+#
+# openexr is off because there is no system OpenEXR at all. The libOpenEXR
+# and libImath on this machine live in /opt/blender/lib and belong to
+# blender's bundled copy, which nothing else may link against. Enabling it
+# would need an OpenEXR package of its own.
+
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Ddocs=false \
+        -Dgtk-doc=false \
+        -Dgi-docgen=disabled \
+        -Dintrospection=true \
+        -Dvapigen=disabled \
+        -Dworkshop=false \
+        -Dcairo=enabled \
+        -Dgdk-pixbuf=enabled \
+        -Dgexiv2=enabled \
+        -Dlcms=enabled \
+        -Dlibrsvg=enabled \
+        -Dlibtiff=enabled \
+        -Dpango=enabled \
+        -Dpangocairo=enabled \
+        -Dwebp=enabled \
+        -Dopenmp=enabled \
+        -Dgraphviz=disabled \
+        -Djasper=disabled \
+        -Dlensfun=disabled \
+        -Dlibav=disabled \
+        -Dlibraw=disabled \
+        -Dlibspiro=disabled \
+        -Dlibv4l=disabled \
+        -Dlibv4l2=disabled \
+        -Dlua=disabled \
+        -Dmaxflow=disabled \
+        -Dmrg=disabled \
+        -Dopenexr=disabled \
+        -Dpoppler=enabled \
+        -Dpygobject=disabled \
+        -Dsdl1=disabled \
+        -Dsdl2=disabled \
+        -Dsdl3=disabled \
+        -Dumfpack=disabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

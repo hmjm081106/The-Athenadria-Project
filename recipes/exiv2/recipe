@@ -1,0 +1,53 @@
+name=exiv2
+version=0.28.9
+release=1
+summary="Image metadata library: Exif, IPTC and XMP read and write"
+homepage=https://exiv2.org/
+license="GPL-2.0-or-later"
+
+sources=(https://github.com/Exiv2/exiv2/archive/refs/tags/v${version}/exiv2-${version}.tar.gz)
+sha256=(700b76b97695b2fab4ef8c79619c68ae57d09e0c130724791cafbd39e0eb4aef)
+watch=github:Exiv2/exiv2
+
+# Needed by gexiv2, which GIMP requires unconditionally. GIMP asks for
+# exiv2 >= 0.27.4 (meson.build: exiv2_minver).
+#
+# This is a tag archive, not a release asset. The v0.28.9 release publishes
+# only prebuilt binaries - Linux, macOS and MSVC zips - and no source tarball,
+# so the obvious .../releases/download/v0.28.9/exiv2-0.28.9-Source.tar.gz
+# does not exist. Asking for it returns a 4 KB file containing "Not Found",
+# which would have been checksummed and shipped as a source archive.
+#
+# Every option is pinned rather than left at its default, so the package does
+# not silently change shape when something else is installed or removed.
+# expat, zlib, brotli and inih are all present.
+
+build() {
+    cd $name-$version
+    cmake -B build \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_SHARED_LIBS=ON \
+        -DEXIV2_ENABLE_XMP=ON \
+        -DEXIV2_ENABLE_EXTERNAL_XMP=OFF \
+        -DEXIV2_ENABLE_PNG=ON \
+        -DEXIV2_ENABLE_BMFF=ON \
+        -DEXIV2_ENABLE_BROTLI=ON \
+        -DEXIV2_ENABLE_INIH=ON \
+        -DEXIV2_ENABLE_VIDEO=ON \
+        -DEXIV2_ENABLE_LENSDATA=ON \
+        -DEXIV2_ENABLE_NLS=OFF \
+        -DEXIV2_ENABLE_WEBREADY=OFF \
+        -DEXIV2_ENABLE_CURL=OFF \
+        -DEXIV2_BUILD_EXIV2_COMMAND=ON \
+        -DEXIV2_BUILD_SAMPLES=OFF \
+        -DEXIV2_BUILD_UNIT_TESTS=OFF \
+        -DEXIV2_BUILD_DOC=OFF
+    cmake --build build --parallel "$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    DESTDIR="$STAGE" cmake --install build
+}

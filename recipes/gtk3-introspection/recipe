@@ -1,0 +1,73 @@
+name=gtk3-introspection
+version=3.24.43
+release=1
+summary="GObject introspection data for GTK 3, which the installed gtk3 was built without"
+homepage=https://www.gtk.org/
+license="LGPL-2.1-or-later"
+
+sources=(https://download.gnome.org/sources/gtk+/3.24/gtk+-${version}.tar.xz)
+sha256=(7e04f0648515034b806b74ae5d774d87cffb1a2a96c468cb5be476d51bf2f3c7)
+watch=index:https://download.gnome.org/sources/gtk+/3.24/
+
+# WHY THIS PACKAGE EXISTS
+#
+# The installed gtk3 was built with -Dintrospection=false, so this system has
+# Gtk-4.0.gir but no Gtk-3.0.gir and no Gtk-3.0.typelib - 84 .gir files and
+# not one of them for GTK 3. GIMP builds its own GimpUi-3.0.gir and has to
+# --include=Gtk-3.0 to do it, so the build stops dead at
+# "Couldn't find include 'Gtk-3.0.gir'".
+#
+# The version here must track the installed gtk3 exactly. Introspection data
+# describes a specific ABI; data generated from a different GTK 3 would
+# describe functions and signals that the installed library does not have.
+#
+# WHY IT IS A SEPARATE PACKAGE AND NOT A REBUILT gtk3
+#
+# gtk3 is live on this machine - i3 and every GTK 3 application are running
+# against it right now. Replacing it to add introspection means taking the
+# desktop's toolkit out from under itself for a purely additive change.
+#
+# So GTK 3 is built in full here, with introspection on, and only the
+# introspection files are staged. The installed gtk3 ships none of them, so
+# there is no file to conflict over and no --force: this package adds files
+# that were simply missing. If gtk3 is ever rebuilt with introspection
+# enabled, this package becomes redundant and should be removed rather than
+# left to overlap.
+#
+# Every other option is copied verbatim from the installed gtk3's recipe so
+# that the library this data describes is built the same way as the one on
+# disk - X11 only, no wayland, no broadway, file print backend, no colord.
+
+build() {
+    meson setup gtk+-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dintrospection=true \
+        -Dwayland_backend=false \
+        -Dx11_backend=true \
+        -Dbroadway_backend=false \
+        -Dman=false \
+        -Ddemos=false \
+        -Dexamples=false \
+        -Dtests=false \
+        -Dprint_backends=file \
+        -Dcloudproviders=false \
+        -Dcolord=no
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # Keep ONLY the introspection data. Everything else belongs to gtk3.
+    find "$STAGE" -mindepth 1 -maxdepth 1 -type d ! -name usr -exec rm -rf {} +
+    find "$STAGE/usr" -mindepth 1 -maxdepth 1 \
+        ! -name share ! -name lib -exec rm -rf {} +
+    find "$STAGE/usr/share" -mindepth 1 -maxdepth 1 \
+        ! -name gir-1.0 -exec rm -rf {} +
+    find "$STAGE/usr/lib" -mindepth 1 -maxdepth 1 \
+        ! -name girepository-1.0 -exec rm -rf {} +
+
+    # Fail rather than ship an empty package if the layout ever moves.
+    test -f "$STAGE/usr/share/gir-1.0/Gtk-3.0.gir"
+    test -f "$STAGE/usr/lib/girepository-1.0/Gtk-3.0.typelib"
+}
