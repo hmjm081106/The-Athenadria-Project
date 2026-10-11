@@ -1,0 +1,65 @@
+name=polkit
+version=124
+release=1
+summary="Authorisation manager: lets a normal user install flatpaks system-wide"
+homepage=https://gitlab.freedesktop.org/polkit/polkit
+license="LGPL-2.0-or-later"
+
+sources=(https://gitlab.freedesktop.org/polkit/polkit/-/archive/${version}/polkit-${version}.tar.gz)
+sha256=(72457d96a0538fd03a3ca96a6bf9b7faf82184d4d67c793eb759168e4fd49e20)
+watch=index:https://gitlab.freedesktop.org/polkit/polkit/-/tags
+
+# WHY THIS MATTERS FOR FLATPAK
+#
+# flatpak itself is already a package here and all fifteen of its libraries
+# are provided, so `flatpak` runs on a fresh install. What it cannot do is
+# install anything into the system installation: `flatpak install` asks
+# polkit to authorise it, and with no polkit a normal user gets refused.
+# Only `flatpak install --user` works. Steam and GIMP on this machine live in
+# the system installation, so the installer must be able to reach it.
+#
+# REQUIRES A SYSTEM ACCOUNT THAT DOES NOT EXIST YET
+#
+# polkitd drops privileges to the polkitd user, and this system has neither
+# the user nor the group - checked with getent. The installer has to create
+# them, because /etc/passwd and /etc/group are copied rather than generated
+# (13,758 package files are owned by uid 1001, so generating them would
+# orphan every one). Until that account exists polkitd will not start.
+#
+# -Dsession_tracking=libsystemd-login, not the ConsoleKit default: this
+# system runs systemd-logind, and ConsoleKit has been dead for a decade.
+# Choosing wrong does not fail the build - it produces a polkit that cannot
+# tell which session a request came from, so every request is refused.
+#
+# js_engine=duktape is pinned rather than left to default, which is why
+# duktape is built first.
+#
+# systemdsystemunitdir is deliberately NOT passed, and that is not laziness.
+# polkit 124's meson.build assigns systemd_dep only inside
+#     if systemdsystemunitdir == '' and session_tracking == 'libsystemd-login'
+# at line 216, but then uses it unconditionally at line 222 to read
+# sysusers_dir. Setting the option skips the assignment and configure dies
+# with "Unknown variable name systemd_dep". Leaving it empty takes the branch
+# that defines it, and systemd.pc reports /usr/lib/systemd/system - the same
+# value that was being passed in by hand.
+
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release --sysconfdir=/etc --localstatedir=/var \
+        -Dsession_tracking=libsystemd-login \
+        -Dauthfw=pam \
+        -Dpam_module_dir=/usr/lib/security \
+        -Dpam_prefix=/etc/pam.d \
+        -Djs_engine=duktape \
+        -Dintrospection=true \
+        -Dpolkitd_user=polkitd \
+        -Dexamples=false \
+        -Dtests=false \
+        -Dgtk_doc=false \
+        -Dman=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

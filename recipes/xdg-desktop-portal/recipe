@@ -1,0 +1,56 @@
+name=xdg-desktop-portal
+version=1.22.1
+release=1
+summary="D-Bus portals that let a sandboxed flatpak reach the host safely"
+homepage=https://github.com/flatpak/xdg-desktop-portal
+license="LGPL-2.1-or-later"
+
+sources=(https://github.com/flatpak/xdg-desktop-portal/releases/download/${version}/xdg-desktop-portal-${version}.tar.xz)
+sha256=(d4879ddb3d65ff1a8f19187497e6f13dc5d267bcac404a5d501218be355753d3)
+watch=github:flatpak/xdg-desktop-portal
+
+# WHAT BREAKS WITHOUT IT
+#
+# A flatpak runs in a sandbox with no access to the user's files. It asks for
+# things - open a file, save a file, take a screenshot, pick a colour, inhibit
+# idle, open a URI in the host browser - over D-Bus, and the portal answers on
+# the host's behalf. Nothing provides those D-Bus names here, so every such
+# request fails.
+#
+# Steam appears to work without it because its flatpak holds broad static
+# permissions (--filesystem=home and the rest), so it reaches files directly
+# instead of asking. That is the exception, not the rule: the sandboxed-by-
+# default applications are the ones that need portals, and "Steam runs" is not
+# evidence that flatpak integration is complete.
+#
+# Every feature is pinned, as with gegl and GIMP:
+#   geoclue=disabled  - no geoclue on this system; this is the Location portal
+#                       only, and a laptop with no GPS loses nothing.
+#   gudev=enabled     - present (238); this is the Device portal, which is how
+#                       a flatpak is granted a camera or a joystick. Both
+#                       cameras on this machine work, so it is worth having.
+#   systemd=enabled   - the portal is started as a user service.
+#   flatpak-interfaces=enabled - the point of the exercise.
+#   sandboxed image and sound validation=enabled - thumbnailing an untrusted
+#                       image is exactly where a parser bug becomes a problem,
+#                       so it runs inside bwrap. bubblewrap is installed.
+
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release --sysconfdir=/etc --localstatedir=/var \
+        -Dflatpak-interfaces=enabled \
+        -Dsystemd=enabled \
+        -Dgudev=enabled \
+        -Dgeoclue=disabled \
+        -Dsandboxed-image-validation=enabled \
+        -Dsandboxed-sound-validation=enabled \
+        -Ddocumentation=disabled \
+        -Dman-pages=disabled \
+        -Dtests=disabled \
+        -Dinstalled-tests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

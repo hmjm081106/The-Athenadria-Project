@@ -1,0 +1,46 @@
+name=duktape
+version=2.7.0
+release=1
+summary="Embeddable JavaScript engine, used by polkit to evaluate its rules"
+homepage=https://duktape.org/
+license="MIT"
+
+sources=(https://duktape.org/duktape-${version}.tar.xz)
+sha256=(90f8d2fa8b5567c6899830ddef2c03f3c27960b11aca222fa17aa7ac613c2890)
+watch=github:svaarala/duktape
+
+# Here only because polkit needs it. polkit evaluates its .rules files as
+# JavaScript, and since 121 the engine is duktape rather than mozjs - a far
+# smaller dependency, which is why upstream switched.
+#
+# Upstream ships Makefile.sharedlibrary for exactly this purpose. It does not
+# install a .pc file, so one is written here: polkit's meson looks for duktape
+# through pkg-config and will not find a bare library.
+
+build() {
+    cd $name-$version
+    make -f Makefile.sharedlibrary INSTALL_PREFIX=/usr
+}
+
+stage() {
+    cd $name-$version
+    make -f Makefile.sharedlibrary INSTALL_PREFIX=/usr DESTDIR="$STAGE" install
+
+    # Upstream's install puts headers in place but no pkg-config file, and
+    # the lint refuses a library with neither headers nor a .pc - correctly,
+    # since polkit resolves duktape by pkg-config name.
+    install -d "$STAGE/usr/lib/pkgconfig"
+    cat > "$STAGE/usr/lib/pkgconfig/duktape.pc" <<'PC'
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: duktape
+Description: Embeddable Javascript engine
+Version: @VERSION@
+Libs: -L${libdir} -lduktape
+Cflags: -I${includedir}
+PC
+    sed -i "s|@VERSION@|$version|" "$STAGE/usr/lib/pkgconfig/duktape.pc"
+}
