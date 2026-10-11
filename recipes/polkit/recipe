@@ -62,4 +62,27 @@ build() {
 
 stage() {
     meson install -C build --destdir "$STAGE"
+
+    # TWO BINARIES MUST BE SETUID ROOT, AND UPSTREAM DOES NOT SET THEM.
+    #
+    # polkit 124's meson has no install_mode anywhere - src/programs/meson.build
+    # installs pkexec with a plain executable(install: true) - so both of these
+    # land 0755 and every distro sets the bit in its own packaging. Checked, not
+    # assumed: the first build of this recipe produced 0755 for both.
+    #
+    # polkit-agent-helper-1 is the one that matters. It is the PAM helper that
+    # actually checks the password, it refuses to run unless it is setuid root
+    # (polkitagenthelper-pam.c:93, "needs to be setuid root"), and -Dauthfw=pam
+    # means it is the variant built. Without the bit polkitd starts, accepts the
+    # request, and then cannot authenticate anyone - so `flatpak install`
+    # system-wide fails at the password prompt and the whole reason this package
+    # exists is defeated. It fails at the end, which is the worst place.
+    #
+    # pkexec refuses too ("pkexec must be setuid root", pkexec.c:582).
+    #
+    # Minerva preserves setuid from the archive and refuses to REMOVE one from a
+    # live file, but it will not invent a bit the package never had, so this has
+    # to be right here in stage().
+    chmod 4755 "$STAGE"/usr/bin/pkexec
+    chmod 4755 "$STAGE"/usr/lib/polkit-1/polkit-agent-helper-1
 }
