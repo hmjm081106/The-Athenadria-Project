@@ -1,0 +1,57 @@
+name=gsettings-desktop-schemas
+version=51.0
+release=1
+summary="The org.gnome.desktop.* GSettings schemas, so the settings portal can tell a flatpak what the desktop looks like"
+homepage=https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas
+license="LGPL-2.1-or-later"
+
+sources=(https://download.gnome.org/sources/gsettings-desktop-schemas/51/gsettings-desktop-schemas-${version}.tar.xz)
+sha256=(1e2419a5f21d26c324b28ae1c00e29e9175e8b596fff385a04c2172b36652226)
+watch=index:https://download.gnome.org/sources/gsettings-desktop-schemas/51/
+
+# WHY THIS PACKAGE EXISTS
+#
+# xdg-desktop-portal-gtk's `settings` portal is the thing that tells a
+# sandboxed application what the desktop's font, theme and colour scheme are.
+# It reads them out of org.gnome.desktop.interface, which lives here. Without
+# this package the portal cannot be built, and a flatpak renders with GTK's
+# defaults instead of the rice - see the note in the xdg-desktop-portal-gtk
+# recipe, which disabled that portal "FOR NOW" pending this.
+#
+# It is 31 schemas, a header of enums, and translations. Nothing links against
+# it; there is no library. gdesktop-enums.h and the .pc exist so that a C
+# program can name the enum values the schemas use.
+#
+# -Dintrospection is PINNED, not left at its default. It defaults to true and
+# would have resolved that way here, but at-spi2-core taught this system that
+# an unpinned introspection option produces two different packages from one
+# recipe depending on what happened to be installed when it ran. It is on
+# because gobject-introspection is installed and GDesktopEnums-3.0 is what a
+# GNOME-ish app expects to find alongside these schemas; nothing on this
+# system provides it otherwise. See [[project-introspection-gap]].
+
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dintrospection=true
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # gschemas.compiled must NOT ship.
+    #
+    # meson's gnome.post_install(glib_compile_schemas: true) runs
+    # glib-compile-schemas inside the destdir, so `meson install` leaves a
+    # cache here that describes THIS PACKAGE'S 31 schemas and nothing else.
+    # Installing that would overwrite the system cache - which currently
+    # carries gtk3's, gtk4's, Alpaca's and Snapshot's schemas - and leave
+    # every one of them unreadable.
+    #
+    # The path is also owned by athenadria-base, so shipping it would collide
+    # and need --force. It is in db.VOLATILE for exactly this reason: a
+    # generated cache belongs to no package, and the install step rebuilds it
+    # with glib-compile-schemas once the new XML is in place.
+    rm -f "$STAGE"/usr/share/glib-2.0/schemas/gschemas.compiled
+}
