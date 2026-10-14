@@ -39,7 +39,17 @@ entry, because the package genuinely no longer owns it.
 This is only safe on a system believed clean, since it declares the current
 state to be correct. Run it after an audit, not before.
 
-  --dry-run   report what would change, write nothing
+  --dry-run        report what would change, write nothing
+  --only PREFIX    only consider paths under PREFIX (repeatable)
+
+--only is what makes this usable for one directory instead of the whole
+system. The warning above is about scope: re-recording everything declares the
+entire present state correct, and that is a big claim. Re-recording one
+directory whose contents you just deliberately replaced is a small one. Paths
+outside the prefixes are left exactly as they are, including entries whose
+file is missing - with --only, this drops nothing it was not asked about.
+
+    python3 rerecord.py --dry-run --only /usr/lib/minerva
 """
 
 import hashlib
@@ -50,6 +60,15 @@ import time
 
 DB = "/var/lib/minerva/db"
 DRY = "--dry-run" in sys.argv
+ONLY = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--only=")] + \
+       [sys.argv[i + 1] for i, a in enumerate(sys.argv)
+        if a == "--only" and i + 1 < len(sys.argv)]
+
+
+def in_scope(path):
+    """Whether this path is one we were asked to re-record."""
+    return not ONLY or any(path == p or path.startswith(p.rstrip("/") + "/")
+                           for p in ONLY)
 
 
 def sha256(path):
@@ -62,7 +81,9 @@ def sha256(path):
 
 
 packages = sorted(d for d in os.listdir(DB) if os.path.isdir(os.path.join(DB, d)))
-print(f"{'DRY RUN - ' if DRY else ''}re-recording {len(packages)} packages\n")
+scope = f" under {', '.join(ONLY)}" if ONLY else ""
+print(f"{'DRY RUN - ' if DRY else ''}re-recording {len(packages)} packages"
+      f"{scope}\n")
 
 if not DRY:
     backup = f"/var/lib/minerva/db-backup-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -88,6 +109,10 @@ for name in packages:
                 out.append(line)          # unknown shape - leave it alone
                 continue
             kind, digest, path = parts
+
+            if not in_scope(path):
+                out.append(line); kept += 1
+                continue
 
             if not os.path.lexists(path):
                 dropped += 1              # genuinely gone; the package no longer owns it
