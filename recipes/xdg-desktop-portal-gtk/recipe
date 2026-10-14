@@ -19,12 +19,18 @@ watch=github:flatpak/xdg-desktop-portal-gtk
 #
 # appchooser and lockdown are enabled: the "open with" chooser and lockdown.
 #
-# settings is disabled FOR NOW, and this one should be revisited. It needs
-# gsettings-desktop-schemas, which is not packaged here. It is the portal
-# that tells a sandboxed application the desktop's font and theme, so without
-# it a flatpak ignores the GTK rice and renders with GTK defaults. The
-# dependency is schemas only - XML, nothing compiled - so packaging it is
-# small work. Re-enable this when it exists.
+# settings is ENABLED as of 2026-10-14, which closes the gap the first build
+# of this recipe left open. It is the portal that tells a sandboxed
+# application what the desktop looks like - font, theme, colour scheme - so
+# without it a flatpak ignores the generated GTK rice and renders with GTK's
+# own defaults. The dependency was only ever schemas, XML with nothing
+# compiled, and gsettings-desktop-schemas 51.0 is now installed.
+#
+# `enabled`, never `auto`. meson would resolve `auto` to off the moment the
+# schemas were missing and say so in one line nobody reads - the same silent
+# resolution that hid the introspection gap for weeks. Pinned, configure
+# fails loudly instead, and it now reports
+# `gsettings-desktop-schemas found: YES 51.0`.
 #
 # wallpaper is disabled. It is the only one with a dependency that is not
 # already here - src/meson.build pulls in gnome-desktop-3.0 under
@@ -37,7 +43,7 @@ build() {
     meson setup $name-$version build \
         --prefix=/usr --buildtype=release --sysconfdir=/etc \
         -Dwallpaper=disabled \
-        -Dsettings=disabled \
+        -Dsettings=enabled \
         -Dappchooser=enabled \
         -Dlockdown=enabled
     meson compile -C build
