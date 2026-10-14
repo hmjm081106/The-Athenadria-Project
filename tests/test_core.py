@@ -281,6 +281,45 @@ for kind, digest, path in a.records:
 else:
     check("every extracted file matches its recorded digest", True)
 
+print("\npkg: the install filter owns files to root and keeps setuid")
+# polkit was the first setuid package Minerva ever shipped, and it installed
+# as "-rwsr-xr-x athenadriauser" - setuid to uid 1001, which the agent helper
+# refuses to run as ("needs to be setuid root"). Archives record the build
+# user in every entry and tarfile honours that by name when it extracts as
+# root, so this filter has to override it. Tested at the filter rather than
+# by extracting, because a real chown needs root and these tests do not.
+import tarfile as _tfilter
+_suid = _tfilter.TarInfo("root/usr/bin/suidprog")
+_suid.mode = 0o4755
+_suid.uid, _suid.gid = 1001, 1001
+_suid.uname = _suid.gname = "athenadriauser"
+_filtered = pkg._install_filter(_suid, "/tmp")
+check("the filter hands tarfile uid/gid 0",
+      (_filtered.uid, _filtered.gid) == (0, 0),
+      f"{_filtered.uid}:{_filtered.gid}")
+# tarfile's chown() resolves uname/gname first and only falls back to the
+# numbers, so leaving the builder's name behind would undo the line above.
+check("and the names root/root, which chown() prefers",
+      (_filtered.uname, _filtered.gname) == ("root", "root"),
+      f"{_filtered.uname}:{_filtered.gname}")
+check("the setuid bit still survives the filter",
+      _filtered.mode == 0o4755, oct(_filtered.mode))
+# The point of calling tar_filter inside it: path escapes stay handled.
+# Note which is which - tar_filter STRIPS a leading slash (it is data_filter
+# that raises on one) and only refuses a path that climbs out.
+_abs = _tfilter.TarInfo("/etc/shadow")
+_abs.mode = 0o644
+check("an absolute path is made relative to the destination",
+      pkg._install_filter(_abs, "/tmp/dest").name == "etc/shadow",
+      pkg._install_filter(_abs, "/tmp/dest").name)
+_escape = _tfilter.TarInfo("root/../../etc/shadow")
+_escape.mode = 0o644
+try:
+    pkg._install_filter(_escape, "/tmp/dest")
+    check("a path that escapes the destination is refused", False)
+except _tfilter.OutsideDestinationError:
+    check("a path that escapes the destination is refused", True)
+
 print("\npkg: a file that is not a package")
 bad = os.path.join(tmp, "notapackage.tar")
 import tarfile as _tf

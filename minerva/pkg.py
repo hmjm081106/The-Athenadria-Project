@@ -108,8 +108,9 @@ def _add_blob(tar, name, data):
     tar.addfile(info, io.BytesIO(data))
 
 
-def _keep_mode_filter(member, dest_path):
-    """tarfile's "tar" filter, minus its stripping of setuid/setgid bits.
+def _install_filter(member, dest_path):
+    """tarfile's "tar" filter, minus its stripping of setuid/setgid bits, and
+    installing as root rather than as whoever built the archive.
 
     The "tar" filter blocks absolute paths and escapes out of the destination,
     which is worth keeping, but it also silently clears setuid and setgid.
@@ -118,11 +119,35 @@ def _keep_mode_filter(member, dest_path):
     unable to become root, the desktop unable to start, every password
     rejected. Archives are built locally from staged trees, so the modes in
     them are the modes the recipe asked for.
+
+    OWNERSHIP IS NOT THE BUILDER'S, IT IS ROOT'S.
+
+    An archive is a tar of a staged tree, so every entry records the user who
+    ran the build - athenadriauser, uid 1001. tarfile extracting as root
+    honours that, by name, so a package's files landed owned by uid 1001.
+    Mostly that is only wrong on paper. For a setuid program it is total:
+    polkit's agent helper installed as `-rwsr-xr-x athenadriauser`, which is
+    setuid to a normal user, and it refuses to run at all ("needs to be
+    setuid root"). It was the first setuid file Minerva had ever shipped, so
+    nothing had caught this before - the other 23 setuid binaries on this
+    system predate Minerva and are root's already.
+
+    Forcing uid/gid 0 here rather than chowning afterwards keeps it on the
+    one path every extraction already goes through, and tarfile chowns before
+    it chmods, so the setuid bit still lands. Below root this is a no-op:
+    tarfile only chowns when euid is 0, so an unprivileged extraction into a
+    staging prefix still produces the builder's own files.
+
+    A package that genuinely needs a file owned by a service account cannot
+    say so yet - there is no ownership field in a recipe. Where that comes up
+    the recipe has to work in modes instead, the way polkit's does for
+    /etc/polkit-1/rules.d.
     """
     checked = tarfile.tar_filter(member, dest_path)
     if checked is None:
         return None
-    return checked.replace(mode=member.mode, deep=False)
+    return checked.replace(mode=member.mode, uid=0, gid=0,
+                           uname="root", gname="root", deep=False)
 
 
 class Archive:
@@ -222,7 +247,7 @@ class Archive:
                     head, tail = os.path.split(rel)
                     tmp_rel = os.path.join(head, f".minerva-new.{os.getpid()}.{tail}")
                     tar.extract(member.replace(name=tmp_rel, deep=False),
-                                path=root, set_attrs=True, filter=_keep_mode_filter)
+                                path=root, set_attrs=True, filter=_install_filter)
                     os.replace(os.path.join(root, tmp_rel), os.path.join(root, rel))
                 elif member.islnk():
                     # A hardlink: the second and later names of one inode.
@@ -251,9 +276,9 @@ class Archive:
                         # the manifest digest still has to match.
                         member.name = rel
                         tar.extract(member, path=root, set_attrs=True,
-                                    filter=_keep_mode_filter)
+                                    filter=_install_filter)
                 else:
                     member.name = rel
-                    tar.extract(member, path=root, set_attrs=True, filter=_keep_mode_filter)
+                    tar.extract(member, path=root, set_attrs=True, filter=_install_filter)
                 written.append(target)
         return written
