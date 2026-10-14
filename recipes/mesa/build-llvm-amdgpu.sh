@@ -34,7 +34,9 @@
 # work around a choice made in this script.
 #
 # The cost is that a future mesa rebuild needs this prefix again. That is what
-# this script is for. ~25 minutes on 24 cores, ~5 GB of build tree.
+# this script is for. ~50 minutes on 24 cores and ~8 GB of build tree, most
+# of it clang. The build tree can be deleted once the prefix is installed;
+# mesa only ever reads the prefix.
 set -euo pipefail
 
 PREFIX=${1:-/sources/llvm-amdgpu/prefix}
@@ -50,25 +52,44 @@ sysver=$(llvm-config --version 2>/dev/null || echo none)
 mkdir -p "$ROOT"
 cd "$ROOT"
 
+SHA=ebe9be46fe8756d58c5b198ffad0fa2a766257add81a4dc52179bfacc7888ee6
+
 if [ ! -f "$SRC" ]; then
-    echo "==> fetching llvm-project $VER"
+    echo "==> fetching llvm-project $VER (179 MB)"
     curl -fL -o "$SRC.part" "$URL" && mv "$SRC.part" "$SRC"
 fi
+# Verified like any other source. A truncated download would otherwise show up
+# as a baffling cmake failure half an hour later.
+got=$(sha256sum "$SRC" | cut -d' ' -f1)
+[ "$got" = "$SHA" ] || { echo "digest mismatch for $SRC:
+    expected $SHA
+    got      $got" >&2; exit 1; }
 
 if [ ! -d "$ROOT/llvm" ]; then
     echo "==> unpacking (llvm, cmake, third-party, libc)"
     # libc is NOT optional despite nothing here using it: LLVM 23's top-level
     # CMakeLists includes FindLibcCommonUtils and dies with "LLVM libc is not
     # found" if the directory is absent. Found the hard way.
+    # clang is NOT optional either, and not because of AMD. mesa's clc
+    # component compiles OpenCL C kernels, and mesa requires it whenever
+    # with_driver_using_cl is true - a list that includes with_gallium_iris
+    # (meson.build:957). So the INTEL driver is what drags clang in. Release 1
+    # got it from the system LLVM without anyone noticing. mesa needs both
+    # clang's resource headers (lib/clang/23/include/opencl-c-base.h) and,
+    # because this LLVM is static, clang's static libraries (meson.build:2121
+    # falls back to individual clang libs when LLVM is not shared).
     tar -xf "$SRC" --strip-components=1 \
         llvm-project-$VER.src/llvm llvm-project-$VER.src/cmake \
-        llvm-project-$VER.src/third-party llvm-project-$VER.src/libc
+        llvm-project-$VER.src/third-party llvm-project-$VER.src/libc \
+        llvm-project-$VER.src/clang
 fi
 
 echo "==> configuring"
 cmake -G Ninja -S llvm -B build \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-  -DLLVM_TARGETS_TO_BUILD="X86;AMDGPU" -DLLVM_ENABLE_PROJECTS="" \
+  -DLLVM_TARGETS_TO_BUILD="X86;AMDGPU" -DLLVM_ENABLE_PROJECTS="clang" \
+  -DCLANG_INCLUDE_TESTS=OFF -DCLANG_ENABLE_ARCMT=OFF \
+  -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
   -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_BINDINGS=OFF \
@@ -84,6 +105,13 @@ nice -n 10 ninja -C build install
 
 echo
 echo "==> what came out"
+# Both halves matter. The AMDGPU backend is what AMD needs; the clang resource
+# headers are what mesa's clc needs for iris, and mesa fails at CONFIGURE time
+# with "File .../lib/clang/23/include/opencl-c-base.h does not exist" without
+# them - a message that says nothing about why clang is involved at all.
+ls "$PREFIX"/lib/clang/*/include/opencl-c-base.h >/dev/null 2>&1 \
+    && echo "    clang resource headers present (mesa's clc needs these for iris)" \
+    || { echo "    clang resource headers MISSING - mesa will fail at configure"; exit 1; }
 "$PREFIX/bin/llvm-config" --version
 "$PREFIX/bin/llvm-config" --targets-built
 # The whole point. If AMDGPU is not in that list, mesa will fail exactly the

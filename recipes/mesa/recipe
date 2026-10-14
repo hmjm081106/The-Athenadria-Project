@@ -69,10 +69,34 @@ build() {
         echo "mesa: $LLVM_PREFIX has no AMDGPU backend; radeonsi cannot build" >&2
         return 1
     fi
-    export PATH="$LLVM_PREFIX/bin:$PATH"
+    # mesa_clc AND vtn_bindgen2 COME FROM ELSEWHERE, ON PURPOSE
+    #
+    # mesa needs a CL compiler at build time to precompile shaders, and not
+    # because of AMD: with_driver_using_cl includes with_gallium_iris
+    # (meson.build:957), so the INTEL driver is what requires it.
+    #
+    # Built against this static LLVM+clang, mesa_clc dies at runtime -
+    # "double free or corruption (!prev)" while compiling Intel's .cl shaders,
+    # 1219 targets into the build. Statically linking LLVM and clang together
+    # is not the configuration upstream tests, and chasing that crash is not
+    # the job.
+    #
+    # It does not have to be: mesa_clc compiles OpenCL C to SPIR-V, which is
+    # target-independent - it never needs the AMDGPU backend. So it is built
+    # separately against the SYSTEM LLVM, which is shared and has RTTI and is
+    # exactly what mesa 26.2.4-1 was built with, and this build consumes the
+    # result via -Dmesa-clc=system. build-mesa-clc-tools.sh produces them.
+    CLC_BIN=${MESA_CLC_BIN:-/sources/llvm-amdgpu/clc-bin}
+    for t in mesa_clc vtn_bindgen2; do
+        if [ ! -x "$CLC_BIN/$t" ]; then
+            echo "mesa: no $t in $CLC_BIN - run build-mesa-clc-tools.sh" >&2
+            return 1
+        fi
+    done
+    export PATH="$LLVM_PREFIX/bin:$CLC_BIN:$PATH"
     echo "    using LLVM $("$LLVM_PREFIX"/bin/llvm-config --version) with targets: $("$LLVM_PREFIX"/bin/llvm-config --targets-built)"
 
-    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dshared-llvm=disabled -Dgbm=enabled;
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dshared-llvm=disabled -Dmesa-clc=system -Dgbm=enabled;
     meson compile -C build
 }
 
