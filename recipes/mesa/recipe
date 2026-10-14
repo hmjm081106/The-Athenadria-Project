@@ -38,8 +38,41 @@ watch=index:https://archive.mesa3d.org/
 # same llvm, same gbm. The Wayland platform argument is load-bearing and was
 # the point of the earlier 26.2.3-2 rebuild; do not drop it.
 
+# THE LLVM THIS NEEDS IS NOT THE SYSTEM'S
+#
+# radeonsi and RADV require LLVM's AMDGPU backend. The system LLVM reports
+# `--targets-built` = X86 only, and it belongs to athenadria-base (4047
+# files), so fixing it there means re-exporting a 2.9 GB package. Instead a
+# private LLVM with X86;AMDGPU is built STATIC-but-PIC and linked in:
+#
+#     bash ~/build-work/build-llvm-amdgpu.sh
+#     AMD_LLVM_PREFIX=/sources/llvm-amdgpu/prefix minerva build .../mesa/recipe
+#
+# Static on purpose. A second shared libLLVM would put two copies of LLVM's
+# global state in one process whenever something else in the process loads the
+# system one, and that is a crash, not a warning. Statically linked, the AMD
+# backend lives inside mesa's own objects and the system LLVM is untouched.
+#
+# `-Damd-use-llvm=false` is NOT an alternative: mesa 26.2.4 adds the `amdgpu`
+# module to its LLVM dependency whenever radeonsi or RADV is enabled
+# (meson.build:1964), regardless of that option. Checked by running configure.
+
 build() {
-    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dgbm=enabled;
+    LLVM_PREFIX=${AMD_LLVM_PREFIX:-/sources/llvm-amdgpu/prefix}
+    if [ ! -x "$LLVM_PREFIX/bin/llvm-config" ]; then
+        echo "mesa: no llvm-config at $LLVM_PREFIX/bin - run build-llvm-amdgpu.sh" >&2
+        return 1
+    fi
+    # Fail here rather than three minutes into configure with a subproject
+    # error that does not name the real problem.
+    if ! "$LLVM_PREFIX/bin/llvm-config" --targets-built | grep -qw AMDGPU; then
+        echo "mesa: $LLVM_PREFIX has no AMDGPU backend; radeonsi cannot build" >&2
+        return 1
+    fi
+    export PATH="$LLVM_PREFIX/bin:$PATH"
+    echo "    using LLVM $("$LLVM_PREFIX"/bin/llvm-config --version) with targets: $("$LLVM_PREFIX"/bin/llvm-config --targets-built)"
+
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dshared-llvm=disabled -Dgbm=enabled;
     meson compile -C build
 }
 
