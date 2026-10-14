@@ -57,6 +57,21 @@ watch=index:https://archive.mesa3d.org/
 # module to its LLVM dependency whenever radeonsi or RADV is enabled
 # (meson.build:1964), regardless of that option. Checked by running configure.
 
+# -lgcc IS NOT OPTIONAL ONCE AMD CODE IS IN THE BUILD
+#
+# src/amd/addrlib (AMD's tiling/address library) calls
+# __builtin_cpu_supports(), which needs __cpu_model from libgcc. meson links
+# shared objects with --as-needed AND --no-undefined and puts no -lgcc on the
+# line, so libgcc_s is discarded before the reference inside a static archive
+# member is ever seen, and the undefined symbol is then fatal:
+#
+#   libaddrlib.a(addrswizzler.cpp.o): undefined reference to `__cpu_model'
+#   collect2: error: ld returned 1 exit status
+#
+# at 2607 of 2614 targets, linking libvulkan_radeon.so. Release 1 never saw
+# it because release 1 had no AMD code at all. -lgcc is the static libgcc,
+# which is PIC here, and it carries cpuinfo.o where __cpu_model lives.
+
 build() {
     LLVM_PREFIX=${AMD_LLVM_PREFIX:-/sources/llvm-amdgpu/prefix}
     if [ ! -x "$LLVM_PREFIX/bin/llvm-config" ]; then
@@ -96,7 +111,7 @@ build() {
     export PATH="$LLVM_PREFIX/bin:$CLC_BIN:$PATH"
     echo "    using LLVM $("$LLVM_PREFIX"/bin/llvm-config --version) with targets: $("$LLVM_PREFIX"/bin/llvm-config --targets-built)"
 
-    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dshared-llvm=disabled -Dmesa-clc=system -Dgbm=enabled;
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dshared-llvm=disabled -Dmesa-clc=system -Dgbm=enabled -Dc_link_args=-lgcc -Dcpp_link_args=-lgcc;
     meson compile -C build
 }
 
