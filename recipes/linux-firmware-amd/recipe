@@ -1,0 +1,68 @@
+name=linux-firmware-amd
+version=20261014
+release=1
+summary="AMD firmware blobs: amdgpu, amd-ucode and the PSP/SEV set"
+homepage=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+license="See the LICENSE.amdgpu and LICENSE.amd-ucode files in linux-firmware"
+
+sources=(linux-firmware-amd-20261014.tar.xz)
+sha256=(3c8324722a2dca7db13ef9024d9ecfdd7a8ae9d2ab3b56e5ff776db1628e16a3)
+
+# WHY THIS IS A SEPARATE PACKAGE AND NOT A CHANGE TO linux-firmware
+#
+# The installed linux-firmware 20260916-1 was adopted, not built - there is no
+# recipe for it anywhere - and it carries 1381 files selected by hand, with no
+# AMD content at all. Editing it would mean re-exporting 1381 files to add
+# three directories. These paths do not overlap it, so a separate package is
+# additive: minerva refuses a file another package owns, and this one touches
+# nothing linux-firmware claims.
+#
+# WHY THE BLOBS ARE VENDORED RATHER THAN FETCHED
+#
+# linux-firmware publishes no per-vendor tarball. The alternatives were a
+# ~1 GB cgit snapshot of the whole repository to keep 85 MB of it, or vendoring
+# the three directories, which is what the orrery3d and minerva3d recipes
+# already do with their sources. The tarball is built deterministically
+# (--sort=name, fixed mtime, numeric owner 0:0), so the digest above is
+# reproducible from the same upstream commit:
+#
+#     git clone --depth 1 <homepage> lf && cd lf
+#     git checkout d5455717ead0affc6116809d8c6e71f95c63e8e1
+#     tar --sort=name --mtime='2026-10-14 00:00:00Z' --owner=0 --group=0 \
+#         --numeric-owner -cf - amdgpu amd-ucode amd | xz -2 > <this tarball>
+#
+# Upstream commit: d5455717ead0affc6116809d8c6e71f95c63e8e1 (2026-10-14)
+# regenerate-source.sh beside this recipe does exactly that.
+#
+# WHAT EACH DIRECTORY IS FOR
+#
+#   amdgpu/     699 files, 84 MB uncompressed. Per-ASIC blobs, and amdgpu
+#               REFUSES TO PROBE without the ones for the card it finds, so
+#               a missing file here is a black screen, not a slow screen.
+#   amd-ucode/  13 files. CPU microcode. The kernel's CONFIG_MICROCODE=y
+#               covers both vendors already, so this was the only missing
+#               half on an AMD CPU.
+#   amd/        7 files. The PSP and SEV firmware the Platform Security
+#               Processor loads; paired with CRYPTO_DEV_SP_PSP in the kernel.
+#
+# Uncompressed .bin on purpose: upstream ships these uncompressed, the
+# installed linux-firmware stores them uncompressed, and this kernel has
+# CONFIG_FW_LOADER_COMPRESS off - so a compressed blob would simply not load.
+# All three facts agree, and that is why they are left alone.
+
+build() {
+    # Nothing to compile. The blobs are the product.
+    :
+}
+
+stage() {
+    # /usr/lib/firmware, not /lib/firmware: /lib is a symlink to usr/lib here
+    # and minerva records the resolved path, which is what linux-firmware's
+    # own entries look like.
+    install -d "$STAGE"/usr/lib/firmware
+    cp -a amdgpu amd-ucode amd "$STAGE"/usr/lib/firmware/
+    # Signature files are shipped by upstream next to the blobs; they are not
+    # loadable firmware and nothing reads them at runtime, but they are the
+    # provenance of the microcode, so they stay.
+    printf '    staged %s files\n' "$(find "$STAGE"/usr/lib/firmware -type f | wc -l)"
+}

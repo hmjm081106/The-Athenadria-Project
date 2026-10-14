@@ -1,0 +1,87 @@
+set timeout=5
+set default=0
+set gfxpayload=keep
+
+search --no-floppy --file --set=root /athenadria/vmlinuz-7.2.8.efi
+
+# Entry 0: 7.2.8-pm4. Same 7.2.8 source and pm3's config, plus AMD support and
+# display audio. 95 config symbols changed, nothing removed, 197 -> 263 modules.
+#     AMD GPU:  DRM_AMDGPU (with DC, SI and CIK) and DRM_RADEON for pre-GCN
+#               cards. Without DRM_AMD_DC an AMD GPU gets no display at all.
+#     AMD CPU:  KVM_AMD, SENSORS_K10TEMP, I2C_PIIX4, AMD_PMC, and PINCTRL_AMD
+#               built in - that last one carries the interrupts for the
+#               internal keyboard and touchpad on AMD laptops, so without it
+#               such a machine can boot to a desktop it cannot be typed on.
+#     AMD audio: the ACP generations (3x Raven, 5x Van Gogh, 6x Yellow Carp,
+#               63 Phoenix, 7X Strix) and their machine drivers, plus
+#               SOUNDWIRE_AMD - SoundWire was already on for Intel only.
+#     PSP:      CRYPTO_DEV_CCP and SP_PSP, the hardware crypto and fTPM path.
+#     ALL VENDORS: SND_HDA_CODEC_HDMI, which was off, so this system had no
+#               HDMI or DisplayPort audio on Intel, NVIDIA or AMD. Plugging
+#               into a monitor or TV produced no audio device at all.
+# Deliberately NOT enabled: HSA_AMD_SVM (would need MEMORY_HOTPLUG) and
+# EDAC_AMD64 (EDAC is off for Intel here too, so it stays symmetric).
+# NVIDIA 595.99.02 was rebuilt against this kernel before this entry was added.
+# This machine has an Intel CPU and Intel + NVIDIA GPUs, so none of the AMD
+# code runs here - it is carried for other machines the installer targets.
+# Entry 1 is the previous daily kernel: if this one misbehaves, pick that.
+menuentry "Athenadria (7.2.8-pm4)" {
+    linux  /athenadria/vmlinuz-7.2.8-pm4.efi rd.luks.uuid=e5124944-0440-41df-8f13-5d935d3cb9a4 rd.lvm.vg=athenadria_usb root=UUID=15f31f30-46d6-46b3-a160-3f072218d68f rootflags=subvol=@ rw rootwait console=tty0
+    initrd /athenadria/initramfs-7.2.8-pm4.img
+}
+
+# Entry 1: 7.2.8-pm3. Same 7.2.8 source and the same config as 7.2.8-pm2, plus
+# the media and USB-audio subsystems, which pm2 was missing entirely:
+#     CONFIG_MEDIA_SUPPORT was not set, so no V4L2 at all - both the built-in
+#     Syntek camera and the NexiGo N970P USB camera were invisible (no
+#     /dev/video*), and CONFIG_SND_USB_AUDIO was not set, so every USB audio
+#     device was dead, including the Dell dock's.
+# Added as modules: USB_VIDEO_CLASS (uvcvideo), SND_USB_AUDIO, videobuf2-*.
+# Built in: MEDIA_SUPPORT, VIDEO_DEV, MEDIA_CONTROLLER (plus I2C_MUX, pulled in
+# as a dependency). 27 new symbols, nothing removed.
+# This was the default from 2026-10-07 until pm4. It is the first fallback:
+# everything this machine actually uses works on it. Entry 2 is the one before.
+menuentry "Athenadria (7.2.8-pm3)" {
+    linux  /athenadria/vmlinuz-7.2.8-pm3.efi rd.luks.uuid=e5124944-0440-41df-8f13-5d935d3cb9a4 rd.lvm.vg=athenadria_usb root=UUID=15f31f30-46d6-46b3-a160-3f072218d68f rootflags=subvol=@ rw rootwait console=tty0
+    initrd /athenadria/initramfs-7.2.8-pm3.img
+}
+
+# Entry 2: 7.2.8-pm2. Same 7.2.8 source and the same config as 7.2.8-pm, plus
+# the Intel MEI GSC stack (INTEL_MEI_GSC, _GSC_PROXY, _PXP, _HDCP as modules)
+# and DRM_I915_PXP. These fix the boot-time
+#     i915 GT1: GSC proxy handler failed to init
+# whose real cause was "can't init GSC proxy due to missing mei component" -
+# the GSC firmware loaded fine, the mei side was simply never built. Affects
+# PXP and HDCP (protected media) only; nothing else depended on it.
+# It has no working cameras and no USB audio. Entry 3 is the one before it.
+menuentry "Athenadria (7.2.8-pm2)" {
+    linux  /athenadria/vmlinuz-7.2.8-pm2.efi rd.luks.uuid=e5124944-0440-41df-8f13-5d935d3cb9a4 rd.lvm.vg=athenadria_usb root=UUID=15f31f30-46d6-46b3-a160-3f072218d68f rootflags=subvol=@ rw rootwait console=tty0
+    initrd /athenadria/initramfs-7.2.8-pm2.img
+}
+
+# Entry 3: 7.2.8-pm. Same 7.2.8 source, rebuilt with INTEL_IDLE (acpi_idle
+# was being used on this CPU), the Lenovo GameZone driver for power
+# profiles, and IKCONFIG. This was the default until 2026-10-04.
+# Entry 4 is the one before it.
+menuentry "Athenadria (7.2.8-pm)" {
+    linux  /athenadria/vmlinuz-7.2.8-pm.efi rd.luks.uuid=e5124944-0440-41df-8f13-5d935d3cb9a4 rd.lvm.vg=athenadria_usb root=UUID=15f31f30-46d6-46b3-a160-3f072218d68f rootflags=subvol=@ rw rootwait console=tty0
+    initrd /athenadria/initramfs-7.2.8-pm.img
+}
+
+# Entry 4: 7.2.8, the original. Was the default until 2026-09-28, promoted
+# after a test boot (desktop, NVIDIA, wifi, sound, firewall and suspend all
+# checked).
+menuentry "Athenadria" {
+    linux  /athenadria/vmlinuz-7.2.8.efi rd.luks.uuid=e5124944-0440-41df-8f13-5d935d3cb9a4 rd.lvm.vg=athenadria_usb root=UUID=15f31f30-46d6-46b3-a160-3f072218d68f rootflags=subvol=@ rw rootwait console=tty0
+    initrd /athenadria/initramfs-7.2.8.img
+}
+
+# Escape hatch: the EFISTUB image that booted before GRUB existed. Carries its
+# own baked-in cmdline and depends on nothing in this file.
+menuentry "Athenadria (pre-GRUB image, known good)" {
+    chainloader /EFI/BOOT/BOOTX64.EFI.pre-systemd-boot
+}
+
+menuentry "Reboot into firmware setup" {
+    fwsetup
+}

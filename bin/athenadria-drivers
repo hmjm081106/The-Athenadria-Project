@@ -74,7 +74,13 @@ def kernel_config(release=None):
     assuming the answer.
     """
     release = release or os.uname().release
-    path = f"/boot/config-{release}"
+    # A release name resolves to /boot/config-<release>, but an explicit path
+    # is taken as given. That is what lets a kernel be checked BEFORE it is
+    # installed or booted - `--kernel /sources/pm4build/linux-7.2.8/.config`
+    # answers "would AMD work on this build" while the old kernel is still
+    # running, which is the only moment the answer can change anything.
+    path = release if ("/" in release or os.path.isfile(release)) \
+        else f"/boot/config-{release}"
     try:
         with open(path) as fh:
             out = {}
@@ -253,7 +259,18 @@ def cpu_plan(vendor, family, cfg):
     rows = []
     if vendor == "amd":
         blob = amd_ucode_blob(family)
-        if blob:
+        if family is None:
+            # Asked about an AMD CPU from a machine that has not got one. The
+            # running CPU's family says nothing about the target, and printing
+            # it was actively misleading: on this Intel laptop
+            # `--cpu amd` used to report "family 6 not in this tool's table",
+            # which reads like a gap in AMD support rather than a question the
+            # tool cannot answer. Check what IS knowable - that the directory
+            # of blobs is installed - and name the flag that pins the rest.
+            rows.append(("microcode", "amd-ucode/",
+                         OK if have_firmware("amd-ucode") else MISSING,
+                         "the blob directory; pass --family for the exact file"))
+        elif blob:
             rows.append(("microcode", f"amd-ucode/{blob}",
                          OK if have_firmware(f"amd-ucode/{blob}") else MISSING,
                          f"family {family}"))
@@ -332,7 +349,16 @@ def main():
     cpu_targets = {args.cpu} if args.cpu else present_cpu
     gpu_targets = ([g.strip() for g in args.gpu.split(",")] if args.gpu
                    else sorted({c["vendor"] for c in cards}))
-    fam = args.family if args.family is not None else family
+    # Only inherit the running CPU's family when the question is about the
+    # running CPU. A family number from an Intel CPU cannot name an AMD
+    # microcode blob, and pretending otherwise is how this reported a
+    # non-existent gap.
+    if args.family is not None:
+        fam = args.family
+    elif not args.cpu or args.cpu in present_cpu:
+        fam = family
+    else:
+        fam = None
 
     for v in sorted(cpu_targets):
         show(f"cpu: {v}", cpu_plan(v, fam, cfg))

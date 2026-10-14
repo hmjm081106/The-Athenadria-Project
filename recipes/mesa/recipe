@@ -1,0 +1,48 @@
+name=mesa
+version=26.2.4
+release=2
+summary="mesa"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://archive.mesa3d.org/mesa-${version}.tar.xz)
+sha256=(bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9)
+watch=index:https://archive.mesa3d.org/
+
+# RELEASE 2: THE AMD DRIVERS, WHICH ARE A BUILD-TIME DECISION
+#
+# Release 1 built iris and llvmpipe for OpenGL and intel for Vulkan. That is a
+# mesa that cannot render on an AMD GPU no matter what is installed afterwards,
+# which is why athenadria-drivers reports "rebuild" rather than "install" for
+# radeonsi_dri.so and radeon_icd.json. Three drivers are added:
+#
+#   radeonsi  GCN and newer (HD 7700 onward, all RX cards, every Ryzen APU).
+#             Needs LLVM, which this build already links for llvmpipe.
+#   r600      TeraScale 2/3 - HD 5000/6000, and the kernel's radeon driver
+#   r300      TeraScale 1 - HD 2000/3000/4000       is what both of these pair
+#                                                   with, enabled in 7.2.8-pm4
+#   amd       RADV, the Vulkan driver. Compiles shaders with ACO, not LLVM.
+#
+# r300 and r600 exist because enabling CONFIG_DRM_RADEON in the kernel without
+# them would give a pre-GCN card a kernel driver and no renderer: X would start
+# on llvmpipe and every frame would be drawn on the CPU. The pair is what makes
+# an old Radeon actually work, and neither is large.
+#
+# NOT added, deliberately: -Dgallium-va and -Dgallium-vdpau, which would give
+# radeonsi hardware video decode. Intel's decode path on this system is not
+# mesa's either, so adding it for AMD alone would make AMD the only vendor with
+# hardware video decode and pull VA-API into the base. That is a separate
+# decision about video, not about whether AMD works.
+#
+# Everything else is release 1's line unchanged - same platforms, same glvnd,
+# same llvm, same gbm. The Wayland platform argument is load-bearing and was
+# the point of the earlier 26.2.3-2 rebuild; do not drop it.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgallium-drivers=iris,llvmpipe,radeonsi,r600,r300 -Dvulkan-drivers=intel,amd -Dplatforms=x11,wayland -Dglx=dri -Dglvnd=enabled -Degl=enabled -Dllvm=enabled -Dgbm=enabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}
