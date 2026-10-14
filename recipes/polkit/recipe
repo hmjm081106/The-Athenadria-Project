@@ -85,4 +85,40 @@ stage() {
     # to be right here in stage().
     chmod 4755 "$STAGE"/usr/bin/pkexec
     chmod 4755 "$STAGE"/usr/lib/polkit-1/polkit-agent-helper-1
+
+    # AND THE STOCK PAM FILE IS A DUD ON THIS SYSTEM.
+    #
+    # polkit detects os_type=lfs from /etc/os-release and generates
+    # /etc/pam.d/polkit-1 as four `include` lines naming system-auth,
+    # system-account, system-password and system-session - the four stacks
+    # BLFS's Linux-PAM page tells you to write by hand. They were never
+    # written here. /etc/pam.d holds cups, i3lock, other, runuser and
+    # runuser-l, and that is the whole of it; every PAM consumer on this
+    # system calls pam_unix directly. sudo and login do not use PAM at all.
+    #
+    # A missing include does NOT fall through to `other` - `other` covers a
+    # missing *service* file. libpam's _pam_load_conf_file logs "unable to
+    # open config for", _pam_init_handlers turns that into "error reading PAM
+    # configuration file", and the stack aborts. polkit-agent-helper-1 would
+    # prompt for a password and then fail to authenticate anyone - the same
+    # last-step failure as the missing setuid bit, reached by another road,
+    # and just as hard to read when it happens.
+    #
+    # So ship a stack that matches this system, modelled on /etc/pam.d/cups
+    # and /etc/pam.d/i3lock, both of which are known to authenticate this
+    # user. The alternative is to write the four BLFS system-* stacks
+    # system-wide, which changes auth for every future PAM consumer on the
+    # machine and is not polkit's decision to make.
+    cat > "$STAGE"/etc/pam.d/polkit-1 <<'PAMEOF'
+#%PAM-1.0
+#
+# Not upstream's file. Upstream includes system-auth and friends, which do
+# not exist on Athenadria - see the polkit recipe for why this is pam_unix
+# directly instead.
+
+auth       required     pam_unix.so
+account    required     pam_unix.so
+password   required     pam_unix.so shadow
+session    required     pam_unix.so
+PAMEOF
 }
