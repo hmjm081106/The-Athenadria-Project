@@ -32,7 +32,7 @@ die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 # ---------------------------------------------------------------- pre-flight
 say "Pre-flight checks"
 [ -f "$KSRC/arch/x86/boot/bzImage" ] || die "no bzImage at $KSRC"
-file "$KSRC/arch/x86/boot/bzImage" | grep -q "version $KVER " \
+grep -q "version $KVER " <<<"$(file "$KSRC/arch/x86/boot/bzImage")" \
   || die "bzImage is not version $KVER"
 # The NVIDIA tree is a reflink clone of pm3's and still holds pm3-built .ko
 # files until it is rebuilt, so checking vermagic is not a formality - it is
@@ -40,7 +40,7 @@ file "$KSRC/arch/x86/boot/bzImage" | grep -q "version $KVER " \
 for k in nvidia nvidia-modeset nvidia-drm nvidia-uvm nvidia-peermem; do
   [ -f "$NVSRC/$k.ko" ] || die "missing $NVSRC/$k.ko - build it first with
        make -C $NVSRC SYSSRC=$KSRC modules"
-  modinfo "$NVSRC/$k.ko" | grep -q "vermagic: *$KVER " \
+  grep -q "vermagic: *$KVER " <<<"$(modinfo "$NVSRC/$k.ko")" \
     || die "$k.ko was built for a different kernel, not $KVER - rebuild it"
 done
 [ -f "$NEWGRUB" ] || die "no new grub.cfg at $NEWGRUB"
