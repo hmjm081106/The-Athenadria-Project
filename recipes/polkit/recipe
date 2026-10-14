@@ -109,6 +109,22 @@ stage() {
     # user. The alternative is to write the four BLFS system-* stacks
     # system-wide, which changes auth for every future PAM consumer on the
     # machine and is not polkit's decision to make.
+    # /etc/polkit-1/rules.d IS INSTALLED 0750, AND polkitd IS NOT ROOT.
+    #
+    # Upstream ships the local rules directory 0750 because distributions make
+    # it root:polkitd - the daemon drops to the polkitd user and reads it as a
+    # group member. Minerva has no way for a recipe to say who owns a file;
+    # it installs everything root:root, so 0750 means polkitd gets
+    # "Error opening rules directory: Permission denied" on every start, and
+    # local rules silently never load. Seen on this machine 2026-10-14.
+    #
+    # 0755 is the fix that survives a reinstall, which chowning the directory
+    # by hand afterwards would not. The cost is that the directory is
+    # world-readable, the same as /usr/share/polkit-1/rules.d already is;
+    # rules are policy, not secrets. If Minerva ever grows an ownership field
+    # this should go back to 0750 root:polkitd, which is the distro norm.
+    chmod 0755 "$STAGE"/etc/polkit-1/rules.d
+
     cat > "$STAGE"/etc/pam.d/polkit-1 <<'PAMEOF'
 #%PAM-1.0
 #
