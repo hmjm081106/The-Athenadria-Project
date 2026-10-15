@@ -1,0 +1,18 @@
+athenadria-icon - the project mark.
+
+Regenerate the artwork from the photograph:
+
+    python3 -I /usr/share/athenadria/icon/make-icon.py --outdir <somewhere>
+
+Needs python3-opencv and Pillow. WIN inside that script is the one number
+worth retuning: 11 keeps the nose and lips, 17 starts to lose them, 25 rounds
+the face away entirely. Look at the result at 256px before raising it.
+
+fastfetch uses the terminal art directly:
+
+    "logo": { "type": "file-raw",
+              "source": "/usr/share/athenadria/fastfetch/athenadria-logo-40.txt",
+              "width": 40, "height": 20 }
+
+It is raw truecolour (lapis #1B3A6B, gold #D9AF5C), so it does NOT follow the
+terminal palette - that is deliberate, to match the i3 rice.

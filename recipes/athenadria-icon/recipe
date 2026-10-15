@@ -1,0 +1,76 @@
+name=athenadria-icon
+version=1.0
+release=1
+summary="Athenadria's project mark: the lapis-and-gold profile medallion"
+homepage=
+license="All rights reserved - the mark is the user's own likeness"
+
+sources=(athenadria-icon-1.0.tar.xz)
+sha256=(2f1b067adbe2d2c8b2a30a7cfe57ce76be6b1ae81a0fc17395da47f6f5903375)
+
+# WHY THIS IS A PACKAGE AND NOT A FILE SOMEBODY COPIED
+#
+# LOGO=athenadria has been in /etc/os-release since before any icon existed.
+# Anything that resolves that name - fastfetch, a desktop entry, a GTK app -
+# looks it up through the icon theme, so the mark has to be installed system
+# wide and has to survive a fresh install. A package is the only thing stage 2
+# of the installer carries; a file copied into /usr/share by hand is exactly
+# the kind of unowned content that forced stages 3, 4 and 5 to exist.
+#
+# WHY hicolor ONLY, AND NOT AthenadriaLapis / AthenadriaGold
+#
+# Those two theme trees are owned by athenadria-rice. Every icon theme falls
+# back to hicolor by spec, so installing once into hicolor makes the mark
+# resolve under either rice theme without this package touching a path that
+# another package owns. Minerva refuses an owned file, and this way the
+# question never arises - the directories are shared, the files are not.
+#
+# WHY THE SOURCE PHOTOGRAPH AND THE GENERATOR SHIP INSIDE
+#
+# The mark is derived art: a GrabCut segmentation of a photograph, smoothed,
+# intersected with a circle, lettered. Shipping only the PNGs would make it
+# unreproducible the moment the scratch directory is cleared. make-icon.py
+# plus src/source-photo.jpg regenerate every byte in ~2.4s. They land in
+# /usr/share/athenadria/icon, not in the icon theme, because they are sources,
+# not icons, and a theme directory with a .py in it confuses icon caches.
+#
+# THE TWO DRAWINGS
+#
+# 16/22/24/32 are NOT downscales of the large mark: a ring stroke that is
+# correct at 512px anti-aliases to pale grey at 16px. They are rendered
+# separately with the ring thickened to land on ~1.6-2.0 device pixels, and
+# the ATHENADRIA lettering is dropped below 256px where it is unreadable.
+# make-icon.py does both automatically; do not "simplify" it into one pass.
+
+build() {
+    # Nothing to compile - the artwork is the product. Regenerating it here
+    # would make the package depend on opencv and PIL at build time for no
+    # gain, and would risk the 0.02% mask drift between runs landing in a
+    # release. The PNGs and the SVG in the tarball are the artefacts.
+    :
+}
+
+stage() {
+    cd $name-$version
+
+    for s in 16 22 24 32 48 64 128 256 512; do
+        install -D -m644 athenadria-$s.png \
+            "$STAGE"/usr/share/icons/hicolor/${s}x${s}/apps/athenadria.png
+    done
+    install -D -m644 athenadria.svg \
+        "$STAGE"/usr/share/icons/hicolor/scalable/apps/athenadria.svg
+
+    # masters, variants and the means to rebuild them
+    install -d "$STAGE"/usr/share/athenadria/icon/src
+    install -m644 athenadria-1024.png athenadria-mono-*.png athenadria-light-*.png \
+        athenadria.svg "$STAGE"/usr/share/athenadria/icon/
+    install -m755 make-icon.py "$STAGE"/usr/share/athenadria/icon/
+    install -m644 src/source-photo.jpg "$STAGE"/usr/share/athenadria/icon/src/
+
+    # the terminal art, for fastfetch and anything else that wants it
+    install -d "$STAGE"/usr/share/athenadria/fastfetch
+    install -m644 athenadria-logo-40.txt athenadria-logo-48.txt \
+        "$STAGE"/usr/share/athenadria/fastfetch/
+
+    printf '    staged %s files\n' "$(find "$STAGE" -type f | wc -l)"
+}
