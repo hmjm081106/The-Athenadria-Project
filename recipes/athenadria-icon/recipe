@@ -6,7 +6,7 @@ homepage=
 license="All rights reserved - the mark is the user's own likeness"
 
 sources=(athenadria-icon-1.0.tar.xz)
-sha256=(2f1b067adbe2d2c8b2a30a7cfe57ce76be6b1ae81a0fc17395da47f6f5903375)
+sha256=(3242dd04a2e2b86dc757a8cfd0cb03c5f7ec08d51822928c1eee6b37ec49cad6)
 
 # WHY THIS IS A PACKAGE AND NOT A FILE SOMEBODY COPIED
 #
