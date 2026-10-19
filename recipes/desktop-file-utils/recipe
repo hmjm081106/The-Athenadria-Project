@@ -1,0 +1,39 @@
+name=desktop-file-utils
+version=0.28
+release=1
+summary="update-desktop-database and the .desktop validators"
+homepage=https://www.freedesktop.org/wiki/Software/desktop-file-utils/
+license="GPL-2.0-or-later"
+
+sources=(https://www.freedesktop.org/software/desktop-file-utils/releases/desktop-file-utils-${version}.tar.xz)
+sha256=(4401d4e231d842c2de8242395a74a395ca468cd96f5f610d822df33594898a70)
+watch=index:https://www.freedesktop.org/software/desktop-file-utils/releases/
+
+# Here because Athenadria could not follow its own instructions without it.
+#
+# Stage 2 of the installer prints four commands to run inside the target once
+# the packages are in, one per cache that `minerva export` deliberately leaves
+# out - and the third of them is
+#
+#     chroot /mnt/athenadria update-desktop-database /usr/share/applications
+#
+# which did not exist on this system. The cache it builds, mimeinfo.cache, is
+# in db.VOLATILE for exactly that reason: it is generated after install, so it
+# is never shipped inside a package and has to be regenerated in the target.
+# Without the tool, a fresh install comes up with no MIME associations at all
+# until something else happens to rebuild them, and the honest choices were to
+# package it or to delete the line. Deleting the line would have left the gap
+# and hidden it.
+#
+# glib and gio only, both already installed. No library, so nothing for the
+# lint's headers rule; the only non-binary it ships is an emacs mode, which
+# upstream installs unconditionally and which costs 14 KiB.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}
