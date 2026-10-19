@@ -4,6 +4,7 @@
     athenadria-packages --plan              what it would install, and why
     athenadria-packages --apply             install it (needs root)
     athenadria-packages --cycles            the dependency cycles it breaks
+    athenadria-packages --audit-cache       does the cache match what is installed
 
 --plan is the default, and --apply is the only thing that writes.
 """
@@ -70,6 +71,42 @@ def show_plan(ordered, missing, unmeasured, cycles, skipped, args):
         print(f"    {' '.join(argv)}")
 
 
+def audit(args):
+    """--audit-cache: content, not timestamps. See P.audit_cache."""
+    try:
+        findings = P.audit_cache(source_root=args.source_root,
+                                 repo_dir=args.repo)
+    except P.PackageError as exc:
+        sys.exit(f"athenadria-packages: {exc}")
+
+    counts = {}
+    for _, _, status, _ in findings:
+        counts[status] = counts.get(status, 0) + 1
+    print(f"cache audit  {args.repo}")
+    print(f"{len(findings)} installed package(s): "
+          f"{counts.get('ok', 0)} match the installed system, "
+          f"{counts.get('owed', 0)} owing an export, "
+          f"{counts.get('absent', 0)} with no archive, "
+          f"{counts.get('unreadable', 0)} unreadable")
+
+    bad = [f for f in findings if f[2] != "ok"]
+    if not bad:
+        print("\nnothing is owed: every archive holds what is installed.")
+        return 0
+    print()
+    for name, want, status, detail in bad:
+        print(f"{status:10} {name} {want}")
+        for line in detail[:12]:
+            print(f"               {line}")
+        if len(detail) > 12:
+            print(f"               ... {len(detail) - 12} more")
+    owed = [f[0] for f in findings if f[2] == "owed"]
+    if owed:
+        print(f"\nthe cache would install a system that differs from this one.")
+        print(f"fix with:  sudo minerva export {' '.join(owed)}")
+    return 1
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -80,6 +117,9 @@ def main():
                       help="actually install into the target")
     mode.add_argument("--cycles", action="store_true",
                       help="print the dependency cycles in full")
+    mode.add_argument("--audit-cache", action="store_true",
+                      help="compare every cached archive against the "
+                           "installed files it claims to hold")
     ap.add_argument("--target", default=P.TARGET)
     ap.add_argument("--repo", default=P.REPO_DIR)
     ap.add_argument("--source-root", default="/",
@@ -87,6 +127,9 @@ def main():
     ap.add_argument("--force", action="store_true",
                     help="pass --force to each transaction")
     args = ap.parse_args()
+
+    if args.audit_cache:
+        return audit(args)
 
     skipped = []
     try:

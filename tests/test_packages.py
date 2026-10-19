@@ -51,14 +51,21 @@ class Fixture:
         os.makedirs(self.repo)
         self.database = db.Database(self.root)
 
-    def installed(self, name, version="1.0", release="1", needs=None):
-        """Record `name` as installed, with measured deps."""
+    def installed(self, name, version="1.0", release="1", needs=None,
+                  files=None):
+        """Record `name` as installed, with measured deps.
+
+        `files` adds (kind, digest, path) records beyond the /usr directory
+        one, which is what the cache audit compares against an archive.
+        """
         base = os.path.join(self.root, "var/lib/minerva/db", name)
         os.makedirs(base, exist_ok=True)
         with open(os.path.join(base, "meta"), "w") as fh:
             fh.write(f"name={name}\nversion={version}\nrelease={release}\n")
         with open(os.path.join(base, "files"), "w") as fh:
             fh.write(f"{pkg.KIND_DIR}\t-\t/usr\n")
+            for kind, digest, path in (files or ()):
+                fh.write(f"{kind}\t{digest}\t{path}\n")
         with open(os.path.join(base, "deps"), "w") as fh:
             for soname, provider in (needs or {}).items():
                 fh.write(f"needs\t{soname}\t{provider}\n")
@@ -245,6 +252,90 @@ repo = P.index_repository(f.repo)
 check("a junk file does not stop the index", "good" in repo, str(list(repo)))
 check("and it is not indexed as a package", len(repo) == 1, str(list(repo)))
 f.close()
+
+# ------------------------------------------------- the cache audit, by content --
+# It used to compare timestamps: artifact older than the install that produced
+# it. That flagged every freshly built package, because build writes the
+# artifact and then records the install - and it never once saw the real case,
+# a file edited in place with its digest re-recorded, which leaves the
+# artifact's timestamp untouched and its contents wrong.
+print("\nthe cache audit compares content, not timestamps")
+f = Fixture()
+a = f.archive("match", "1.0", "1")
+recs = [(k, d, p) for k, d, p in P.pkg.Archive(a).records
+        if k == P.pkg.KIND_FILE]
+f.installed("match", "1.0", "1", files=recs)
+status = {n: s for n, _, s, _ in P.audit_cache(source_root=f.root,
+                                               repo_dir=f.repo)}
+check("an archive holding what is installed is ok",
+      status.get("match") == "ok", str(status))
+
+# the real 2026-10-19 case: edited in place, digest re-recorded
+f.installed("match", "1.0", "1",
+            files=[(P.pkg.KIND_FILE, "0" * 64, recs[0][2])])
+found = {n: (s, d) for n, _, s, d in P.audit_cache(source_root=f.root,
+                                                   repo_dir=f.repo)}
+check("a file edited in place after export is reported as owed",
+      found.get("match", ("", []))[0] == "owed", str(found))
+check("and the offending path is named",
+      recs[0][2] in " ".join(found.get("match", ("", []))[1]), str(found))
+f.close()
+
+print("\nwhat the audit must NOT call debt")
+f = Fixture()
+a = f.archive("cases", "1.0", "1")
+realrec = [(k, d, p) for k, d, p in P.pkg.Archive(a).records
+           if k == P.pkg.KIND_FILE][0]
+f.installed("cases", "1.0", "1", files=[
+    realrec,
+    # a cache the installer regenerates in the target: export leaves it out
+    (P.pkg.KIND_FILE, "1" * 64, "/usr/share/glib-2.0/schemas/gschemas.compiled"),
+    # a character device: no content to hash, nothing recorded
+    (P.pkg.KIND_FILE, "", "/dev/fuse"),
+])
+status = {n: s for n, _, s, _ in P.audit_cache(source_root=f.root,
+                                               repo_dir=f.repo)}
+check("a regenerated cache is not debt", status.get("cases") == "ok",
+      str(P.audit_cache(source_root=f.root, repo_dir=f.repo)))
+check("the volatile list it uses is minerva's own, not a copy",
+      "/usr/share/glib-2.0/schemas/gschemas.compiled" in P.db.VOLATILE)
+f.close()
+
+# The ivpn case: recorded as a regular file, and installing ivpn later
+# replaced it with a symlink to /usr/bin/ivpn. Export ships what is installed,
+# so the archive carries a link where the db recorded a file. That is drift
+# that was already reasoned about, not debt, and it is the reason 320 of 321
+# live packages come back ok instead of 319.
+print("\na path the archive carries as a symlink is not debt")
+f = Fixture()
+stage = os.path.join(f.tmp, "linkstage")
+os.makedirs(os.path.join(stage, "usr/local/bin"))
+os.symlink("/usr/bin/tool", os.path.join(stage, "usr/local/bin/tool"))
+pkg.create(stage, {"name": "linked", "version": "1.0", "release": "1"},
+           "", f.repo)
+f.installed("linked", "1.0", "1",
+            files=[(pkg.KIND_FILE, "2" * 64, "/usr/local/bin/tool")])
+audit = P.audit_cache(source_root=f.root, repo_dir=f.repo)
+status = {n: st for n, _, st, _ in audit}
+check("a file now installed as a symlink is not reported as owed",
+      status.get("linked") == "ok", str(audit))
+f.close()
+
+
+print("\nan archive that is absent or unreadable is told apart")
+f = Fixture()
+f.installed("gone", "3.0", "1")
+f.installed("broken", "4.0", "1")
+with open(os.path.join(f.repo, "broken-4.0-1.mnv.zst"), "wb") as fh:
+    fh.write(b"not a tarball")
+status = {n: s for n, _, s, _ in P.audit_cache(source_root=f.root,
+                                               repo_dir=f.repo)}
+check("a package with no archive is 'absent', not 'owed'",
+      status.get("gone") == "absent", str(status))
+check("a corrupt archive is 'unreadable', not 'owed'",
+      status.get("broken") == "unreadable", str(status))
+f.close()
+
 
 # ------------------------------------------- the two reads cannot disagree --
 print("\nthe database is read before the repository is listed")

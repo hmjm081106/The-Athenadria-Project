@@ -334,6 +334,75 @@ def install_order(names, deps_of, first=FIRST):
     return order
 
 
+def audit_cache(source_root="/", repo_dir=REPO_DIR, exclude=EXCLUDE):
+    """Does the cache hold, for each installed package, what is installed?
+
+    Returns a list of (name, fullversion, status, detail), status being one
+    of "ok", "owed", "absent" or "unreadable". Reads archive headers only -
+    no payload is decompressed - so it costs about as much as indexing the
+    repository.
+
+    This replaced a timestamp rule: artifact older than the install that
+    produced it. That rule was the wrong proxy twice over, and both ways were
+    measured on 2026-10-19 rather than argued.
+
+      * It cried wolf. `minerva build` writes the artifact and THEN records
+        the install, so a freshly built package's artifact is ALWAYS a few
+        seconds older than its install epoch - 11 s for orrery, 1 s for
+        orrery3d. Both were flagged as shipping "an incomplete set" while
+        every one of their 36 digests matched.
+      * It missed the real thing. athenadria-base's build.py was edited and
+        its digest re-recorded, never reinstalled, so its artifact stayed
+        "newer than the install" and looked fine - while the cached archive
+        still carried the build.py from before the /usr/local lint fix. A
+        fresh install from this cache would have rejected six of
+        Athenadria's own recipes.
+
+    Comparing content instead of times answers the question the installer
+    actually asks. Three kinds of difference are NOT debt, and each one is a
+    case the first full export already had to reason about:
+
+      * db.VOLATILE - caches regenerated after install (gschemas.compiled,
+        the icon theme caches). Export leaves them out on purpose and the
+        installer regenerates them in the target.
+      * a record with no digest. /dev/fuse is a character device: no content
+        to hash, nothing recorded, devtmpfs makes it on any running system.
+      * a path the archive carries as a symlink. /usr/local/bin/ivpn was
+        recorded as a regular file and ivpn later replaced it with a link to
+        /usr/bin/ivpn; export ships what is installed, which is the link.
+    """
+    source = db.Database(source_root)
+    installed = InstalledSnapshot(source, exclude)
+    findings = []
+    for name in installed.names():
+        entry = installed.get(name)
+        want = f"{entry.version}-{entry.release}"
+        art = os.path.join(repo_dir, f"{name}-{want}{pkg.EXT}.zst")
+        if not os.path.isfile(art):
+            findings.append((name, want, "absent", ["no archive at this version"]))
+            continue
+        try:
+            archive = pkg.Archive(art)
+        except (ValueError, OSError, tarfile.TarError) as exc:
+            findings.append((name, want, "unreadable",
+                             [f"{type(exc).__name__}: {exc}"]))
+            continue
+        have = {path: (kind, digest) for kind, digest, path in archive.records}
+        differ = []
+        for kind, digest, path in entry.records:
+            if kind != pkg.KIND_FILE or not digest or path in db.VOLATILE:
+                continue
+            got = have.get(path)
+            if got is None:
+                differ.append(f"{path} (not in the archive)")
+            elif got[0] == pkg.KIND_LINK:
+                continue
+            elif got[1] != digest:
+                differ.append(path)
+        findings.append((name, want, "owed" if differ else "ok", differ))
+    return findings
+
+
 def plan(target=TARGET, repo_dir=REPO_DIR, source_root="/", exclude=EXCLUDE,
          skipped=None):
     """What stage 2 would install, in order.

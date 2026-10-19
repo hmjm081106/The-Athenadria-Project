@@ -8,8 +8,8 @@
 #   3. minerva export the 2 packages the repo cannot supply at the installed
 #      version (linux-firmware-amd, mesa) - without this a fresh install comes
 #      up without them. Skipped when the cached artifact is already current.
-#   4. audit the WHOLE binary package cache: one artifact per installed
-#      package, no older than the install that produced it
+#   4. audit the WHOLE binary package cache by CONTENT: does each cached
+#      archive hold the files that are actually installed?
 #   5. rebuild the icon caches
 #   6. re-run the readiness plan and REQUIRE 0 missing
 #   7. minerva verify
@@ -101,42 +101,26 @@ for p in linux-firmware-amd mesa; do
 done
 
 step "4. binary package cache audit"
-# The check I wrongly believed step 3 was doing. Step 3 only ever looks at two
-# names; this looks at every installed package and answers the question the
-# installer actually depends on: is there exactly one artifact per package, at
-# the installed version, no older than the install that produced it?
+# This was a timestamp rule - artifact older than the install that produced
+# it - and on 2026-10-19 it was measured to be wrong in both directions:
 #
-# Read-only and cheap - it stats, it does not hash, so it is not a substitute
-# for `minerva verify`. It reports rather than exports: re-exporting an
-# arbitrary package here could mean recompressing the 2.9 GB athenadria-base
-# unattended, which is the operator's call, not this script's.
-cur=0; miss=0; stale=0; nometa=0; bad=''
-for d in /var/lib/minerva/db/*/; do
-    p=$(basename "$d")
-    ver=''; rel=''; inst=''
-    if [ -f "$d/meta" ]; then
-        ver=$(sed -n 's/^version=//p' "$d/meta")
-        rel=$(sed -n 's/^release=//p' "$d/meta")
-        inst=$(sed -n 's/^installed=//p' "$d/meta")
-    fi
-    case $inst in ''|*[!0-9]*) inst='' ;; esac
-    if [ -z "$ver" ] || [ -z "$rel" ] || [ -z "$inst" ]; then
-        nometa=$((nometa+1)); bad="$bad\n     no usable meta   $p"; continue
-    fi
-    art="$CACHE/$p-$ver-$rel.mnv.zst"
-    if [ ! -f "$art" ]; then
-        miss=$((miss+1)); bad="$bad\n     no artifact      $p-$ver-$rel"
-    elif [ "$(stat -c %Y "$art")" -lt "$inst" ]; then
-        stale=$((stale+1)); bad="$bad\n     older than install $p-$ver-$rel"
-    else
-        cur=$((cur+1))
-    fi
-done
-echo "   $cur current, $miss missing, $stale stale, $nometa without usable meta"
-if [ -n "$bad" ]; then
-    printf '   the installer would ship an incomplete set:%b\n' "$bad"
-    printf '   fix with:  sudo minerva export <name>   (per package listed)\n'
-fi
+#   * it cried wolf, because `minerva build` writes the artifact and THEN
+#     records the install, so every freshly built package looks older than
+#     its own install by a few seconds. orrery and orrery3d were both flagged
+#     as shipping "an incomplete set" with all 36 of their digests matching.
+#   * it never saw the real case. athenadria-base's build.py was edited in
+#     place and its digest re-recorded, never reinstalled, so the artifact's
+#     timestamp stayed newer than the install while the archive still held
+#     the build.py from before the /usr/local lint fix. A fresh install from
+#     this cache would have rejected six of Athenadria's own recipes.
+#
+# It now compares content. Three kinds of difference are not debt - caches
+# the installer regenerates, records with no digest, and a path the archive
+# carries as a symlink - each documented in audit_cache with the case that
+# taught it. It still reports rather than exports: re-exporting
+# athenadria-base means recompressing 2.9 GB, which is the operator's call.
+audit=$(python3 -I "$REPO/bin/athenadria-packages" --audit-cache 2>&1) || true
+printf '%s\n' "$audit" | sed 's/^/   /'
 
 step "5. icon caches"
 if command -v gtk-update-icon-cache >/dev/null; then
