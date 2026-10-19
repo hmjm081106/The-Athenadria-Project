@@ -180,6 +180,75 @@ except Exception as exc:                                     # noqa: BLE001
     check("both spellings of a symlinked dir map to one backup slot", False, repr(exc))
     check("the backup path contains no lib64 component", False, repr(exc))
 
+# -- the /usr/local lint ------------------------------------------------------
+# Six of Athenadria's own recipes install into /usr/local on purpose - orrery,
+# orrery3d, julian, rice, holidays and minerva3d - and the lint added on
+# 2026-10-14 to catch a build that ignored --prefix=/usr blocked all six,
+# because an accident and a deliberate choice look identical on disk. The fix
+# is options=(local): only a declaration is believed.
+#
+# Loosening a check is the easy way to break a safety net while believing you
+# fixed it, so these run the real _lint over staged trees built on purpose.
+# The cases came from the self-test that gated the live patch; they lived only
+# in ~/build-work, so nothing in the repo kept the escape narrow until now.
+print("\nthe /usr/local lint")
+
+
+class _FakeRecipe:
+    """Only what _lint reads: a name and the options array."""
+
+    def __init__(self, options=()):
+        self.name = "testpkg"
+        self.arrays = {"options": list(options)}
+
+
+def _lint_verdict(options, paths):
+    """-> the problem string _lint raises, or None when it passes."""
+    root = tempfile.mkdtemp()
+    for rel in paths:
+        full = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as fh:
+            fh.write("x")
+    try:
+        buildmod._lint(_FakeRecipe(options), root, lambda _m: None)
+        return None
+    except buildmod.RecipeError as exc:
+        return str(exc)
+
+
+_LINT_CASES = [
+    # label, options, staged paths, must_fail, must_mention
+    ("the accident is caught: /usr/local, nothing declared",
+     (), ["usr/local/bin/tool"], True, "/usr/local"),
+    ("nodev does not excuse it",
+     ("nodev",), ["usr/local/bin/tool"], True, "/usr/local"),
+    ("the message says how to declare it",
+     (), ["usr/local/bin/tool"], True, "options=(local)"),
+    ("options=(local) is honoured",
+     ("local",), ["usr/local/bin/tool",
+                  "usr/share/applications/t.desktop"], False, None),
+    ("and for many files too",
+     ("local",), [f"usr/local/share/t/f{i}" for i in range(20)], False, None),
+    ("the escape is narrow: /usr/etc is still refused",
+     ("local",), ["usr/local/bin/tool", "usr/etc/t.conf"], True, "/usr/etc"),
+    ("a library with no headers is still refused",
+     ("local",), ["usr/local/bin/tool", "usr/lib/libt.so.1"], True,
+     "no headers"),
+    ("/usr/etc alone is still caught",
+     (), ["usr/etc/t.conf"], True, "/usr/etc"),
+    ("a clean /usr tree still passes",
+     (), ["usr/bin/tool", "usr/include/t.h"], False, None),
+]
+
+for _label, _options, _paths, _must_fail, _mention in _LINT_CASES:
+    _got = _lint_verdict(_options, _paths)
+    _ok = (_got is not None) == _must_fail
+    if _ok and _must_fail and _mention and _mention not in _got:
+        _ok = False
+    check(_label, _ok, f"got: {_got}")
+
+
 # -- archive creation ---------------------------------------------------------
 # An archive used to be written straight to its final name, so for as long as
 # a build ran the cache held a file named like a finished package whose

@@ -205,12 +205,18 @@ def _lint(recipe, stage, say):
     # there installs software nothing can find. A single stray `#` mid-line in
     # a recipe's meson invocation is enough to cause it, by commenting out the
     # --prefix that followed.
+    # Athenadria's own tools are the exception and say so with
+    # options=(local): orrery, orrery3d, julian, rice, holidays and minerva3d
+    # belong in /usr/local because they are this system's software, not part
+    # of the packaged base. An accident cannot declare itself, so only the
+    # declaration is believed.
     local = os.path.join(stage, "usr/local")
-    if os.path.isdir(local):
+    if os.path.isdir(local) and "local" not in recipe.arrays["options"]:
         count = sum(len(f) for _r, _d, f in os.walk(local))
         if count:
             problems.append(f"installs {count} file(s) under /usr/local "
-                            "(the build ignored --prefix=/usr)")
+                            "(the build ignored --prefix=/usr; "
+                            "add options=(local) if intended)")
 
     # A shared library with no headers and no pkg-config file cannot be built
     # against - that is how libx264 became unusable here.
