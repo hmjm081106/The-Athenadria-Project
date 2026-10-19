@@ -105,12 +105,22 @@ class Archive:
         return f"<{self.name} {self.fullversion}>"
 
 
-def index_repository(repo_dir=REPO_DIR):
+def index_repository(repo_dir=REPO_DIR, skipped=None):
     """Every readable archive in `repo_dir`, grouped by package name.
 
     An unreadable or non-Minerva file is skipped rather than fatal: the
     directory is a cache - a half-written download or a stray note should not
-    stop an install.
+    stop an install. Pass a list as `skipped` to learn which files those were:
+    it gets (filename, reason) appended for each one.
+
+    The reason used to be thrown away, which left two different situations
+    looking identical. An archive that is present but unreadable is reported
+    by select() as a package the repository "cannot supply", word for word
+    the same as one that is absent - and --apply refuses the install either
+    way. Nothing said the file was sitting right there, corrupt. Recording
+    the reason is also what ruled a read failure out when the plan raised a
+    false alarm on 2026-10-18; see InstalledSnapshot for what that turned out
+    to be.
     """
     if not os.path.isdir(repo_dir):
         raise PackageError(f"no package repository at {repo_dir}")
@@ -122,18 +132,68 @@ def index_repository(repo_dir=REPO_DIR):
         path = os.path.join(repo_dir, entry)
         try:
             meta = pkg.Archive(path).meta
-        except (ValueError, OSError, tarfile.TarError):
+        except (ValueError, OSError, tarfile.TarError) as exc:
             # tarfile.ReadError derives from TarError, not from OSError, so a
             # file that is named like an archive but is not one slipped past
             # the first version of this and crashed the whole plan.
+            if skipped is not None:
+                skipped.append((entry, f"{type(exc).__name__}: {exc}"))
             continue
         name = meta.get("name")
         if not name:
+            if skipped is not None:
+                skipped.append((entry, "no name= in its MINERVA member"))
             continue
         found.setdefault(name, []).append(
             Archive(path, name, meta.get("version", ""),
                     meta.get("release", "1")))
     return found
+
+
+class InstalledSnapshot:
+    """Every installed package's record, read in one pass at one moment.
+
+    select() compares what the database says is installed against what the
+    repository holds. Those are two reads of a system that another process
+    can be changing, and on 2026-10-18 they disagreed. plan() listed the
+    repository first and then read the database lazily, package by package,
+    inside select(). A build script running at the same time installed two
+    packages in between, so the listing predated their new archives while the
+    database read postdated their new install records. The plan reported both
+    as missing, named them at their NEW versions, and advised `minerva
+    export` - while both archives sat in the repository, correct and
+    readable. --apply refuses an incomplete set, so this blocks an install
+    rather than merely printing something wrong.
+
+    Reading the database FIRST and listing the repository second cannot fail
+    that way. An install adds an archive and never deletes the one it
+    supersedes, so a database read that has gone stale can only name a
+    version whose archive is still present. The reverse order has no such
+    guarantee, because a listing goes stale by MISSING a file.
+
+    This class is the "first" half: constructing it does the reads, so they
+    happen where plan() puts it rather than wherever select() gets around to
+    them. It answers names() and get() so select() needs no changes and keeps
+    working against a live Database too.
+    """
+
+    def __init__(self, source_db, exclude=EXCLUDE):
+        self.entries = {}
+        for name in source_db.names():
+            if name in exclude:
+                continue
+            entry = source_db.get(name)
+            # None means the record vanished between names() and get(), which
+            # is the same race in miniature; a package that is not there is
+            # not installed.
+            if entry is not None:
+                self.entries[name] = entry
+
+    def names(self):
+        return sorted(self.entries)
+
+    def get(self, name):
+        return self.entries.get(name)
 
 
 def select(source_db, repo, exclude=EXCLUDE):
@@ -274,17 +334,23 @@ def install_order(names, deps_of, first=FIRST):
     return order
 
 
-def plan(target=TARGET, repo_dir=REPO_DIR, source_root="/", exclude=EXCLUDE):
+def plan(target=TARGET, repo_dir=REPO_DIR, source_root="/", exclude=EXCLUDE,
+         skipped=None):
     """What stage 2 would install, in order.
 
     Returns (ordered, missing, unmeasured, cycles). Reads only; writes
     nothing. `unmeasured` names packages with no measured dependencies, whose
     place in the order is therefore alphabetical rather than derived.
-    `cycles` are the dependency groups the ordering had to break.
+    `cycles` are the dependency groups the ordering had to break. Pass a list
+    as `skipped` to also collect the repository files that could not be read.
     """
     source = db.Database(source_root)
-    repo = index_repository(repo_dir)
-    chosen, missing = select(source, repo, exclude)
+    # The database is read HERE, in full, BEFORE the repository is listed.
+    # The order is the fix for a real false alarm and is not interchangeable:
+    # see InstalledSnapshot. Do not move this below index_repository.
+    installed = InstalledSnapshot(source, exclude)
+    repo = index_repository(repo_dir, skipped=skipped)
+    chosen, missing = select(installed, repo, exclude)
 
     by_name = {a.name: a for a in chosen}
 

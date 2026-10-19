@@ -22,7 +22,7 @@ def human(n):
     return f"{n / 2 ** 30:.2f} GiB" if n >= 2 ** 30 else f"{n / 2 ** 20:.0f} MiB"
 
 
-def show_plan(ordered, missing, unmeasured, cycles, args):
+def show_plan(ordered, missing, unmeasured, cycles, skipped, args):
     print(f"repository  {args.repo}")
     print(f"target      {args.target}")
     print(f"packages    {len(ordered)} selected, {human(P.total_bytes(ordered))} "
@@ -40,6 +40,16 @@ def show_plan(ordered, missing, unmeasured, cycles, args):
         for name, want in missing:
             print(f"    {name} {want}")
         print("  run  minerva export  for these before installing.")
+        print()
+    if skipped:
+        print(f"{len(skipped)} file(s) in the repository could not be read "
+              f"and were ignored:")
+        for name, why in skipped:
+            print(f"    {name}")
+            print(f"        {why}")
+        print("  a package whose only archive is in this list looks exactly "
+              "like one with\n  no archive at all, so read it against the "
+              "missing packages above.")
         print()
     if unmeasured:
         print(f"{len(unmeasured)} package(s) have no measured dependencies, so "
@@ -78,9 +88,11 @@ def main():
                     help="pass --force to each transaction")
     args = ap.parse_args()
 
+    skipped = []
     try:
         ordered, missing, unmeasured, cycles = P.plan(
-            target=args.target, repo_dir=args.repo, source_root=args.source_root)
+            target=args.target, repo_dir=args.repo,
+            source_root=args.source_root, skipped=skipped)
     except P.PackageError as exc:
         sys.exit(f"athenadria-packages: {exc}")
 
@@ -92,16 +104,22 @@ def main():
         return 0
 
     if not args.apply:
-        show_plan(ordered, missing, unmeasured, cycles, args)
+        show_plan(ordered, missing, unmeasured, cycles, skipped, args)
         return 0
 
     # -- from here on it writes --
     if os.geteuid() != 0:
         sys.exit("--apply needs root")
     if missing:
+        # An unreadable archive and an absent one both land in `missing`, and
+        # this refusal used to be the only thing the operator saw. Say which
+        # it was, or the next hour goes into exporting a package that is
+        # already there.
+        unreadable = (f" {len(skipped)} file(s) in the repository could not be "
+                      f"read and may be the cause." if skipped else "")
         sys.exit(f"athenadria-packages: refusing to install an incomplete set; "
                  f"{len(missing)} package(s) have no archive at the installed "
-                 f"version. Run --plan to see them.")
+                 f"version.{unreadable} Run --plan to see them.")
     try:
         P.check_target(args.target)
     except P.PackageError as exc:

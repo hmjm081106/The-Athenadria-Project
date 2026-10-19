@@ -246,6 +246,83 @@ check("a junk file does not stop the index", "good" in repo, str(list(repo)))
 check("and it is not indexed as a package", len(repo) == 1, str(list(repo)))
 f.close()
 
+# ------------------------------------------- the two reads cannot disagree --
+print("\nthe database is read before the repository is listed")
+f = Fixture()
+f.installed("steady", "1.0", "1")
+f.installed("orrery", "1.0", "1")
+f.archive("steady", "1.0", "1")
+f.archive("orrery", "1.0", "1")
+
+# Reproduce 2026-10-18. `finish-athenadria.sh` and a build script ran at the
+# same time, and the plan reported two packages as missing AT THEIR NEW
+# VERSIONS, advising `minerva export`, while both archives sat in the
+# repository correct and readable. --apply refuses an incomplete set, so this
+# does not merely print something wrong, it blocks an install.
+#
+# The wrapper installs a package at the moment index_repository returns -
+# after the listing, whichever order plan() uses. So the only thing that
+# decides the outcome is whether plan() has already read the database by
+# then: reading it first makes the stale half the database, and a stale
+# database can only ever name a version whose archive is still present.
+real_index = P.index_repository
+raced = []
+
+
+def racing_index(repo_dir, skipped=None):
+    # `skipped` is accepted and ignored so this reproduction runs against the
+    # unfixed index_repository too, which does not take it.
+    index = real_index(repo_dir)
+    if not raced:
+        raced.append(True)
+        f.installed("orrery", "1.0", "2")   # the new install record
+        f.archive("orrery", "1.0", "2")     # its archive, after the listing
+    return index
+
+
+P.index_repository = racing_index
+try:
+    ordered, missing, unmeasured, cycles = P.plan(
+        repo_dir=f.repo, source_root=f.root)
+finally:
+    P.index_repository = real_index
+
+got = {a.name: a.fullversion for a in ordered}
+check("a package installed mid-plan is not reported missing",
+      not missing, str(missing))
+check("it is planned at the version the database held when it was read",
+      got.get("orrery") == "1.0-1", str(got))
+check("the package that did not move is unaffected",
+      got.get("steady") == "1.0-1", str(got))
+check("the race really did happen during the plan", raced == [True], str(raced))
+f.close()
+
+
+print("\nan unreadable archive says so instead of vanishing")
+f = Fixture()
+f.installed("good", "1.0", "1")
+f.installed("corrupt", "2.0", "1")
+f.archive("good", "1.0", "1")
+with open(os.path.join(f.repo, "corrupt-2.0-1.mnv.zst"), "wb") as fh:
+    fh.write(b"not a tarball at all")
+with open(os.path.join(f.repo, "notes.txt"), "w") as fh:
+    fh.write("ignore me\n")
+skipped = []
+ordered, missing, unmeasured, cycles = P.plan(
+    repo_dir=f.repo, source_root=f.root, skipped=skipped)
+check("the unreadable file is reported, not swallowed",
+      [n for n, _ in skipped] == ["corrupt-2.0-1.mnv.zst"], str(skipped))
+check("the reason names the exception that was raised",
+      bool(skipped) and ":" in skipped[0][1], str(skipped))
+check("a file that is not archive-named is not reported as a failure",
+      not any(n == "notes.txt" for n, _ in skipped), str(skipped))
+check("the package it belongs to is still counted missing",
+      ("corrupt", "2.0-1") in missing, str(missing))
+check("the readable archive is still planned",
+      [a.name for a in ordered] == ["good"], str([a.name for a in ordered]))
+f.close()
+
+
 # ------------------------------------------------------------- dry run --
 print("\ninstall_all defaults to doing nothing")
 f = Fixture()
