@@ -73,7 +73,23 @@ def _manifest_blob(records):
 
 
 def create(stage, meta, recipe_text, outdir):
-    """Build an archive from a staged tree. Returns the archive path."""
+    """Build an archive from a staged tree. Returns the archive path.
+
+    The archive is written under a temporary name and moved into place, so
+    the final name never exists holding a partial archive. It used to be
+    written straight to the final name, which meant that for as long as a
+    build or an export ran - minutes, for the 2.9 GB base package - the cache
+    held a file named exactly like a finished package whose contents were a
+    truncated tarball. Anything reading the cache in that window, the
+    installer's repository index above all, saw a corrupt archive and could
+    only report the package as unsuppliable.
+
+    A hard kill still leaves the temporary file behind, which is why its name
+    cannot end in .zst, .xz or .gz: a reader scanning the cache by suffix
+    must not mistake it for a package. Nothing sweeps those up, deliberately
+    - a stale one is inert, and deleting files that match a pattern in a
+    directory another build may be writing to is the more dangerous move.
+    """
     records = scan_stage(stage)
     meta = dict(meta)
     meta["format"] = FORMAT
@@ -85,18 +101,33 @@ def create(stage, meta, recipe_text, outdir):
     last = None
     for mode, suffix in _MODES:
         out = os.path.join(outdir, base + suffix)
+        # The pid keeps two concurrent builds of the same package apart.
+        tmp = f"{out}.part-{os.getpid()}"
         try:
-            with tarfile.open(out, mode) as tar:
+            with tarfile.open(tmp, mode) as tar:
                 _add_blob(tar, "MINERVA", _meta_blob(meta))
                 _add_blob(tar, "MANIFEST", _manifest_blob(records))
                 if recipe_text:
                     _add_blob(tar, "RECIPE", recipe_text.encode("utf-8"))
                 tar.add(stage, arcname="root", recursive=True)
+            # Explicit, so an artifact's mode does not depend on the umask
+            # the build happened to run under. Every existing artifact in the
+            # cache is already 0644.
+            os.chmod(tmp, 0o644)
+            # Same directory, so this is a rename rather than a copy: the
+            # final name goes from not existing to naming a complete archive,
+            # with no state in between that a reader can observe.
+            os.replace(tmp, out)
             return out
         except (tarfile.CompressionError, ValueError, RuntimeError) as exc:
             last = exc
-            if os.path.exists(out):
-                os.unlink(out)
+        finally:
+            # Runs for the fallback above, for the success path - where
+            # os.replace has already moved the file, so there is nothing to
+            # remove - and for anything not caught at all, KeyboardInterrupt
+            # included. A partial archive is never left under either name.
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
     raise RuntimeError(f"no usable compression available: {last}")
 
 

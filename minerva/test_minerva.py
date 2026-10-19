@@ -27,7 +27,7 @@ import textwrap
 # never loaded.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from minerva import build as buildmod          # noqa: E402
-from minerva import diagnose, version          # noqa: E402
+from minerva import diagnose, pkg, version     # noqa: E402
 from minerva.recipe import Recipe, RecipeError, PHASES, _MINERVA_HELPERS  # noqa: E402
 
 PASS, FAIL = [], []
@@ -179,6 +179,87 @@ try:
 except Exception as exc:                                     # noqa: BLE001
     check("both spellings of a symlinked dir map to one backup slot", False, repr(exc))
     check("the backup path contains no lib64 component", False, repr(exc))
+
+# -- archive creation ---------------------------------------------------------
+# An archive used to be written straight to its final name, so for as long as
+# a build ran the cache held a file named like a finished package whose
+# contents were a truncated tarball. The installer's repository index reads
+# the cache by suffix; it saw a corrupt archive and reported the package as
+# unsuppliable, which is also enough to make --apply refuse the install.
+print("\narchive creation is atomic")
+
+_d = tempfile.mkdtemp()
+_stage = os.path.join(_d, "stage")
+_cache = os.path.join(_d, "cache")
+os.makedirs(os.path.join(_stage, "usr/bin"))
+with open(os.path.join(_stage, "usr/bin/thing"), "w") as fh:
+    fh.write("x" * 4096)
+
+
+def _visible():
+    """What a reader scanning the cache by archive suffix would pick up."""
+    if not os.path.isdir(_cache):
+        return []
+    return sorted(n for n in os.listdir(_cache)
+                  if n.endswith((".zst", ".xz", ".gz")))
+
+
+_real_add = pkg._add_blob
+_midway = []
+
+
+def _watching_add(tar, name, data):
+    # Called with the archive open and incomplete.
+    if name == "MANIFEST":
+        _midway.append(_visible())
+    return _real_add(tar, name, data)
+
+
+pkg._add_blob = _watching_add
+try:
+    _out = pkg.create(_stage, {"name": "thing", "version": "1.0",
+                               "release": "1"}, "", _cache)
+finally:
+    pkg._add_blob = _real_add
+
+check("nothing archive-named exists while the archive is being written",
+      _midway == [[]], str(_midway))
+check("the finished archive is in the cache",
+      _visible() == ["thing-1.0-1.mnv.zst"], str(_visible()))
+check("it reads back as the package it claims to be",
+      pkg.Archive(_out).meta.get("name") == "thing")
+check("its mode does not depend on the umask the build ran under",
+      os.stat(_out).st_mode & 0o777 == 0o644,
+      oct(os.stat(_out).st_mode & 0o777))
+
+
+def _exploding_add(tar, name, data):
+    # KeyboardInterrupt on purpose: it is a BaseException, so only a finally
+    # clause cleans up after it, and a hard interrupt mid-build is exactly
+    # the case that used to leave a truncated archive under the real name.
+    if name == "MANIFEST":
+        raise KeyboardInterrupt("pulled the plug")
+    return _real_add(tar, name, data)
+
+
+pkg._add_blob = _exploding_add
+try:
+    pkg.create(_stage, {"name": "half", "version": "2.0", "release": "1"},
+               "", _cache)
+    check("an interrupted build does not return quietly", False)
+except KeyboardInterrupt:
+    check("an interrupted build does not return quietly", True)
+finally:
+    pkg._add_blob = _real_add
+
+check("an interrupted build leaves nothing archive-named behind",
+      _visible() == ["thing-1.0-1.mnv.zst"], str(_visible()))
+check("and leaves no part file either",
+      not [n for n in os.listdir(_cache) if ".part-" in n],
+      str(sorted(os.listdir(_cache))))
+check("the archive written before it is untouched",
+      pkg.Archive(_out).meta.get("version") == "1.0")
+
 
 # -- summary ------------------------------------------------------------------
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
