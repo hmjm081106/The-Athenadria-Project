@@ -32,6 +32,38 @@ done
 printf '  %s\n' "------------------------------------------------"
 printf '  %-30s %s checks\n' "total" "$total"
 
+# -------------------------------------------------------------- shell scripts
+# `bash -n` cannot see inside a heredoc, so a python block embedded in a shell
+# script is unchecked by anything - and a de-indenting edit once left one with
+# an IndentationError that bash -n called fine. Both are checked here.
+echo
+echo "shell scripts in tools/"
+for sh in tools/*.sh; do
+    if bash -n "$sh" 2>/dev/null; then
+        hd=$(python3 -I - "$sh" <<'PYHD'
+import re, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+bad = []
+for tag, body in re.findall(r"<<'(PY[A-Z]*)'\n(.*?)\n\1\n", src, re.S):
+    try:
+        compile(body, tag, "exec")
+    except SyntaxError as e:
+        bad.append(f"{tag}:{e.lineno}: {e.msg}")
+print("; ".join(bad))
+PYHD
+)
+        if [ -z "$hd" ]; then
+            printf '  ok    %s\n' "$(basename "$sh")"
+        else
+            printf '  FAIL  %-26s embedded python: %s\n' "$(basename "$sh")" "$hd"
+            fail=1
+        fi
+    else
+        printf '  FAIL  %-26s shell syntax\n' "$(basename "$sh")"
+        fail=1
+    fi
+done
+
 # ------------------------------------------------------------------ drift
 # minerva is the one part of the repo that is also installed, and it is owned
 # by athenadria-base, which has no recipe - so the installed copy can only be
