@@ -1,0 +1,24 @@
+name=seatd
+version=0.9.3
+release=1
+summary="Seat management daemon and libseat"
+homepage=https://git.sr.ht/~kennylevinsen/seatd
+license="MIT"
+
+sources=(https://git.sr.ht/~kennylevinsen/seatd/archive/${version}.tar.gz)
+watch="cmd:curl -s https://git.sr.ht/~kennylevinsen/seatd/refs/rss.xml | grep -oE '<title>[0-9]+\.[0-9]+\.[0-9]+</title>' | head -1 | tr -dc '0-9.'"
+
+# A compositor needs permission to open input and DRM devices without being
+# root. logind (we have systemd) normally grants it; libseat is the library
+# that talks to logind, with the standalone seatd daemon as a fallback.
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dlibseat-logind=systemd -Dserver=enabled \
+        -Dexamples=disabled -Dman-pages=disabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

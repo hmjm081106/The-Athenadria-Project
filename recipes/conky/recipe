@@ -1,0 +1,20 @@
+name=conky
+version=1.25.2
+release=1
+summary="conky"
+homepage=https://github.com/brndnmtthws/conky
+license="custom"
+
+sources=(https://codeload.github.com/brndnmtthws/conky/tar.gz/refs/tags/v${version})
+sha256=(1b2edb8771544b4d382c56a017750d3ae1d56d9cd3ba0f31588df7f15c1977a2)
+watch=github:brndnmtthws/conky
+
+
+build() {
+    cmake -S conky-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_WLAN=OFF -DBUILD_PULSEAUDIO=OFF -DBUILD_XDBE=ON -DBUILD_X11=ON -DBUILD_XFT=ON -DBUILD_ICONV=ON -DBUILD_CURL=ON -DBUILD_RSS=OFF -DBUILD_LUA_CAIRO=OFF -DBUILD_LUA_IMLIB2=OFF -DBUILD_LUA_RSVG=OFF;
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

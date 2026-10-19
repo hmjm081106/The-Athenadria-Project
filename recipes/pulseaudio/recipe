@@ -1,0 +1,19 @@
+name=pulseaudio
+version=17.0
+release=1
+summary="pulseaudio"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/archive/v${version}/pulseaudio-v${version}.tar.gz)
+watch=index:https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/archive/v17.0/
+
+
+build() {
+    meson setup pulseaudio-v17.0 build --prefix=/usr --buildtype=release -Dbluez5=disabled -Dwebrtc-aec=disabled -Davahi=disabled -Dsystemd=enabled -Ddoxygen=false -Dorc=disabled -Dman=false -Dtests=false -Dgtk=disabled -Dgsettings=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

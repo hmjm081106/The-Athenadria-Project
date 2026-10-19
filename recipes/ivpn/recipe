@@ -1,0 +1,62 @@
+name=ivpn
+version=3.15.15
+release=2
+summary="IVPN client: the ivpn-service daemon plus the matching CLI"
+homepage=https://www.ivpn.net
+license="GPL-3.0"
+
+# Upstream ships Linux builds only as .deb/.rpm; GitHub releases carry no
+# assets. The payload is extracted from the official .deb rather than built
+# from source, so the daemon and the CLI are guaranteed to be the same build
+# (the CLI that was here before was a stray "(devel)" build with no daemon).
+#
+# dnscrypt-proxy is a hard requirement of the daemon (it aborts at init with
+# "dnscryptproxyBinPath ... no such file") and the .deb does not bundle it,
+# so the official upstream build is vendored into /opt/ivpn alongside it.
+_dnscrypt=2.1.18
+sources=(https://repo.ivpn.net/stable/pool/ivpn_${version}_amd64.deb
+         https://github.com/DNSCrypt/dnscrypt-proxy/releases/download/${_dnscrypt}/dnscrypt-proxy-linux_x86_64-${_dnscrypt}.tar.gz)
+
+build() {
+    ar x ivpn_${version}_amd64.deb
+    rm -rf payload && mkdir payload
+    tar xzf data.tar.gz -C payload
+}
+
+stage() {
+    install -Dm755 payload/usr/bin/ivpn-service "$STAGE/usr/bin/ivpn-service"
+    install -Dm755 payload/usr/bin/ivpn "$STAGE/usr/bin/ivpn"
+
+    install -d "$STAGE/opt/ivpn/etc" "$STAGE/opt/ivpn/mutable"
+    cp -a payload/opt/ivpn/etc/. "$STAGE/opt/ivpn/etc/"
+
+    # The daemon refuses to start unless its key material and the dnscrypt
+    # template are unreadable by group/other (it checks against mask 077).
+    # The .deb ships them 0777.
+    chmod 600 "$STAGE/opt/ivpn/etc/ca.crt" "$STAGE/opt/ivpn/etc/ta.key" "$STAGE/opt/ivpn/etc/dnscrypt-proxy-template.toml"
+    chmod 755 "$STAGE/opt/ivpn/etc/firewall.sh" "$STAGE/opt/ivpn/etc/splittun.sh" "$STAGE/opt/ivpn/etc/client.up" "$STAGE/opt/ivpn/etc/client.down"
+    chmod 644 "$STAGE/opt/ivpn/etc/servers.json" "$STAGE/opt/ivpn/etc/ivpn.bash-completion"
+
+    install -Dm755 payload/opt/ivpn/obfsproxy/obfs4proxy "$STAGE/opt/ivpn/obfsproxy/obfs4proxy"
+    install -Dm755 payload/opt/ivpn/v2ray/v2ray "$STAGE/opt/ivpn/v2ray/v2ray"
+    install -Dm755 linux-x86_64/dnscrypt-proxy "$STAGE/opt/ivpn/dnscrypt-proxy/dnscrypt-proxy"
+
+    # The daemon looks for its own copies of the wireguard tools under /opt/ivpn
+    # rather than on PATH.
+    install -d "$STAGE/opt/ivpn/wireguard-tools"
+    ln -sf /usr/bin/wg "$STAGE/opt/ivpn/wireguard-tools/wg"
+    ln -sf /usr/bin/wg-quick "$STAGE/opt/ivpn/wireguard-tools/wg-quick"
+
+    install -Dm644 payload/usr/share/pleaserun/ivpn-service/systemd/default/files/etc/systemd/system/ivpn-service.service "$STAGE/usr/lib/systemd/system/ivpn-service.service"
+
+    # This kernel has no CONFIG_WIREGUARD. The daemon brings tunnels up through
+    # wireguard-tools/wg-quick, which falls back to a userspace implementation
+    # when "ip link add ... type wireguard" fails, so point it at wireguard-go.
+    install -d "$STAGE/etc/default"
+    cat > "$STAGE/etc/default/ivpn-service" <<ENVEOF
+# wg-quick uses this when the kernel cannot create a wireguard interface.
+WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go
+ENVEOF
+
+    install -Dm644 payload/opt/ivpn/etc/ivpn.bash-completion "$STAGE/usr/share/bash-completion/completions/ivpn"
+}

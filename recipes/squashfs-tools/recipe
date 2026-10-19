@@ -1,0 +1,21 @@
+name=squashfs-tools
+version=4.7.5
+release=1
+summary="Tools for squashfs, a highly compressed read-only filesystem"
+homepage=https://github.com/plougher/squashfs-tools
+license="GPL-2.0-or-later"
+
+sources=(https://github.com/plougher/squashfs-tools/archive/refs/tags/${version}.tar.gz)
+watch=github:plougher/squashfs-tools
+
+
+build() {
+    cd "$name-$version/squashfs-tools";
+    make GZIP_SUPPORT=1 XZ_SUPPORT=1 LZO_SUPPORT=0 LZ4_SUPPORT=1 ZSTD_SUPPORT=1 COMP_DEFAULT=zstd
+}
+
+stage() {
+    cd "$name-$version/squashfs-tools";
+    install -dm755 "$STAGE/usr/bin";
+    install -m755 mksquashfs unsquashfs sqfstar sqfscat "$STAGE/usr/bin/"
+}

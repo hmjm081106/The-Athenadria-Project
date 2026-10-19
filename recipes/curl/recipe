@@ -1,0 +1,22 @@
+name=curl
+version=8.22.0
+release=1
+summary="curl with a baked-in default CA bundle path"
+homepage=https://curl.se/
+license="MIT"
+
+sources=(https://curl.se/download/curl-${version}.tar.xz)
+watch=index:https://curl.se/download/
+
+
+build() {
+    cd curl-$version;
+    export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt;
+    ./configure --prefix=/usr --with-openssl --disable-static --without-libpsl --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt;
+    make -j$(nproc)
+}
+
+stage() {
+    cd curl-$version;
+    make DESTDIR="$STAGE" install
+}

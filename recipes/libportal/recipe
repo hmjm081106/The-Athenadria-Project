@@ -1,0 +1,33 @@
+name=libportal
+version=0.11.0
+release=1
+summary="GIO-style wrapper for the XDG desktop portals - Alpaca's Xdp-1.0 typelib"
+homepage=https://github.com/flatpak/libportal
+license="LGPL-3.0-only"
+watch=github:flatpak/libportal
+
+sources=(https://github.com/flatpak/libportal/releases/download/${version}/libportal-${version}.tar.xz)
+sha256=(abb9e452a1c372133bd3eb8f0bb30d07b2d0a8fb02001c4155cf287555db4040)
+
+# Alpaca imports Xdp 1.0 at startup, so the typelib is non-optional even
+# though this machine runs i3 with no portal implementation behind it. The
+# library loads and its calls simply fail at runtime; the import is what
+# matters for the app to start.
+#
+# docs/vapi/tests all default to ON upstream and need gi-docgen, vapigen and
+# a test harness respectively, none of which are wanted here. Only the GTK4
+# backend is built - there is no GTK3 consumer and no Qt on this system.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dbackend-gtk4=enabled \
+        -Dbackend-gtk3=disabled \
+        -Dbackend-qt5=disabled -Dbackend-qt6=disabled \
+        -Dintrospection=true \
+        -Dvapi=false -Ddocs=false -Dtests=false -Dportal-tests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

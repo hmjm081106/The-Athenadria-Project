@@ -1,0 +1,19 @@
+name=glib
+version=2.88.3
+release=1
+summary="glib"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/glib/2.88/glib-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/glib/2.88/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dintrospection=enabled -Dman-pages=disabled -Dtests=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,20 @@
+name=xdg-dbus-proxy
+version=0.1.9
+release=1
+summary="xdg-dbus-proxy"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/flatpak/xdg-dbus-proxy/releases/download/${version}/xdg-dbus-proxy-${version}.tar.xz)
+sha256=(5450dda586ec3bb3ca709d311e845487883faa3b09cf562608d7e84f4311dced)
+watch=github:flatpak/xdg-dbus-proxy
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dman=disabled -Dtests=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

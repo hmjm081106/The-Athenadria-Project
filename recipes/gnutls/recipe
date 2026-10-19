@@ -1,0 +1,43 @@
+name=gnutls
+version=3.8.13
+release=1
+summary="TLS implementation - the backend glib-networking needs so WebKit can speak https"
+homepage=https://www.gnutls.org/
+license="LGPL-2.1-or-later"
+watch=index:https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/
+
+sources=(https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-${version}.tar.xz)
+sha256=(ffed8ec1bf09c2426d4f14aae377de4753b53e537d685e604e99a8b16ca9c97e)
+
+# This exists so that glib-networking can exist, which exists so that GIO has
+# a TLS backend at all. Before this chain, Gio.TlsBackend.get_default()
+# .supports_tls() returned False on this system and /usr/lib/gio/modules was
+# empty - which would have let WebKit build and install, and then fail on
+# every https page.
+#
+# glib-networking's own meson.options says the OpenSSL backend is not for
+# general-purpose distributions ("please don't second-guess our defaults"),
+# so GnuTLS is the backend even though OpenSSL 4.0.1 is already here.
+#
+# --with-included-unistring avoids pulling in libunistring, and idn support is
+# off, so the only new dependency this adds is nettle. libtasn1 is taken from
+# the system because WebKit needs it as a package anyway.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --sysconfdir=/etc \
+        --disable-static \
+        --with-included-unistring \
+        --without-p11-kit \
+        --without-idn \
+        --disable-doc \
+        --disable-tests \
+        --disable-full-test-suite \
+        --disable-guile
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

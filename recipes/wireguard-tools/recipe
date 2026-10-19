@@ -1,0 +1,20 @@
+name=wireguard-tools
+version=1.0.20250521
+release=1
+summary="wireguard-tools"
+homepage=https://www.wireguard.com/
+license="custom"
+
+sources=(https://git.zx2c4.com/wireguard-tools/snapshot/wireguard-tools-${version}.tar.xz)
+watch=index:https://git.zx2c4.com/wireguard-tools/snapshot/
+
+
+build() {
+    cd wireguard-tools-${version}/src;
+    make -j8
+}
+
+stage() {
+    cd wireguard-tools-${version}/src;
+    make DESTDIR="$STAGE" PREFIX=/usr install
+}

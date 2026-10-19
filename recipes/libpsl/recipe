@@ -1,0 +1,20 @@
+name=libpsl
+version=0.23.3
+release=1
+summary="libpsl"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/rockdaboot/libpsl/releases/download/${version}/libpsl-${version}.tar.gz)
+sha256=(93941f85a1e7bd593fa94f299233cb5dfc91cd144fd9a78a6ceb75001c5b03be)
+watch=github:rockdaboot/libpsl
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

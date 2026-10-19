@@ -1,0 +1,20 @@
+name=bubblewrap
+version=0.13.0
+release=1
+summary="bubblewrap"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/containers/bubblewrap/releases/download/v${version}/bubblewrap-${version}.tar.xz)
+sha256=(4734237473c0e5d695e4e9034a34e43b2dbf5164655bd13fa59ae376b2b7a765)
+watch=github:containers/bubblewrap
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dman=disabled -Dselinux=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

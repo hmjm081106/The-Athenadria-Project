@@ -1,0 +1,19 @@
+name=gobject-introspection
+version=1.84.0
+release=1
+summary="gobject-introspection"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/gobject-introspection/1.84/gobject-introspection-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/gobject-introspection/1.84/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dtests=false -Ddoctool=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

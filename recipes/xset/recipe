@@ -1,0 +1,21 @@
+name=xset
+version=1.2.6
+release=1
+summary="xset"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://xorg.freedesktop.org/archive/individual/app/xset-${version}.tar.xz)
+watch=index:https://xorg.freedesktop.org/archive/individual/app/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

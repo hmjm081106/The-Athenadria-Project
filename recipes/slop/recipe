@@ -1,0 +1,21 @@
+name=slop
+version=7.7
+release=1
+summary="slop"
+homepage=https://github.com/naelstrof/slop
+license="custom"
+
+sources=(https://codeload.github.com/naelstrof/slop/tar.gz/refs/tags/v${version})
+watch=github:naelstrof/slop
+
+
+build() {
+    cd slop-${version};
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DSLOP_OPENGL=FALSE;
+    cmake --build build -j8
+}
+
+stage() {
+    cd slop-${version};
+    DESTDIR="$STAGE" cmake --install build
+}

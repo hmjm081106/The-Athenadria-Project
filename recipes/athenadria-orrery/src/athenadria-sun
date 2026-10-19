@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""athenadria-sun - today's sunrise and sunset, in local minutes past midnight.
+
+palette.sh is sourced by nearly every bar module, several times a minute, so it
+cannot afford to run this. Instead this writes a tiny cache once a day and the
+shell reads two integers out of it.
+
+Coordinates, in order of preference:
+  1. ~/.config/athenadria/location   - "LAT LON" in decimal degrees, north and
+                                       east positive (e.g. "51.48 0.00")
+  2. /usr/share/zoneinfo/zone.tab    - the coordinates of the system timezone's
+                                       reference city. No network, works
+                                       anywhere, but it is the city the zone is
+                                       named for, not necessarily yours.
+
+The algorithm is NOAA's, accurate to about a minute - far finer than a palette
+ramp needs. Sunrise and sunset use the standard 90.833 deg zenith, which allows
+for atmospheric refraction and the sun's disc.
+"""
+
+import argparse
+import datetime
+import math
+import os
+import sys
+import time
+
+CONFIG = os.path.expanduser("~/.config/athenadria/location")
+CACHE_DIR = os.path.expanduser("~/.cache/athenadria")
+ZONE_TAB = "/usr/share/zoneinfo/zone.tab"
+
+
+def _parse_iso6709(text):
+    """zone.tab packs coordinates as +DDMM[SS]+DDDMM[SS]."""
+    import re
+    m = re.match(r"([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?$", text)
+    if not m:
+        return None
+    lat = int(m.group(2)) + int(m.group(3)) / 60 + int(m.group(4) or 0) / 3600
+    lon = int(m.group(6)) + int(m.group(7)) / 60 + int(m.group(8) or 0) / 3600
+    if m.group(1) == "-":
+        lat = -lat
+    if m.group(5) == "-":
+        lon = -lon
+    return lat, lon
+
+
+def find_location():
+    try:
+        with open(CONFIG, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.split("#")[0].strip()
+                if not line:
+                    continue
+                parts = line.replace(",", " ").split()
+                if len(parts) >= 2:
+                    return float(parts[0]), float(parts[1]), "configured"
+    except (OSError, ValueError):
+        pass
+
+    zone = None
+    try:
+        zone = os.path.relpath(os.path.realpath("/etc/localtime"),
+                               "/usr/share/zoneinfo")
+    except OSError:
+        pass
+    if zone:
+        try:
+            with open(ZONE_TAB, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("#"):
+                        continue
+                    cols = line.split("\t")
+                    if len(cols) >= 3 and cols[2].strip() == zone:
+                        got = _parse_iso6709(cols[1].strip())
+                        if got:
+                            return got[0], got[1], f"timezone {zone}"
+        except OSError:
+            pass
+    return None, None, "unknown"
+
+
+def sun_times(lat, lon, date, tz_offset_minutes):
+    """Sunrise and sunset as local minutes past midnight, or None for a polar
+    day/night where the sun never crosses the horizon."""
+    n = date.timetuple().tm_yday
+    gamma = 2 * math.pi / 365 * (n - 1 + 0.5)          # mid-day is close enough
+
+    eqtime = 229.18 * (0.000075
+                       + 0.001868 * math.cos(gamma)
+                       - 0.032077 * math.sin(gamma)
+                       - 0.014615 * math.cos(2 * gamma)
+                       - 0.040849 * math.sin(2 * gamma))
+
+    decl = (0.006918
+            - 0.399912 * math.cos(gamma) + 0.070257 * math.sin(gamma)
+            - 0.006758 * math.cos(2 * gamma) + 0.000907 * math.sin(2 * gamma)
+            - 0.002697 * math.cos(3 * gamma) + 0.00148 * math.sin(3 * gamma))
+
+    latr = math.radians(lat)
+    zenith = math.radians(90.833)
+    cos_ha = (math.cos(zenith) / (math.cos(latr) * math.cos(decl))
+              - math.tan(latr) * math.tan(decl))
+    if cos_ha > 1 or cos_ha < -1:
+        return None, None                              # polar night or midnight sun
+    ha = math.degrees(math.acos(cos_ha))
+
+    sunrise_utc = 720 - 4 * (lon + ha) - eqtime
+    sunset_utc = 720 - 4 * (lon - ha) - eqtime
+    return (int(round(sunrise_utc + tz_offset_minutes)) % 1440,
+            int(round(sunset_utc + tz_offset_minutes)) % 1440)
+
+
+def sun_altitude_series(lat, lon, date, tz_offset):
+    """The sun's altitude in degrees for every minute of the local day.
+
+    Shares its declination and equation-of-time terms with sun_times above, so
+    the altitude curve and the sunrise/sunset pair cannot disagree.
+
+        sin(alt) = sin(lat)sin(decl) + cos(lat)cos(decl)cos(HA)
+
+    with the hour angle HA taken from TRUE solar time - local clock time
+    corrected for longitude within the timezone and for the equation of time.
+    That correction is why this is worth computing rather than assuming noon
+    is noon: in the reference city the sun peaks nearer 12:50 than 12:00.
+    """
+    n = date.timetuple().tm_yday
+    gamma = 2 * math.pi / 365 * (n - 1 + 0.5)
+    eqtime = 229.18 * (0.000075
+                       + 0.001868 * math.cos(gamma)
+                       - 0.032077 * math.sin(gamma)
+                       - 0.014615 * math.cos(2 * gamma)
+                       - 0.040849 * math.sin(2 * gamma))
+    decl = (0.006918
+            - 0.399912 * math.cos(gamma) + 0.070257 * math.sin(gamma)
+            - 0.006758 * math.cos(2 * gamma) + 0.000907 * math.sin(2 * gamma)
+            - 0.002697 * math.cos(3 * gamma) + 0.00148 * math.sin(3 * gamma))
+    latr = math.radians(lat)
+
+    out = []
+    for minute in range(1440):
+        true_solar = minute + 4.0 * lon + eqtime - tz_offset
+        ha = math.radians((true_solar / 4.0) - 180.0)
+        sin_alt = (math.sin(latr) * math.sin(decl)
+                   + math.cos(latr) * math.cos(decl) * math.cos(ha))
+        out.append(math.degrees(math.asin(max(-1.0, min(1.0, sin_alt)))))
+    return out
+
+
+# Altitudes between which the palette crosses from day to night. Above DAY_ALT
+# it is unambiguously daytime; below NIGHT_ALT the sky is dark. Civil twilight
+# ends at -6 and nautical at -12; -9 sits between, where the last colour goes
+# out of the sky.
+#
+# Using ALTITUDE rather than a fixed ramp either side of sunrise is the whole
+# point: the time the sun takes to cross this band is not constant. In the reference city
+# it is about 50 minutes at the solstices and 35 at the equinoxes, and much
+# longer at high latitude. A fixed 90-minute ramp is wrong everywhere except
+# by coincidence.
+DAY_ALT = 3.0
+NIGHT_ALT = -9.0
+
+
+def altitude_to_t(alt):
+    """Altitude in degrees -> t in permille, 0 full day, 1000 full night."""
+    if alt >= DAY_ALT:
+        return 0
+    if alt <= NIGHT_ALT:
+        return 1000
+    x = (DAY_ALT - alt) / (DAY_ALT - NIGHT_ALT)       # 0 at day, 1 at night
+    return int(round(1000 * x * x * (3 - 2 * x)))      # smoothstep
+
+
+def tz_offset_minutes(day=None):
+    """The UTC offset in effect ON THAT DATE, not today.
+
+    Taking today's offset and applying it to a date in the other half of the
+    year puts every time an hour out: computing December from a summer's
+    daylight-saving offset moved sunrise from 07:15 to 08:15.
+    """
+    if day is None:
+        lt = time.localtime()
+    else:
+        stamp = time.mktime((day.year, day.month, day.day, 12, 0, 0, 0, 0, -1))
+        lt = time.localtime(stamp)
+    return -(time.altzone if lt.tm_isdst else time.timezone) // 60
+
+
+def main():
+    p = argparse.ArgumentParser(prog="athenadria-sun")
+    p.add_argument("--write-cache", action="store_true",
+                   help="write today's times where palette.sh reads them")
+    p.add_argument("--date", help="a date to compute for (YYYY-MM-DD)")
+    p.add_argument("--altitude", metavar="HH:MM",
+                   help="the sun's altitude at a local time today")
+    args = p.parse_args()
+
+    lat, lon, source = find_location()
+    if lat is None:
+        print("no coordinates: set ~/.config/athenadria/location to "
+              '"LAT LON" in decimal degrees', file=sys.stderr)
+        return 1
+
+    day = datetime.date.today()
+    if args.date:
+        day = datetime.datetime.strptime(args.date, "%Y-%m-%d").date()
+
+    rise, set_ = sun_times(lat, lon, day, tz_offset_minutes(day))
+
+    if args.write_cache:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        path = os.path.join(CACHE_DIR, "sun")
+        with open(path, "w", encoding="utf-8") as fh:
+            if rise is None:
+                fh.write(f"{day.isoformat()}\npolar\npolar\n")
+            else:
+                fh.write(f"{day.isoformat()}\n{rise}\n{set_}\n")
+        print(path)
+
+        # The per-minute t table. palette.sh is sourced several times a minute
+        # by the bar and cannot afford to compute solar position or even spawn
+        # python, so the whole day is precomputed once here and the shell
+        # indexes into it: one line of 1440 four-character values, sliced with
+        # bash parameter expansion, zero subprocesses.
+        tpath = os.path.join(CACHE_DIR, "solar_t")
+        series = sun_altitude_series(lat, lon, day, tz_offset_minutes(day))
+        table = "".join(f"{altitude_to_t(a):04d}" for a in series)
+        with open(tpath, "w", encoding="utf-8") as fh:
+            fh.write(f"{day.isoformat()}\n{table}\n")
+        print(tpath)
+        return 0
+
+    if args.altitude:
+        hh, mm = (int(x) for x in args.altitude.split(":"))
+        series = sun_altitude_series(lat, lon, day, tz_offset_minutes(day))
+        a = series[hh * 60 + mm]
+        print(f"{a:+.2f} deg   t={altitude_to_t(a)}")
+        return 0
+
+    def hhmm(m):
+        return "n/a" if m is None else f"{m // 60:02d}:{m % 60:02d}"
+
+    print(f"location  {lat:.4f}, {lon:.4f}   ({source})")
+    print(f"date      {day.isoformat()}")
+    print(f"sunrise   {hhmm(rise)}")
+    print(f"sunset    {hhmm(set_)}")
+    if rise is not None:
+        daylight = (set_ - rise) % 1440
+        print(f"daylight  {daylight // 60}h {daylight % 60}m")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

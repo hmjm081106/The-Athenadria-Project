@@ -1,0 +1,19 @@
+name=i3status
+version=2.15
+release=1
+summary="i3status"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/i3/i3status/archive/refs/tags/${version}.tar.gz)
+watch=github:i3/i3status
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dmans=false -Dpulseaudio=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

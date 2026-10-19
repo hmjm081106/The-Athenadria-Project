@@ -1,0 +1,19 @@
+name=fmt
+version=11.2.0
+release=1
+summary="fmt"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/fmtlib/fmt/archive/refs/tags/${version}.tar.gz)
+watch=github:fmtlib/fmt
+
+
+build() {
+    cmake -S "fmt-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFMT_TEST=OFF -DFMT_DOC=OFF;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

@@ -1,0 +1,21 @@
+name=x264
+version=0.165
+release=1
+summary="Free library for encoding H.264/AVC video streams"
+homepage=https://www.videolan.org/developers/x264.html
+license="GPL-2.0-or-later"
+
+sources=(https://code.videolan.org/videolan/x264/-/archive/stable/x264-stable.tar.bz2)
+watch=index:https://code.videolan.org/videolan/x264/-/archive/stable/
+
+
+build() {
+    cd x264-stable;
+    ./configure --prefix=/usr --enable-shared --enable-pic --disable-cli;
+    make
+}
+
+stage() {
+    cd x264-stable;
+    make DESTDIR="$STAGE" install
+}

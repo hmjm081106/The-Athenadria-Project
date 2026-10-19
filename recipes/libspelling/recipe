@@ -1,0 +1,29 @@
+name=libspelling
+version=0.4.10
+release=1
+summary="Spellchecking for GtkSourceView 5 - Alpaca's Spelling-1 typelib"
+homepage=https://gitlab.gnome.org/GNOME/libspelling
+license="LGPL-2.1-or-later"
+watch=index:https://download.gnome.org/sources/libspelling/0.4/
+
+sources=(https://download.gnome.org/sources/libspelling/0.4/libspelling-${version}.tar.xz)
+sha256=(56e3f01a3a18b575beea4c34349f99cdaba316e1f7c271b1231f7bcf5d9af73b)
+
+# Needs gtksourceview and enchant installed first - and enchant needs
+# hunspell, so this is the end of a three-package chain for one import.
+#
+# sysprof defaults to true upstream and wants sysprof-capture-4, which is not
+# on this system; docs and vapi default true and want gi-docgen and vapigen.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Denchant=enabled \
+        -Dvapi=false -Ddocs=false -Dsysprof=false \
+        -Dinstall-static=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

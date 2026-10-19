@@ -1,0 +1,21 @@
+name=bluez
+version=5.87
+release=1
+summary="bluez"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.kernel.org/pub/linux/bluetooth/bluez-${version}.tar.xz)
+watch=index:https://www.kernel.org/pub/linux/bluetooth/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --enable-library --disable-manpages --disable-systemd-ucm;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,22 @@
+name=pycairo
+version=1.29.2
+release=1
+summary="Python bindings for cairo - pygobject's cairo integration"
+homepage=https://pycairo.readthedocs.io/
+license="LGPL-2.1-only OR MPL-1.1"
+
+sources=(https://github.com/pygobject/pycairo/releases/download/v${version}/pycairo-${version}.tar.gz)
+sha256=(3e69fff74fe64f5ba2dfa31f67c6bdf26413342574047437d2ac520d35e9a489)
+watch=github:pygobject/pycairo
+
+# pygobject wants pycairo >= 1.16.0 for its cairo integration. Built before
+# pygobject so that pygobject's -Dpycairo=enabled can find it.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

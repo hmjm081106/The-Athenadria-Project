@@ -1,0 +1,19 @@
+name=spirv-tools
+version=2026.3
+release=1
+summary="spirv-tools"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/KhronosGroup/SPIRV-Tools/archive/refs/tags/v${version}.tar.gz)
+watch=github:KhronosGroup/SPIRV-Tools
+
+
+build() {
+    cmake -S "SPIRV-Tools-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DSPIRV_SKIP_TESTS=ON -DSPIRV_WERROR=OFF -DSPIRV-Headers_SOURCE_DIR=/usr;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

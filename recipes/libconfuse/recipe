@@ -1,0 +1,20 @@
+name=libconfuse
+version=3.4
+release=1
+summary="A configuration file parser library"
+license="ISC"
+
+sources=(https://github.com/libconfuse/libconfuse/releases/download/v${version}/confuse-${version}.tar.gz)
+watch=github:libconfuse/libconfuse
+
+
+build() {
+    cd confuse-$version;
+    ./configure --prefix=/usr --disable-nls;
+    make
+}
+
+stage() {
+    cd confuse-$version;
+    make DESTDIR="$STAGE" install
+}

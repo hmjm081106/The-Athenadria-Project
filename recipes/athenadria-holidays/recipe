@@ -1,0 +1,19 @@
+name=athenadria-holidays
+version=1.0
+release=1
+summary="US holiday calendar: the federal holidays plus the ones people actually mark"
+homepage=https://athenadria.local
+license="MIT"
+
+# Computed rather than listed: Thanksgiving is the fourth Thursday in November,
+# Memorial Day the LAST Monday in May, and Easter moves by a lunar rule, so a
+# hardcoded table would go stale every January. Federal holidays falling on a
+# weekend also carry their observed date, which is what decides whether
+# anything is actually closed.
+#
+# Source lives beside the recipe so it rides along in the recipes backup.
+_src=/var/lib/minerva/recipes/athenadria-holidays/holidays
+
+stage() {
+    install -Dm755 "$_src" "$STAGE/usr/local/bin/holidays"
+}

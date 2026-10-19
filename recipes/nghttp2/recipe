@@ -1,0 +1,35 @@
+name=nghttp2
+version=1.70.0
+release=1
+summary="HTTP/2 C library - a hard dependency of libsoup 3.8"
+homepage=https://nghttp2.org/
+license="MIT"
+watch=github:nghttp2/nghttp2
+
+sources=(https://github.com/nghttp2/nghttp2/releases/download/v${version}/nghttp2-${version}.tar.xz)
+sha256=(e05cb1388eaca3830aded4ccf20044b6e1ac1a61411dcca11b0437c4285c8bc2)
+
+# Not optional, despite libsoup having no meson option for it. libsoup 3.8.0
+# does a bare dependency('libnghttp2') at meson.build:118 with no
+# required:false, so HTTP/2 is mandatory and libsoup will not configure
+# without this. (libsoup's option list has gssapi, ntlm, brotli and zstd
+# toggles, which is misleading - nghttp2 is simply assumed.)
+#
+# --enable-lib-only builds just libnghttp2 and skips the whole application
+# suite - nghttp, nghttpd, nghttpx, h2load - which would otherwise want
+# libev, libc-ares, OpenSSL with ALPN, jansson and libxml2. Nothing here
+# wants those tools; libsoup links the library.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --sysconfdir=/etc \
+        --enable-lib-only \
+        --disable-static \
+        --enable-shared
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

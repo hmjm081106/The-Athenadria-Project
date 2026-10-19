@@ -1,0 +1,24 @@
+name=xorg-server
+version=21.1.24
+release=1
+summary="xorg-server"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/xserver/xorg-server-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/xserver/
+# Three-part versions only: X.org release candidates are x.y.99.9zz.
+watch_pattern='xorg-server-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.xz'
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dglamor=true -Dglx=true -Ddri1=false -Ddri2=true -Ddri3=true -Ddrm=true -Dxnest=false -Dxephyr=false -Dxwin=false -Dxquartz=false -Dhal=false -Ddtrace=false -Dxselinux=false -Ddocs=false -Ddevel-docs=false -Ddocs-pdf=false -Dsuid_wrapper=false -Dsecure-rpc=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+    # setuid root: built with -Dsuid_wrapper=false; the desktop starts Xorg as the user. Set explicitly rather than trusting the
+    # upstream install to do it.
+    chmod 4755 "$STAGE/usr/bin/Xorg"
+}

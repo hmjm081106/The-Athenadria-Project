@@ -1,0 +1,26 @@
+name=mtools
+version=4.0.49
+release=1
+summary="Tools for reading and writing FAT filesystems without mounting them"
+homepage=https://www.gnu.org/software/mtools/
+license="GPL-3.0-or-later"
+
+# Needed by grub-mkrescue: it builds the FAT EFI System Partition image that
+# lives inside a hybrid ISO by calling mformat and mcopy. Without mtools,
+# grub-mkrescue fails with "`mformat` invocation failed" after doing all the
+# other work, which is a confusing place to find out.
+sources=(https://ftp.gnu.org/gnu/mtools/mtools-${version}.tar.gz)
+watch=https://ftp.gnu.org/gnu/mtools/
+
+build() {
+    cd "mtools-${version}";
+    # --without-x: mtools ships an optional Tcl/Tk floppy browser nobody wants
+    # on this machine, and configure will happily find X and build it.
+    ./configure --prefix=/usr --sysconfdir=/etc --without-x;
+    make -j$(nproc)
+}
+
+stage() {
+    cd "mtools-${version}";
+    make DESTDIR="${STAGE}" install
+}

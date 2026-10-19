@@ -1,0 +1,19 @@
+name=gamemode
+version=1.8.2
+release=1
+summary="gamemode"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/FeralInteractive/gamemode/archive/refs/tags/${version}.tar.gz)
+watch=github:FeralInteractive/gamemode
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dwith-examples=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

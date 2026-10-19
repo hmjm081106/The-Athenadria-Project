@@ -1,0 +1,20 @@
+name=wayland-protocols
+version=1.49
+release=1
+summary="Wayland protocol extensions"
+homepage=https://wayland.freedesktop.org/
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/${version}/downloads/wayland-protocols-${version}.tar.xz)
+watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/wayland%2Fwayland-protocols/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
+
+# Pure XML and pkg-config files - nothing is compiled. Tests want wayland-scanner
+# round-trips we do not need.
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dtests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

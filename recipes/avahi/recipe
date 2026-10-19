@@ -1,0 +1,29 @@
+name=avahi
+version=0.8
+release=1
+summary="mDNS/DNS-SD stack; built client-only here to satisfy LibreOffice Impress/Draw"
+homepage=https://www.avahi.org/
+license="LGPL-2.1"
+
+sources=(https://github.com/avahi/avahi/releases/download/v${version}/avahi-${version}.tar.gz)
+watch=index:https://github.com/avahi/avahi/releases
+
+# Client libraries only: libsdlo.so / libsduilo.so (LibreOffice Impress and Draw)
+# link against libavahi-client and libavahi-common, so the module cannot load
+# without them. The daemon, the language bindings and the GUI tools are not
+# needed for that and are left out (no libdaemon on this system).
+build() {
+    cd avahi-$version
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+        --disable-static --disable-mono --disable-monodoc --disable-python \
+        --disable-qt3 --disable-qt4 --disable-qt5 --disable-gtk --disable-gtk3 \
+        --disable-libdaemon --disable-autoipd --disable-doxygen-doc \
+        --disable-manpages --disable-xmltoman --with-distro=none \
+        --disable-libevent
+    make
+}
+
+stage() {
+    cd avahi-$version
+    make install DESTDIR="$STAGE"
+}

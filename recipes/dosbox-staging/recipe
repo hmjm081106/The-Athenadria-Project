@@ -1,0 +1,89 @@
+name=dosbox-staging
+version=0.83.0
+release=1
+summary="DOS/x86 emulator focusing on ease of use (dosbox-staging)"
+homepage=https://www.dosbox-staging.org
+license="GPL2"
+
+sources=(https://github.com/dosbox-staging/dosbox-staging/archive/refs/tags/v${version}.tar.gz)
+sha256=(9b36be5a666784adaeffa560bd0950691f851a76bdb97e7ae3c989561e91caf3)
+watch=github:dosbox-staging/dosbox-staging
+
+
+prepare() {
+    cd "dosbox-staging-${version}";
+
+    # --- 0.83.0 ships riffcpp's build glue broken; the C++ itself is fine ---
+
+    # 1. meson.build is truncated - files( is never closed, so it cannot parse.
+    if needs_patch "riffcpp/meson.build is truncated (files( never closed)" \
+                   '! grep -q "^)" src/libs/riffcpp/meson.build'; then
+    cat > src/libs/riffcpp/meson.build <<'RIFFEOF'
+libriffcpp_sources = files(
+    'membuffer.cpp',
+    'riffcpp.cpp',
+)
+
+libriffcpp = static_library('riffcpp', libriffcpp_sources)
+
+libriffcpp_dep = declare_dependency(
+    link_with: libriffcpp,
+    include_directories: include_directories('.'),
+)
+RIFFEOF
+    fi
+
+    # 2. Nothing pulls that directory in. Every other in-tree lib is added
+    #    from the top-level meson.build; riffcpp was left out.
+    if needs_patch "top-level meson.build never adds src/libs/riffcpp" \
+                   '! grep -q "subdir(.src/libs/riffcpp.)" meson.build'; then
+        sed -i "s|^subdir('src/libs/residfp')|subdir('src/libs/riffcpp')\nsubdir('src/libs/residfp')|" meson.build
+    fi
+
+    # 5. src/midi/midi_synth.cpp exists but is missing from libmidi_sources,
+    #    so every MidiSynth:: symbol and its vtable come out undefined at link.
+    if needs_patch "src/midi/meson.build omits midi_synth.cpp" \
+                   '! grep -q midi_synth src/midi/meson.build'; then
+        sed -i "s/^    'midi.cpp',$/    'midi.cpp',\n    'midi_synth.cpp',/" \
+            src/midi/meson.build
+    fi
+
+    # 4. DOSBOX_VERSION_SHORT is used by src/dos/programs/{guide,manual}.cpp
+    #    but defined only in the CMake config template, never the meson one.
+    if needs_patch "DOSBOX_VERSION_SHORT missing from the meson config" \
+                   '! grep -q DOSBOX_VERSION_SHORT meson.build'; then
+        # Unquoted heredoc so ${version%.*} expands here: meson's own
+        # project_version() is derived from scripts/ci/get-version.sh, which
+        # needs a git checkout and returns no dotted version from a tarball.
+        cat > ../dbs-version-short.meson <<MESONEOF
+add_project_arguments(
+    '-DDOSBOX_VERSION_SHORT="${version%.*}"',
+    language: 'cpp',
+)
+
+MESONEOF
+        sed -i '/^conf_data = configuration_data()/e cat ../dbs-version-short.meson' meson.build
+        rm -f ../dbs-version-short.meson
+    fi
+
+    # 3. hardware/meson.build asks for the static_library where a dependency
+    #    belongs. Every sibling on that list uses the _dep form.
+    if needs_patch "hardware/meson.build passes libriffcpp, not libriffcpp_dep" \
+                   'grep -qE "^ *libriffcpp,$" src/hardware/meson.build'; then
+        sed -i 's/^\( *\)libriffcpp,$/\1libriffcpp_dep,/' src/hardware/meson.build
+    fi
+}
+
+build() {
+    cd "dosbox-staging-${version}";
+    # 0.83.0 lists resources/shaders/misc in meson.build but the release
+    # tarball does not contain it, so the resource copy fails. Empty is fine.
+    [ -d resources/shaders/misc ] || mkdir -p resources/shaders/misc;
+    meson setup build --prefix=/usr --buildtype=release --force-fallback-for=iir -Duse_alsa=true -Duse_fluidsynth=true -Duse_mt32emu=false -Duse_slirp=false -Duse_sdl2_net=true -Duse_zlib_ng=false -Dunit_tests=disabled;
+    meson compile -C build
+}
+
+stage() {
+    cd "dosbox-staging-${version}";
+    meson install -C build --destdir "${STAGE}"
+}

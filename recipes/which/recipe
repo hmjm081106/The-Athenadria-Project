@@ -1,0 +1,22 @@
+name=which
+version=2.25
+release=1
+summary="which"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://carlowood.github.io/which/which-${version}.tar.gz)
+sha256=(1cb83e4f702e60b8211ab5ec4c2afbab1b1dec80209456a7d2faf7584ed225ea)
+watch=index:https://carlowood.github.io/which/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

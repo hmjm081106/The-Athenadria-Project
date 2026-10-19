@@ -1,0 +1,21 @@
+name=libXi
+version=1.8.3
+release=1
+summary="libXi"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/lib/libXi-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/lib/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

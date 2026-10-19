@@ -1,0 +1,21 @@
+name=libusb
+version=1.0.30
+release=1
+summary="libusb"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/libusb/libusb/releases/download/v${version}/libusb-${version}.tar.bz2)
+watch=github:libusb/libusb
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-static;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

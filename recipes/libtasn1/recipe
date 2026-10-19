@@ -1,0 +1,21 @@
+name=libtasn1
+version=4.21.0
+release=1
+summary="ASN.1 structure parser - required by WebKitGTK"
+homepage=https://www.gnu.org/software/libtasn1/
+license="LGPL-2.1-or-later"
+watch=index:https://ftp.gnu.org/gnu/libtasn1/
+
+sources=(https://ftp.gnu.org/gnu/libtasn1/libtasn1-${version}.tar.gz)
+sha256=(1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87)
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-static --disable-doc
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,34 @@
+name=athenadria-rice
+version=1.0
+release=1
+summary="Gold and lapis: the GTK theme, both icon themes, and the generators"
+homepage=https://athenadria.local
+license="MIT"
+
+# Everything visual that was previously loose files nothing owned.
+#
+# THE GENERATORS ARE THE SOURCE. ~/.config/gtk-3.0/gtk.css and the sway/rofi
+# configs are COPIES that apply_rice_variant.sh overwrites at every day/night
+# switch, so editing them is pointless - make_gtk_rice.py writes both variants
+# and is the only place a colour should change.
+#
+#   make_gtk_rice.py       the GTK3 theme, day and night
+#   make_app_icons.py      orrery3d and minerva3d, drawn as vectors
+#   make_rice_icons.py     every application icon, recoloured from its own art
+#   make_rice_svg_icons.py mimetypes, devices, places, status, emblems
+#
+# AthenadriaGold is the night theme and AthenadriaLapis the day one. Because
+# the THEME NAME differs between variants, switching needs no file copying -
+# settings.ini and rofi's config.rasi just name the other one.
+_src=/var/lib/minerva/recipes/athenadria-rice/src
+
+stage() {
+    for f in make_gtk_rice.py make_rice_icons.py make_rice_svg_icons.py make_app_icons.py; do
+        install -Dm755 "$_src/$f" "$STAGE/usr/local/lib/athenadria/$f"
+    done
+    for t in AthenadriaGold AthenadriaLapis; do
+        install -d "$STAGE/usr/share/icons/$t"
+        cp -r "$_src/$t/." "$STAGE/usr/share/icons/$t/"
+    done
+    true
+}

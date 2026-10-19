@@ -1,0 +1,74 @@
+name=gst-plugins-base
+version=1.28.7
+release=2
+summary="Core GStreamer plugins and libraries - six of the gst libs WebKit links"
+homepage=https://gstreamer.freedesktop.org/
+license="LGPL-2.1-or-later"
+watch=index:https://gstreamer.freedesktop.org/src/gst-plugins-base/
+
+sources=(https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-${version}.tar.xz)
+sha256=(ed6e5410f496d171818763af2265e7977154bc7f9b827e98acf8c5bed21dd5a7)
+
+# Pinned to 1.28.7 to match gstreamer core exactly - the family is released
+# and versioned as one unit.
+#
+# GStreamerChecks.cmake asks for these components with REQUIRED:
+#   app pbutils  (always)
+#   video mpegts tag gl   (ENABLE_VIDEO)
+#   audio fft    (ENABLE_WEB_AUDIO)
+# All of them except mpegts are gst-libs in this package, which is why gl is
+# explicitly enabled rather than left to autodetection. mpegts comes from
+# gst-plugins-bad.
+#
+# release 2: ogg and vorbis enabled.
+#
+# GNOME Snapshot records WebM/VP8/Vorbis. Its camerabin builds that encoding
+# profile up front, and with no vorbisenc on the system the whole element
+# failed its state change - reported only as "Element failed to change its
+# state", with nothing naming the missing encoder. libogg and libvorbis are
+# now packaged, so the vorbis plugin can be built.
+#
+# Alpaca's camera pipeline is 'pipewiresrc ! videoconvert ! appsink':
+# videoconvert is videoconvertscale here and appsink is the app plugin. Note
+# that pipewiresrc is NOT in this package and NOT on this system - there is no
+# pipewire here at all - so that pipeline will fail at runtime until pipewire
+# is packaged. The app starts fine regardless; only the camera activity uses it.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Dorc=enabled \
+        -Dgl=enabled \
+        -Dapp=enabled -Dplayback=enabled -Dtypefind=enabled \
+        -Daudioconvert=enabled -Daudioresample=enabled -Dvolume=enabled \
+        -Dvideoconvertscale=enabled -Dvideorate=enabled \
+        -Dalsa=enabled -Dpango=enabled \
+        -Dogg=enabled -Dvorbis=enabled \
+        -Dexamples=disabled -Dtests=disabled -Dtools=enabled \
+        -Ddoc=disabled -Dnls=enabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # gst-plugins-base vendors its own copies of the Khronos GL headers and
+    # installs them into /usr/include, where they collide with libglvnd:
+    #
+    #     /usr/include/GL/glext.h        owned by libglvnd
+    #     /usr/include/KHR/khrplatform.h owned by libglvnd
+    #
+    # Compared side by side, the bundled pair are OLDER - glext.h is the
+    # 2013-2017 revision against libglvnd's 2013-2020, and khrplatform.h is
+    # missing a block the system copy has. gstreamer carries them so it can
+    # build against a known header set; libglvnd is what everything else on
+    # this system, WebKit included, actually compiles against. So the system
+    # pair wins and these are dropped rather than installed with --force.
+    #
+    # wglext.h goes too: nothing owns it, so it would not have conflicted,
+    # but it is the Windows WGL header and has no purpose here.
+    rm -f "$STAGE/usr/include/GL/glext.h"
+    rm -f "$STAGE/usr/include/GL/wglext.h"
+    rm -f "$STAGE/usr/include/KHR/khrplatform.h"
+    rmdir --ignore-fail-on-non-empty "$STAGE/usr/include/GL" "$STAGE/usr/include/KHR" 2>/dev/null || true
+}

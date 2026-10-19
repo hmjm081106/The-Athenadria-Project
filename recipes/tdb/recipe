@@ -1,0 +1,21 @@
+name=tdb
+version=1.4.15
+release=1
+summary="tdb"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.samba.org/ftp/tdb/tdb-${version}.tar.gz)
+watch=index:https://www.samba.org/ftp/tdb/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

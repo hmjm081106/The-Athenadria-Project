@@ -1,0 +1,21 @@
+name=xkeyboard-config
+version=2.5.1
+release=1
+summary="xkeyboard-config"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://xorg.freedesktop.org/archive/individual/data/xkeyboard-config-${version}.tar.gz)
+watch=index:https://xorg.freedesktop.org/archive/individual/data/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-nls;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

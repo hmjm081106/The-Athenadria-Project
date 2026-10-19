@@ -1,0 +1,39 @@
+name=glib-networking
+version=2.90.0
+release=1
+summary="GIO network and TLS modules - without this, GIO has no TLS backend at all"
+homepage=https://gitlab.gnome.org/GNOME/glib-networking
+license="LGPL-2.1-or-later"
+watch=index:https://download.gnome.org/sources/glib-networking/2.90/
+
+sources=(https://download.gnome.org/sources/glib-networking/2.90/glib-networking-${version}.tar.xz)
+sha256=(83a75e3d9c36b66ee86d3281c2fc997816101968a5126ba322b2acb9a74dd8c0)
+
+# Installs the gnutls module into /usr/lib/gio/modules, which is what makes
+# GTlsBackend work process-wide. libsoup checks for a TLS backend at configure
+# time (its tls_check option), so this has to be installed BEFORE libsoup.
+#
+# libproxy and gnome_proxy are both off: libproxy is not packaged here and
+# gnome_proxy wants gsettings-desktop-schemas and a GNOME session, which i3
+# is not. environment_proxy is the documented substitute - it reads
+# http_proxy/https_proxy from the environment.
+#
+# options=(nodev) because this package is three loadable GIO modules and a
+# couple of helper binaries: there is deliberately no public library, so there
+# are no headers and no .pc file for Minerva's lint to find.
+options=(nodev)
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dgnutls=enabled \
+        -Dopenssl=disabled \
+        -Dlibproxy=disabled \
+        -Dgnome_proxy=disabled \
+        -Denvironment_proxy=enabled \
+        -Dtests=false -Dinstalled_tests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

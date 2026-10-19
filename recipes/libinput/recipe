@@ -1,0 +1,23 @@
+name=libinput
+version=1.32.0
+release=1
+summary="Input device handling for Wayland compositors"
+homepage=https://www.freedesktop.org/wiki/Software/libinput/
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/libinput/libinput/-/archive/${version}/libinput-${version}.tar.gz)
+watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/libinput%2Flibinput/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
+
+# documentation needs sphinx and doxygen; debug-gui needs GTK4, which is not
+# installed; libwacom is for drawing tablets and pulls its own stack.
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Ddocumentation=false -Dtests=false \
+        -Ddebug-gui=false -Dlibwacom=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

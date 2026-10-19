@@ -1,0 +1,28 @@
+name=hwdata
+version=0.412
+release=1
+summary="Hardware identification databases (pnp.ids, pci.ids, usb.ids)"
+homepage=https://github.com/vcrhonek/hwdata
+license="GPL-2.0-or-later"
+
+sources=(https://github.com/vcrhonek/hwdata/archive/refs/tags/v${version}.tar.gz)
+sha256=(f0c64cd7e31d70a5fb3a52e53ab50a61e74c0421a6381eaa45114eec3bde5fe7)
+watch=github:vcrhonek/hwdata
+
+# Data only, no compiler involved. libdisplay-info reads pnp.ids from here to
+# turn a monitor's three-letter vendor code into a name.
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --libdir=/usr/lib --datadir=/usr/share
+}
+
+stage() {
+    cd $name-$version
+    make install DESTDIR="$STAGE"
+
+    # pciutils already owns /usr/share/hwdata/pci.ids on this system. Two
+    # packages cannot own one path, and --force would leave pciutils
+    # permanently failing verify for a file it no longer controls. We need
+    # pnp.ids (for libdisplay-info); pci.ids is not ours to take.
+    rm -f "$STAGE/usr/share/hwdata/pci.ids"
+}

@@ -1,0 +1,19 @@
+name=glslang
+version=16.6.0
+release=1
+summary="glslang"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/KhronosGroup/glslang/archive/refs/tags/${version}.tar.gz)
+watch=github:KhronosGroup/glslang
+
+
+build() {
+    cmake -S "glslang-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DENABLE_OPT=OFF -DBUILD_TESTING=OFF -DGLSLANG_TESTS=OFF;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

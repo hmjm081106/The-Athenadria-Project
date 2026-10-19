@@ -1,0 +1,26 @@
+name=wireguard-go
+version=0.0.20250522
+release=1
+summary="Userspace WireGuard implementation, used because this kernel has no CONFIG_WIREGUARD"
+homepage=https://git.zx2c4.com/wireguard-go/
+license="MIT"
+
+sources=(https://git.zx2c4.com/wireguard-go/snapshot/wireguard-go-${version}.tar.xz)
+watch=index:https://git.zx2c4.com/wireguard-go/refs/tags
+
+# wg-quick creates the interface with "ip link add ... type wireguard" and, when
+# that fails, falls back to $WG_QUICK_USERSPACE_IMPLEMENTATION. Enabling
+# CONFIG_WIREGUARD=m here is not possible without also rebuilding the kernel
+# image: udp_tunnel.ko then needs udp_tunnel_update_gro_rcv/_lookup, which are
+# only compiled into vmlinux when CONFIG_NET_UDP_TUNNEL is set at build time.
+build() {
+    cd wireguard-go-$version
+    export PATH=/opt/go/bin:$PATH
+    export GOPATH="$PWD/.gopath" GOCACHE="$PWD/.gocache" GOFLAGS=-mod=mod
+    make
+}
+
+stage() {
+    cd wireguard-go-$version
+    install -Dm755 wireguard-go "$STAGE/usr/bin/wireguard-go"
+}

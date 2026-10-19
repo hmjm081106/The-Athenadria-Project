@@ -1,0 +1,22 @@
+name=i3lock-color
+version=2.13.c.5
+release=1
+summary="i3lock-color"
+homepage=https://github.com/Raymo111/i3lock-color
+license="custom"
+
+sources=(https://codeload.github.com/Raymo111/i3lock-color/tar.gz/refs/tags/${version})
+watch=github:Raymo111/i3lock-color
+
+
+build() {
+    cd i3lock-color-${version};
+    autoreconf -fi;
+    ./configure --prefix=/usr --sysconfdir=/etc;
+    make -j8
+}
+
+stage() {
+    cd i3lock-color-${version};
+    make DESTDIR="$STAGE" install
+}

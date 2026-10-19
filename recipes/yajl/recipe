@@ -1,0 +1,43 @@
+name=yajl
+version=2.1.0
+release=1
+summary="Yet Another JSON Library"
+homepage=https://github.com/lloyd/yajl
+license="ISC"
+
+sources=(https://github.com/lloyd/yajl/archive/refs/tags/${version}.tar.gz)
+watch=github:lloyd/yajl
+
+
+build() {
+    cd yajl-$version;
+    sed -e "s/\${YAJL_MAJOR}/2/" -e "s/\${YAJL_MINOR}/1/" -e "s/\${YAJL_MICRO}/0/" src/api/yajl_version.h.cmake > src/api/yajl_version.h;
+    mkdir -p build/yajl;
+    cp src/api/*.h build/yajl/;
+    gcc -fPIC -Isrc -Ibuild -c src/*.c;
+    gcc -shared -Wl,-soname,libyajl.so.2 -o libyajl.so.2.1.0 *.o;
+    ar rcs libyajl.a *.o
+}
+
+stage() {
+    cd yajl-$version;
+    install -Dm755 libyajl.so.2.1.0 "$STAGE/usr/lib/libyajl.so.2.1.0";
+    ln -s libyajl.so.2.1.0 "$STAGE/usr/lib/libyajl.so.2";
+    ln -s libyajl.so.2.1.0 "$STAGE/usr/lib/libyajl.so";
+    install -Dm644 libyajl.a "$STAGE/usr/lib/libyajl.a";
+    install -d "$STAGE/usr/include/yajl";
+    install -m644 build/yajl/*.h "$STAGE/usr/include/yajl/";
+    install -d "$STAGE/usr/lib/pkgconfig";
+    cat > "$STAGE/usr/lib/pkgconfig/yajl.pc" <<PC
+prefix=/usr
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: yajl
+Description: Yet Another JSON Library
+Version: ${version}
+Libs: -L\${libdir} -lyajl
+Cflags: -I\${includedir}
+PC
+
+}

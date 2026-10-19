@@ -1,0 +1,21 @@
+name=ffmpeg
+version=9.0.2
+release=1
+summary="Complete solution to record, convert and stream audio and video"
+homepage=https://ffmpeg.org/
+license="GPL-3.0-or-later"
+
+sources=(https://ffmpeg.org/releases/ffmpeg-${version}.tar.xz)
+watch=index:https://ffmpeg.org/releases/
+
+
+build() {
+    cd "$name-$version";
+    ./configure --prefix=/usr --enable-shared --disable-static --enable-gpl --enable-version3 --enable-libx264 --enable-libopus --enable-zlib --enable-libdrm --disable-debug --disable-doc;
+    make -j$(nproc)
+}
+
+stage() {
+    cd "$name-$version";
+    make DESTDIR="$STAGE" install
+}

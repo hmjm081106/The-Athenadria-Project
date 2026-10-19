@@ -1,0 +1,19 @@
+name=pugixml
+version=1.16
+release=1
+summary="pugixml"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/zeux/pugixml/releases/download/v${version}/pugixml-${version}.tar.gz)
+watch=github:zeux/pugixml
+
+
+build() {
+    cmake -S "pugixml-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

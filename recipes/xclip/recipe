@@ -1,0 +1,22 @@
+name=xclip
+version=0.13
+release=1
+summary="xclip"
+homepage=https://github.com/astrand/xclip
+license="custom"
+
+sources=(https://codeload.github.com/astrand/xclip/tar.gz/refs/tags/${version})
+watch=github:astrand/xclip
+
+
+build() {
+    cd xclip-${version};
+    autoreconf -fi;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd xclip-${version};
+    make DESTDIR="$STAGE" install
+}

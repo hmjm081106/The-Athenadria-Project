@@ -1,0 +1,19 @@
+name=libdrm
+version=2.4.134
+release=1
+summary="libdrm"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://dri.freedesktop.org/libdrm/libdrm-${version}.tar.xz)
+watch=index:https://dri.freedesktop.org/libdrm/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dudev=true -Dvalgrind=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

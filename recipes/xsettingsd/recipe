@@ -1,0 +1,23 @@
+name=xsettingsd
+version=1.0.2
+release=1
+summary="Lightweight XSETTINGS daemon: lets a running GTK app change theme without restarting"
+homepage=https://github.com/derat/xsettingsd
+license="BSD-3-Clause"
+
+sources=(https://github.com/derat/xsettingsd/archive/refs/tags/v${version}.tar.gz)
+watch=index:https://github.com/derat/xsettingsd/releases
+
+# Without an XSETTINGS manager, GTK reads its theme once at startup, so a
+# day/night swap could never reach an already-open Firefox. xsettingsd rereads
+# its config on SIGHUP and pushes the change to every connected client.
+build() {
+    cd xsettingsd-$version
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+    cmake --build build
+}
+
+stage() {
+    cd xsettingsd-$version
+    DESTDIR="$STAGE" cmake --install build
+}

@@ -1,0 +1,19 @@
+name=qtbase
+version=6.8.4
+release=1
+summary="qtbase"
+homepage=https://qt.io
+license="custom"
+
+sources=(https://download.qt.io/official_releases/qt/6.8/${version}/submodules/qtbase-everywhere-opensource-src-${version}.tar.xz)
+watch=index:https://download.qt.io/official_releases/qt/6.8/6.8.4/submodules/
+
+
+build() {
+    cmake -S qtbase-everywhere-src-${version} -B build -GNinja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DFEATURE_dbus=ON -DFEATURE_sql=OFF -DFEATURE_testlib=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DFEATURE_pch=ON;
+    cmake --build build --parallel 8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

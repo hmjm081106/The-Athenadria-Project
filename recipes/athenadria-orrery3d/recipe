@@ -1,0 +1,68 @@
+name=athenadria-orrery3d
+version=0.1
+release=3
+summary="The solar system in 3D, from Athenadria's own ephemeris"
+homepage=https://athenadria.local
+license="MIT"
+
+# This package installs into /usr/local on purpose. It is one of Athenadria's
+# own tools, not part of the packaged base, and /usr/local is where this
+# system keeps the software it wrote itself. Declaring that here lets
+# minerva's build lint go on rejecting the real defect - a build that ignored
+# --prefix=/usr and landed in /usr/local by accident - while letting the
+# deliberate case through. See _lint() in /usr/lib/minerva/build.py.
+options=(local)
+
+# Positions come from src/kepler.rs, a transcription of
+# /usr/local/lib/athenadria/orrery.py (athenadria-orrery). verify-kepler.py
+# proves they agree - 54 positions spanning 1900-2100, worst disagreement
+# 4.9e-13 AU, about 0.07 mm. Run it after touching either side.
+#
+# The textures are generated, not photographed: no licences and no external
+# host to rot. make_textures.py is shipped so they can be regenerated.
+# Earth's continents are therefore invented, which is the one honest loss.
+_src=/var/lib/minerva/recipes/athenadria-orrery3d/src
+
+stage() {
+    install -Dm755 "$_src/orrery3d" "$STAGE/usr/local/bin/orrery3d"
+    install -d "$STAGE/usr/local/share/orrery3d/textures"
+    install -m644 "$_src/textures/"*.png "$STAGE/usr/local/share/orrery3d/textures/"
+    install -Dm755 "$_src/make_textures.py" \
+        "$STAGE/usr/local/share/orrery3d/make_textures.py"
+    install -Dm755 "$_src/make_rings.py" \
+        "$STAGE/usr/local/share/orrery3d/make_rings.py"
+    [ -f "$_src/verify-kepler.py" ] && install -Dm755 "$_src/verify-kepler.py" \
+        "$STAGE/usr/local/share/orrery3d/verify-kepler.py"
+
+    install -Dm644 /dev/stdin "$STAGE/usr/share/applications/orrery3d.desktop" <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=Orrery 3D
+GenericName=Solar System
+Comment=The solar system in real time, from Athenadria's own ephemeris
+Exec=orrery3d
+Icon=orrery3d
+Terminal=false
+Categories=Education;Science;Astronomy;
+Keywords=planets;orbit;solar;system;astronomy;space;
+StartupNotify=true
+DESK
+
+    _ic=/var/lib/minerva/recipes/_icons/night
+    install -Dm644 "$_ic/scalable/orrery3d.svg" \
+        "$STAGE/usr/share/icons/hicolor/scalable/apps/orrery3d.svg"
+    for s in 16 22 24 32 48 64 128 256 512; do
+        install -Dm644 "$_ic/${s}x${s}/orrery3d.png" \
+            "$STAGE/usr/share/icons/hicolor/${s}x${s}/apps/orrery3d.png"
+    done
+
+    # The SOURCE travels with the package, not just the binary. A recipe that
+    # installs a prebuilt executable can reinstall it but can never rebuild or
+    # change it - and everything else on this system is built from source that
+    # is kept. 68 KB of Rust against a 112 MB binary is not a cost worth
+    # arguing about.
+    install -d "$STAGE/usr/local/share/orrery3d/source/src"
+    install -m644 "$_src/source/src/"*.rs "$STAGE/usr/local/share/orrery3d/source/src/"
+    install -m644 "$_src/source/Cargo.toml" "$STAGE/usr/local/share/orrery3d/source/Cargo.toml"
+    true
+}

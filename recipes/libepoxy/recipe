@@ -1,0 +1,19 @@
+name=libepoxy
+version=1.5.10
+release=1
+summary="libepoxy"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://codeload.github.com/anholt/libepoxy/tar.gz/refs/tags/${version})
+watch=github:anholt/libepoxy
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Degl=yes -Dglx=yes -Dx11=true;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

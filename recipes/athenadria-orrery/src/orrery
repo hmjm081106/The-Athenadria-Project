@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""orrery - where the planets are, and where they are going.
+
+    orrery                  all nine, one line each
+    orrery mars             everything about one planet, moons included
+    orrery mars --on 2027-02-06
+    orrery --on +90         ninety days from now
+    orrery --json           machine-readable, for the bar or a script
+    orrery --self-test      check the arithmetic
+
+Dates are JULIAN, written YYYY-MM-DD, or +N / -N days from now.
+On Athenadria the Julian date is the date; `jdate --greg` converts if needed.
+"""
+
+import argparse
+import datetime
+import json
+import math
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+import orrery as O                                            # noqa: E402
+
+# The Julian date layer, if it is installed. Athenadria keeps Julian as the
+# calendar and Gregorian as a lookup, so show both when we can.
+try:
+    import jlib
+    HAVE_JLIB = True
+except ImportError:
+    HAVE_JLIB = False
+
+try:
+    import solar
+    HAVE_SOLAR = True
+except Exception:
+    HAVE_SOLAR = False
+
+
+def stamp(jd_utc):
+    """The header line.
+
+    NO GREGORIAN DATE. On Athenadria the Julian date is the date; Gregorian
+    is a lookup, not something to display. Clock time and solar time are
+    times of day, not calendars, so both belong here - the sundial reading
+    is the one the sky actually agrees with.
+    """
+    loc = datetime.datetime.fromtimestamp((jd_utc - 2440587.5) * 86400.0)
+    bits = []
+    if HAVE_JLIB:
+        bits.append(jlib.JDate.from_gregorian(loc.year, loc.month, loc.day).long())
+    bits.append(f"{loc:%H:%M} {loc.astimezone():%Z}")
+    if HAVE_SOLAR:
+        try:
+            st = solar.solar_now(loc.timestamp())
+            if st:
+                bits.append(f"sundial {st['hh']:02d}:{st['mm']:02d}")
+        except Exception:
+            pass
+    bits.append(f"JD {jd_utc:.3f}")
+    return "   \u00b7   ".join(bits)
+
+# Reclassified by the IAU in 2006. Still orbits the Sun, still ours - it just
+# shares its neighbourhood with thousands of other Kuiper Belt objects instead
+# of having cleared it, which is the criterion it fails.
+DWARF = {"Pluto"}
+
+SIGNS = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo",
+         "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"]
+
+# The traditional astronomical symbols. None of these live in JetBrainsMono
+# Nerd Font, so ~/.config/fontconfig/fonts.conf names DejaVu Sans Mono as the
+# fallback - without it fontconfig reaches for DejaVu Sans, which is
+# proportional, and every row with a symbol drifts out of the column grid.
+GLYPH = {"Mercury": "\u263f", "Venus": "\u2640", "Earth": "\u2641",
+         "Mars": "\u2642", "Jupiter": "\u2643", "Saturn": "\u2644",
+         "Uranus": "\u2645", "Neptune": "\u2646", "Pluto": "\u2647"}
+
+# Two sets of planet colours, and the rice decides which.
+#
+# The first version of this used one set, picked against a dark background.
+# A screenshot on the day rice showed why that fails: Saturn's straw-yellow on
+# cream was almost invisible. So there is a day version and a night version of
+# every planet, and they are mixed by exactly the same t the rest of the
+# desktop uses.
+#
+# NIGHT: bright and light, to sit on deep lapis.
+# DAY:   dark and saturated, to sit on gold and cream.
+RGB_NIGHT = {"Mercury": (140, 140, 140), "Venus": (232, 201, 125),
+             "Earth": (91, 155, 213), "Mars": (193, 68, 14),
+             "Jupiter": (216, 164, 127), "Saturn": (227, 217, 162),
+             "Uranus": (163, 228, 232), "Neptune": (65, 102, 213),
+             "Pluto": (160, 128, 96)}
+RGB_DAY = {"Mercury": (88, 88, 94), "Venus": (150, 105, 20),
+           "Earth": (25, 75, 150), "Mars": (150, 45, 10),
+           "Jupiter": (138, 84, 44), "Saturn": (134, 110, 38),
+           "Uranus": (20, 108, 120), "Neptune": (35, 60, 160),
+           "Pluto": (108, 78, 54)}
+
+PALETTE = os.path.expanduser("~/.config/polybar/scripts/palette.sh")
+
+
+def _theme_t():
+    """0 = full day palette, 1000 = full night. Ask palette.sh rather than
+    working it out again here.
+
+    palette.sh is the single definition of where the desktop is in its
+    day/night drift - it handles the smoothstep ramp, real sunrise and sunset
+    from the athenadria-sun cache, and the ATHENADRIA_CIRCADIAN override. A
+    second implementation in Python would silently disagree with the bar the
+    first time either changed. One bash call per run is affordable here; the
+    bar sources this file several times a minute and could not.
+    """
+    try:
+        out = subprocess.run(["bash", "-c", f'source "{PALETTE}" >/dev/null 2>&1; echo "$C_T"'],
+                             capture_output=True, text=True, timeout=5)
+        t = int(out.stdout.strip())
+        return max(0, min(1000, t))
+    except Exception:
+        return 1000          # no palette: assume night, the safer default on
+                             # a terminal we know nothing about
+
+
+THEME_T = _theme_t()
+USE_COLOUR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def tint(text, planet):
+    """Colour text in a planet's own colour, mixed for the current theme."""
+    if not USE_COLOUR:
+        return text
+    d, n = RGB_DAY[planet], RGB_NIGHT[planet]
+    r, g, b = (d[i] + (n[i] - d[i]) * THEME_T // 1000 for i in range(3))
+    return f"\033[38;2;{r};{g};{b}m{text}\033[0m"
+
+
+def sign_of(lon):
+    """Tropical zodiac sign - 30-degree slices from the March equinox.
+
+    This is the SIGN, not the IAU constellation. They drifted apart because
+    of the same precession handled in orrery.py: the signs were named when
+    they lined up, about two thousand years ago, and the sky has moved since.
+    """
+    i = int(lon // 30) % 12
+    return f"{SIGNS[i]} {lon % 30:.1f}°"
+
+
+def parse_when(text):
+    if not text:
+        return O.jd_now()
+    if text[0] in "+-":
+        return O.jd_now() + float(text)
+    # A date typed here is a JULIAN date, like everywhere else on this system.
+    y, m, dd = (int(x) for x in text.split("-"))
+    if HAVE_JLIB:
+        jdn = jlib.julian_to_jdn(y, m, dd)
+        return jdn - 0.5 + 0.5          # midday of that Julian day
+    d = datetime.date(y, m, dd)         # no jlib: fall back to plain parsing
+    return O.jd_from_unix(datetime.datetime(
+        d.year, d.month, d.day, 12, tzinfo=datetime.timezone.utc).timestamp())
+
+
+def fmt_days(d):
+    if d < 90:
+        return f"{d:.0f} days"
+    if d < 800:
+        return f"{d / 30.44:.1f} months"
+    return f"{d / 365.25:.1f} years"
+
+
+def fmt_dist(au):
+    """AU is the natural unit for orbits - one AU is Earth's own distance from
+    the Sun - but it hides how big these numbers really are, so show both."""
+    km = au * O.AU_KM
+    mi = km * 0.621371
+    if km < 1e6:
+        return f"{au:.4f} AU   {km:,.0f} km   {mi:,.0f} miles"
+    if km < 1e9:
+        return f"{au:.4f} AU   {km / 1e6:,.1f} million km   {mi / 1e6:,.1f} million miles"
+    return f"{au:.4f} AU   {km / 1e9:,.2f} billion km   {mi / 1e9:,.2f} billion miles"
+
+
+def fmt_short(au):
+    """Compact form for the table: AU plus km at a readable magnitude."""
+    km = au * O.AU_KM
+    if km < 1e6:
+        return f"{au:>7.3f} AU {km:>8,.0f} km"
+    if km < 1e9:
+        return f"{au:>7.3f} AU {km / 1e6:>7,.1f}M km"
+    return f"{au:>7.3f} AU {km / 1e9:>7,.2f}B km"
+
+
+def one_line(c):
+    retro = "R" if c["retrograde"] else " "
+    close = " " if c["name"] == "Earth" else ("→" if c["closing_on_earth"] else "←")
+    mag = "     —" if math.isnan(c["magnitude"]) else f"{c['magnitude']:>6.1f}"
+    tag = tint(f"{GLYPH[c['name']]} {c['name']:<8}", c["name"])
+    kind = "dwarf" if c["name"] in DWARF else ""
+    return (f"  {tag} "
+            f"{fmt_short(c['sun_dist_au'])}   "
+            f"{fmt_short(c['earth_dist_au'])} {close} "
+            f"{c['speed_kms']:>6.2f} km/s {mag}  "
+            f"{O.MOON_COUNTS.get(c['name'], 0):>4}  {retro} {kind}")
+
+
+def detail(c, jd_utc):
+    n = c["name"]
+    w = 26
+    def row(k, v):
+        print(f"  {k:<{w}} {v}")
+
+    label = n.upper() + ("   (dwarf planet)" if n in DWARF else "")
+    print(f"\n  {tint(GLYPH[n] + '  ' + label, n)}")
+    print(f"  {stamp(jd_utc)}")
+    print("  " + "─" * 62)
+
+    print("\n  THE ORBIT IT IS ON")
+    row("semi-major axis", f"{c['a']:.6f} AU")
+    row("eccentricity", f"{c['e']:.6f}"
+        + ("   (near-circular)" if c["e"] < 0.02 else
+           "   (noticeably elliptical)" if c["e"] > 0.09 else ""))
+    row("inclination", f"{c['I']:.3f}° to Earth's orbital plane")
+    row("closest to Sun", fmt_dist(c["perihelion_au"]))
+    row("farthest from Sun", fmt_dist(c["aphelion_au"]))
+    row("one lap takes", f"{fmt_days(c['period_days'])}"
+        + (f"  ({c['period_days']:,.1f} days)" if c["period_days"] > 800 else ""))
+
+    print("\n  WHERE IT IS NOW")
+    row("distance from Sun", fmt_dist(c["sun_dist_au"]))
+    row("distance from Earth", fmt_dist(c["earth_dist_au"]))
+    row("light travel time", f"{c['light_minutes']:.1f} minutes"
+        if c["light_minutes"] < 120 else f"{c['light_minutes'] / 60:.1f} hours")
+    row("heliocentric longitude", f"{c['helio_lon']:.2f}°   {sign_of(c['helio_lon'])}")
+    if n != "Earth":
+        row("seen from Earth, in", sign_of(c["earth_lon"]))
+    row("fraction of orbit done", f"{c['orbit_fraction'] * 100:.1f}%")
+
+    print("\n  ITS COURSE")
+    row("orbital speed", f"{c['speed_kms']:.3f} km/s"
+        f"   ({c['speed_kms'] * 3600:,.0f} km/h)")
+    row("moving", "outward, climbing away from the Sun" if c["climbing"]
+        else "inward, falling toward the Sun")
+    row("next perihelion", f"in {fmt_days(c['days_to_perihelion'])}")
+    row("next aphelion", f"in {fmt_days(c['days_to_aphelion'])}")
+    if n != "Earth":
+        row("relative to Earth",
+            f"closing, {abs(c['earth_gap_change_au_day']) * O.AU_KM:,.0f} km/day"
+            if c["closing_on_earth"] else
+            f"receding, {abs(c['earth_gap_change_au_day']) * O.AU_KM:,.0f} km/day")
+        row("apparent motion",
+            f"RETROGRADE, {abs(c['apparent_rate_deg_day']):.4f}°/day backwards"
+            if c["retrograde"] else
+            f"prograde, {c['apparent_rate_deg_day']:.4f}°/day forwards")
+
+    if n != "Earth":
+        print("\n  HOW IT LOOKS FROM HERE")
+        e = c["elongation"]
+        if abs(e) < 10:
+            where = "lost in the Sun's glare"
+        elif abs(e) > 170:
+            where = "at opposition - up all night, best viewing"
+        elif e > 0:
+            where = f"{abs(e):.0f}° east of the Sun - evening sky, after sunset"
+        else:
+            where = f"{abs(e):.0f}° west of the Sun - morning sky, before dawn"
+        row("elongation", f"{e:+.1f}°   {where}")
+        row("illuminated", f"{c['illuminated'] * 100:.1f}%")
+        row("apparent size", f"{c['apparent_arcsec']:.1f} arcsec")
+        # (moons go below, after the appearance block)
+        if math.isnan(c["magnitude"]):
+            row("brightness", "not meaningful - too close to the Sun to be seen")
+        else:
+            row("brightness", f"magnitude {c['magnitude']:.1f}"
+                + ("   (naked eye)" if c["magnitude"] < 6 else "   (needs a telescope)")
+                + ("   [rings not modelled]" if n == "Saturn" else ""))
+    # ---- Jupiter's moons tonight ---------------------------------------
+    if n == "Jupiter":
+        g = O.galilean_positions(O.jd_to_tt(jd_utc))
+        print("\n  GALILEAN MOONS RIGHT NOW")
+        print("    computed, and checked against JPL Horizons to 2 arcsec")
+        widest = max(abs(m["offset_arcsec"]) for m in g) or 1.0
+        HALF = 28
+        line = [" "] * (2 * HALF + 1)
+        line[HALF] = "O"                       # Jupiter
+        marks = {}
+        for m in sorted(g, key=lambda m: abs(m["offset_arcsec"])):
+            col = HALF + int(round(m["offset_arcsec"] / widest * HALF))
+            col = max(0, min(2 * HALF, col))
+            while line[col] != " " and col < 2 * HALF:
+                col += 1                       # never hide one moon behind another
+            line[col] = m["name"][0]
+            marks[m["name"][0]] = m["name"]
+        print()
+        print("      west " + "".join(line) + " east")
+        print("           " + " " * HALF + "^ Jupiter")
+        print()
+        for m in g:
+            where = ("crossing or behind the disc" if m["against_disc"]
+                     else f"{abs(m['offset_arcsec']):.0f}\" {m['side']}")
+            print(f"      {m['name'][0]}  {m['name']:<9} {where}")
+        print("\n    east-west only: the north-south part needs a rotation this")
+        print("    could not verify, so it is left out rather than guessed.")
+
+    # ---- moons ----------------------------------------------------------
+    total = O.MOON_COUNTS.get(n, 0)
+    listed = O.moons(n, O.jd_to_tt(jd_utc))
+    print(f"\n  MOONS")
+    if total == 0:
+        row("confirmed moons", "none")
+    else:
+        row("confirmed moons", f"{total}"
+            + (f"   (as of {O.MOON_COUNT_ASOF}; surveys keep finding more)"
+               if total > 10 else ""))
+        if listed:
+            shown = "the largest" if total > len(listed) else "all of them"
+            print(f"\n    {shown}, widest apparent gap first:")
+            print(f"      {'moon':<10} {'across':>8}  {'orbit':>12}  {'lap':>9}  "
+                  f"{'appears':>8} {'mag':>6}  what shows it")
+            for m in listed:
+                mg = "  --" if math.isnan(m["magnitude"]) else f"{m['magnitude']:>5.1f}"
+                print(f"      {m['name']:<10} {m['diameter_km']:>6,.0f} km  "
+                      f"{m['orbit_km']:>9,.0f} km  {m['period_days']:>6.2f} d  "
+                      f"{m['max_sep_arcsec']:>6.1f}\" {mg}  "
+                      f"{O.optics_for(m['max_sep_arcsec'], m['magnitude'])}")
+            print(f"\n    {'appears':<9} = widest gap possible at today's distance. The moon")
+            print(f"    {'':<9}   swings in to zero and out again, so tonight is somewhere")
+            print(f"    {'':<9}   between. {'mag':<4} is brightness at today's distance, so it")
+            print(f"    {'':<9}   is dimmer than the figures books quote at opposition.")
+            for m in listed:
+                if m["note"]:
+                    print(f"    {m['name']:<10} {m['note']}")
+    print()
+
+
+def main():
+    ap = argparse.ArgumentParser(add_help=False)
+    ap.add_argument("planet", nargs="?")
+    ap.add_argument("--on", "-o", default=None)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--help", "-h", action="store_true")
+    a = ap.parse_args()
+
+    if a.help:
+        print(__doc__)
+        return 0
+    if a.self_test:
+        return O._self_test()
+
+    jd_utc = parse_when(a.on)
+    jd_tt = O.jd_to_tt(jd_utc)
+
+    names = O.ORDER
+    if a.planet:
+        match = [n for n in O.ORDER if n.lower().startswith(a.planet.lower())]
+        if not match:
+            print(f"orrery: no planet called {a.planet!r}. "
+                  f"Try one of: {', '.join(O.ORDER)}", file=sys.stderr)
+            return 2
+        names = match
+
+    courses = [O.course(n, jd_tt) for n in names]
+
+    if a.json:
+        print(json.dumps({c["name"]: c for c in courses}, indent=2, default=str))
+        return 0
+
+    if len(courses) == 1:
+        detail(courses[0], jd_utc)
+    else:
+        print(f"\n  {stamp(jd_utc)}\n")
+        print(f"  {'':<11}{'from the Sun':^21}  {'from Earth':^23} "
+              f"{'speed':>11}  {'mag':>5} {'moons':>5}")
+        print("  " + "─" * 92)
+        for c in courses:
+            print(one_line(c))
+        print("\n  \u2192 closing on Earth   \u2190 receding   R retrograde   "
+              "dwarf = dwarf planet\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

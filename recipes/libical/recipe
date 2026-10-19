@@ -1,0 +1,20 @@
+name=libical
+version=4.0.6
+release=1
+summary="libical"
+homepage=https://libical.github.io/libical/
+license="custom"
+
+sources=(https://codeload.github.com/libical/libical/tar.gz/refs/tags/v${version})
+sha256=(2e3729cb69c282d3bb17a8d2b198af6e4bc7502fd3621c9adf573921fe9dceb0)
+watch=github:libical/libical
+
+
+build() {
+    cmake -S libical-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DLIBICAL_STATIC=false -DLIBICAL_JAVA_BINDINGS=false -DLIBICAL_CXX_BINDINGS=false -DICAL_BUILD_DOCS=false -DICAL_GLIB=false -DLIBICAL_GOBJECT_INTROSPECTION=False -DWITH_CXX_BINDINGS=false;
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

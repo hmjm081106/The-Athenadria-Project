@@ -1,0 +1,30 @@
+name=hyphen
+version=2.8.8
+release=1
+summary="Hyphenation library - WebKitGTK's CSS hyphenation (USE_LIBHYPHEN)"
+homepage=https://github.com/hunspell/hyphen
+license="GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1"
+
+sources=(https://downloads.sourceforge.net/project/hunspell/Hyphen/2.8/hyphen-${version}.tar.gz)
+sha256=(304636d4eccd81a14b6914d07b84c79ebb815288c76fe027b9ebff6ff24d5705)
+
+# USE_LIBHYPHEN defaults ON in OptionsGTK.cmake with a FATAL_ERROR behind it,
+# so like libsecret this blocks WebKit's configure. It implements CSS
+# `hyphens: auto`. FindHyphen.cmake looks for hyphen.h and a library named
+# either hyphen or hnj.
+#
+# --disable-static so only the shared library is installed; the hyphenation
+# pattern files are separate data packages upstream and none are installed
+# here, so hyphenation will be available but have no dictionaries to work
+# from until one is added.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --disable-static
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

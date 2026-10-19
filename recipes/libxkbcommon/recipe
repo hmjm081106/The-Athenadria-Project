@@ -1,0 +1,19 @@
+name=libxkbcommon
+version=1.13.2
+release=1
+summary="libxkbcommon"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-${version}.tar.gz)
+watch=github:xkbcommon/libxkbcommon
+
+
+build() {
+    meson setup libxkbcommon-xkbcommon-$version build --prefix=/usr --buildtype=release -Denable-docs=false -Denable-wayland=false -Denable-tools=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

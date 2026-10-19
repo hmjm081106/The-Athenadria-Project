@@ -1,0 +1,19 @@
+name=qttools
+version=6.8.4
+release=1
+summary="qttools"
+homepage=https://qt.io
+license="custom"
+
+sources=(https://download.qt.io/official_releases/qt/6.8/${version}/submodules/qttools-everywhere-opensource-src-${version}.tar.xz)
+watch=index:https://download.qt.io/official_releases/qt/6.8/6.8.4/submodules/
+
+
+build() {
+    cmake -S qttools-everywhere-src-${version} -B build -GNinja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DFEATURE_assistant=OFF -DFEATURE_qtdiag=OFF -DFEATURE_qtplugininfo=OFF -DFEATURE_designer=OFF -DFEATURE_pixeltool=OFF -DFEATURE_distancefieldgenerator=OFF -DFEATURE_pkg_config=ON;
+    cmake --build build --parallel 8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

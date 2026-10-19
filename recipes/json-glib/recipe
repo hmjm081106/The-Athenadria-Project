@@ -1,0 +1,20 @@
+name=json-glib
+version=1.10.8
+release=1
+summary="json-glib"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/json-glib/1.10/json-glib-${version}.tar.xz)
+sha256=(55c5c141a564245b8f8fbe7698663c87a45a7333c2a2c56f06f811ab73b212dd)
+watch=index:https://download.gnome.org/sources/json-glib/1.10/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

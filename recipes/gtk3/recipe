@@ -1,0 +1,19 @@
+name=gtk3
+version=3.24.43
+release=1
+summary="gtk3"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/gtk+/3.24/gtk+-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/gtk+/3.24/
+
+
+build() {
+    meson setup gtk+-$version build --prefix=/usr --buildtype=release -Dwayland_backend=false -Dx11_backend=true -Dbroadway_backend=false -Dintrospection=false -Dman=false -Ddemos=false -Dexamples=false -Dtests=false -Dprint_backends=file -Dcloudproviders=false -Dcolord=no;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

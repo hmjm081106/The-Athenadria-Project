@@ -1,0 +1,31 @@
+name=tlp
+version=1.10.2
+release=1
+summary="Laptop power management: CPU, PCIe and radio power saving on battery"
+homepage=https://linrunner.de/tlp/
+license=GPL-2.0-or-later
+
+sources=(https://github.com/linrunner/TLP/archive/refs/tags/${version}.tar.gz)
+sha256=(a0b8bd8193d96853d2876c552b3b2bdf46bd1258fffc9ac598acc67eb73b56d5)
+watch=github:linrunner/TLP
+
+# Shell and udev only. install-tlp leaves out the NetworkManager dispatcher
+# hook (rdw) and tlp-pd, which needs polkit - neither exists here.
+needs_run=(perl)
+
+stage() {
+    cd "TLP-${version}"
+    make install-tlp DESTDIR="$STAGE" \
+        TLP_NO_INIT=1 TLP_WITH_ELOGIND=0 \
+        TLP_NO_ZSHCOMP=1 TLP_NO_FISHCOMP=1
+
+    # Athenadria overrides. The root filesystem can live on a USB stick, and
+    # USB autosuspend on the root device stalls or corrupts I/O, so it stays off.
+    install -Dm644 /dev/stdin "$STAGE/etc/tlp.d/10-athenadria.conf" <<'EOF'
+# Athenadria overrides for TLP. Files in /etc/tlp.d are read in name order and
+# override /etc/tlp.conf.
+
+# Root may be on a USB stick: never autosuspend USB devices.
+USB_AUTOSUSPEND=0
+EOF
+}

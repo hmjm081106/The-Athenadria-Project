@@ -1,0 +1,22 @@
+name=qrencode
+version=4.1.1
+release=1
+summary="qrencode"
+homepage=https://fukuchi.org/works/qrencode/
+license="custom"
+
+sources=(https://codeload.github.com/fukuchi/libqrencode/tar.gz/refs/tags/v${version})
+watch=github:fukuchi/libqrencode
+
+
+build() {
+    cd libqrencode-${version};
+    autoreconf -fi;
+    ./configure --prefix=/usr;
+    make -j4
+}
+
+stage() {
+    cd libqrencode-${version};
+    make DESTDIR="$STAGE" install
+}

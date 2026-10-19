@@ -1,0 +1,21 @@
+name=cmake
+version=4.4.4
+release=1
+summary="Cross-platform open-source make system"
+license="BSD"
+
+sources=(https://github.com/Kitware/CMake/releases/download/v${version}/cmake-${version}.tar.gz)
+sha256=(bd24c30d80a7744ae84b845ff080cc8453b06c622ef01066564108e9cefc44cf)
+watch=github:Kitware/CMake
+
+
+build() {
+    cd cmake-$version;
+    ./bootstrap --prefix=/usr --parallel=8 -- -DCMAKE_BUILD_TYPE:STRING=Release;
+    make
+}
+
+stage() {
+    cd cmake-$version;
+    make DESTDIR="$STAGE" install
+}

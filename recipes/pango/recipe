@@ -1,0 +1,19 @@
+name=pango
+version=1.56.4
+release=2
+summary="pango"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/pango/1.56/pango-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/pango/1.56/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dintrospection=enabled -Ddocumentation=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,27 @@
+name=alacritty
+version=0.17.0
+release=1
+summary="A cross-platform, GPU-accelerated terminal emulator"
+homepage=https://alacritty.org/
+license="Apache-2.0"
+
+sources=(https://github.com/alacritty/alacritty/archive/refs/tags/v${version}.tar.gz)
+watch=github:alacritty/alacritty
+
+
+build() {
+    cd alacritty-$version;
+    export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt;
+    cargo build --release -p alacritty
+}
+
+stage() {
+    cd alacritty-$version;
+    install -Dm755 target/release/alacritty "$STAGE/usr/bin/alacritty";
+    install -Dm644 extra/logo/alacritty-term.svg "$STAGE/usr/share/pixmaps/Alacritty.svg" 2> /dev/null || true;
+    install -Dm644 extra/alacritty.desktop "$STAGE/usr/share/applications/Alacritty.desktop" 2> /dev/null || true;
+    install -Dm644 extra/completions/_alacritty "$STAGE/usr/share/zsh/site-functions/_alacritty" 2> /dev/null || true;
+    install -d "$STAGE/usr/share/man/man1" "$STAGE/usr/share/man/man5";
+    find extra/man -iname '*.1' -exec install -Dm644 {} -t "$STAGE/usr/share/man/man1" \; 2> /dev/null || true;
+    find extra/man -iname '*.5' -exec install -Dm644 {} -t "$STAGE/usr/share/man/man5" \; 2> /dev/null || true
+}

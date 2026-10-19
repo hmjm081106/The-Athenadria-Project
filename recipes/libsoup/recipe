@@ -1,0 +1,38 @@
+name=libsoup
+version=3.8.0
+release=1
+summary="HTTP client/server library - WebKitGTK's network stack (Soup3, required)"
+homepage=https://libsoup.gnome.org/
+license="LGPL-2.1-or-later"
+watch=index:https://download.gnome.org/sources/libsoup/3.8/
+
+sources=(https://download.gnome.org/sources/libsoup/3.8/libsoup-${version}.tar.xz)
+sha256=(bbf08fa3e03a88c31a3d27a0d87cb422e9490f2d08e149211103df6d638a2238)
+
+# find_package(Soup3 3.0.0 REQUIRED) in OptionsGTK.cmake, so this is not
+# negotiable for WebKit. Needs glib >= 2.70; this system has 2.88.3.
+#
+# tls_check is left at its default (on) deliberately: it fails the build if
+# GIO has no TLS backend, which is exactly the mistake worth catching here.
+# glib-networking must be installed first.
+#
+# brotli and zstd decompression are both enabled - brotli arrives with the
+# woff2 chain and zstd is already on the system, and Content-Encoding: br is
+# common enough on the real web to matter.
+#
+# gssapi/ntlm are off: they are for enterprise auth nothing here uses.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Dbrotli=enabled -Dzstd=enabled \
+        -Dgssapi=disabled -Dntlm=disabled \
+        -Dvapi=disabled -Ddocs=disabled -Dsysprof=disabled \
+        -Dtests=false -Dinstalled_tests=false -Dautobahn=disabled \
+        -Dpkcs11_tests=disabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

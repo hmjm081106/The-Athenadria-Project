@@ -1,0 +1,20 @@
+name=spirv-llvm-translator
+version=23.1.2
+release=1
+summary="spirv-llvm-translator"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/KhronosGroup/SPIRV-LLVM-Translator/archive/refs/tags/v${version}.tar.gz)
+sha256=(b657254b5e0a2dda7914a8cb1eace467f22847d75d877b83829026c1452f827a)
+watch=github:KhronosGroup/SPIRV-LLVM-Translator
+
+
+build() {
+    cmake -S "SPIRV-LLVM-Translator-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DLLVM_DIR=/usr/lib/cmake/llvm -DBUILD_SHARED_LIBS=ON -DLLVM_SPIRV_BUILD_EXTERNAL=YES;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

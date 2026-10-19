@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Draw the record of how the desktop's colour tracked the daylight.
+
+~/.cache/athenadria/circadian.log gets a line every fifteen minutes from
+daynight.sh: Julian day, local time, t, and that day's sunrise and sunset. Run
+this after a few weeks and the shape of the year starts to show - the band of
+gold narrowing toward midwinter, the dawn and dusk edges sliding across the
+chart.
+
+Two charts, from the same lines. The heatmap is what the desktop ACTUALLY did,
+so it has holes in it wherever the machine was off. The daylight section is
+what the sun did, which is known for every recorded day whether the desktop
+was watching or not - the light band on the same true 24-hour axis, then the
+same band magnified, because 38 minutes of drift is only two and a half cells
+at quarter-hour resolution and the eye will not catch it.
+
+Dates are Julian, in and out: the axis is labelled in Julian days, because
+that is this system's calendar.
+"""
+import os
+import sys
+from collections import defaultdict
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+from jlib import DAYS, MONTHS, jdn_to_julian, weekday          # noqa: E402
+
+LOG = os.path.expanduser("~/.cache/athenadria/circadian.log")
+# t is 0 at full day and 1000 at full night; these are the ramp bands between.
+BLOCKS = [(0, 120, "\033[48;5;179m "), (120, 400, "\033[48;5;137m "),
+          (400, 700, "\033[48;5;60m "), (700, 900, "\033[48;5;24m "),
+          (900, 1001, "\033[48;5;17m ")]
+GOLD, LAPIS = "\033[48;5;179m ", "\033[48;5;17m "
+RESET = "\033[0m"
+CELLS = 96                      # quarter-hours in a day
+MAG_MIN = 3                     # minutes per cell in the magnified bar
+
+
+def cell(t):
+    for lo, hi, c in BLOCKS:
+        if lo <= t < hi:
+            return c
+    return BLOCKS[-1][2]
+
+
+def label(jdn):
+    # JDate has no from_jdn; jlib exposes the conversion directly
+    y, mo, da = jdn_to_julian(jdn)
+    return f"{DAYS[weekday(jdn)][:3]} {MONTHS[mo - 1][:3]} {da:2d}"
+
+
+def hhmm(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def hm(minutes):
+    return f"{minutes // 60:2d}h{minutes % 60:02d}m"
+
+
+def signed(n, unit=""):
+    return f"{n:+d}{unit}"
+
+
+def axis():
+    return "".join(f"{h:<4}" if h % 6 == 0 else "    "
+                   for h in range(0, 24))[:CELLS]
+
+
+def read_log():
+    """-> {jdn: {quarter: t}}, {jdn: (sunrise, sunset)}"""
+    days, sun = defaultdict(dict), {}
+    for line in open(LOG, encoding="utf-8"):
+        if line.startswith("#"):
+            continue
+        f = line.rstrip("\n").split("\t")
+        if len(f) < 3:
+            continue
+        try:
+            jdn, hhmm_s, t = int(f[0]), f[1], int(f[2])
+        except ValueError:
+            continue
+        hh, mm = (int(x) for x in hhmm_s.split(":"))
+        days[jdn][hh * 4 + mm // 15] = t          # 96 quarter-hours
+        if len(f) >= 5 and jdn not in sun:
+            try:
+                sun[jdn] = (int(f[3]), int(f[4]))
+            except ValueError:
+                pass
+    return days, sun
+
+
+def heatmap(days):
+    print(f"\n  {len(days)} day(s) recorded\n")
+    print("       " + axis())
+    for jdn in sorted(days):
+        row = "".join(cell(days[jdn][i]) if i in days[jdn] else " "
+                      for i in range(CELLS))
+        print(f"  {label(jdn):<12}{row}{RESET}")
+    print(f"\n  {BLOCKS[0][2]}{RESET} day   {BLOCKS[2][2]}{RESET} ramp   "
+          f"{BLOCKS[4][2]}{RESET} night   (blank: nothing logged)\n")
+
+
+def daylight(sun):
+    """The sun's own record: the light band, magnified, and the drift."""
+    if len(sun) < 2:
+        print("  DAYLIGHT needs two days with sunrise/sunset logged\n")
+        return
+    jdns = sorted(sun)
+    lengths = {j: sun[j][1] - sun[j][0] for j in jdns}
+    first, last = jdns[0], jdns[-1]
+    lo, hi = min(lengths.values()), max(lengths.values())
+    base = (lo // 10) * 10              # magnifier zero, a round number below lo
+    width = (hi - base) // MAG_MIN + 1
+
+    print("  DAYLIGHT - sunrise to sunset, on the same true 24-hour axis\n")
+    print("       " + axis())
+    for j in jdns:
+        rise, set_ = sun[j]
+        row = "".join(GOLD if rise <= i * 15 + 7 < set_ else LAPIS
+                      for i in range(CELLS))
+        print(f"  {label(j):<12}{row}{RESET}")
+
+    print(f"\n  MAGNIFIED - one cell = {MAG_MIN} min above a {hm(base)} baseline\n")
+    for j in jdns:
+        n = (lengths[j] - base) // MAG_MIN
+        delta = lengths[j] - lengths[first]
+        print(f"  {label(j):<12}{GOLD * n}{RESET}{' ' * (width - n)}  "
+              f"{hm(lengths[j])}  {signed(delta):>4}")
+
+    span = last - first
+    drift = lengths[last] - lengths[first]
+    rise_d = sun[last][0] - sun[first][0]
+    set_d = sun[last][1] - sun[first][1]
+    rate = drift / span if span else 0.0
+    print(f"\n  {hm(lengths[first])} -> {hm(lengths[last])}"
+          f"   {signed(drift)} min over {span} days   {rate:+.1f} min/day")
+    print(f"  sunrise  {hhmm(sun[first][0])} -> {hhmm(sun[last][0])} "
+          f"({signed(rise_d)})"
+          f"      sunset  {hhmm(sun[first][1])} -> {hhmm(sun[last][1])} "
+          f"({signed(set_d)})")
+    print(f"  jdn {first} -> {last}, {len(jdns)} day(s) with sun logged\n")
+
+
+def main():
+    if not os.path.exists(LOG):
+        print("no record yet - daynight.sh writes one line every 15 minutes")
+        return 1
+    days, sun = read_log()
+    if not days:
+        print("the record is empty so far")
+        return 1
+    heatmap(days)
+    daylight(sun)
+    return 0
+
+
+sys.exit(main())

@@ -1,0 +1,46 @@
+name=fluidsynth
+version=2.6.1
+release=1
+summary="Software synthesiser that plays MIDI using SoundFonts"
+homepage=https://www.fluidsynth.org
+license="LGPL-2.1"
+
+# Built for dosbox-staging, which needs it at build time: 0.83.0's
+# -Duse_fluidsynth=false gates the dependency lookup but not the sources, and
+# src/midi/private/fluidsynth.h has no #ifdef guard, so the header is required
+# whether the feature is wanted or not.
+#
+# CMAKE_INSTALL_LIBDIR=lib is not optional here: /usr/lib64 is a symlink to
+# /usr/lib, so without it CMake records the package files under /usr/lib64
+# while they physically land in /usr/lib - and then nothing owns them.
+#
+# Audio backends are off: nothing here plays sound through fluidsynth directly,
+# it is used as a library. alsa stays on because it costs nothing and the
+# system has it.
+sources=(https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v${version}.tar.gz)
+watch=github:FluidSynth/fluidsynth
+
+build() {
+    cd "fluidsynth-${version}";
+    cmake -S . -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DLIB_SUFFIX="" \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -Denable-alsa=ON \
+        -Denable-libsndfile=ON \
+        -Denable-jack=OFF \
+        -Denable-pulseaudio=OFF \
+        -Denable-portaudio=OFF \
+        -Denable-oss=OFF \
+        -Denable-dbus=OFF \
+        -Denable-readline=OFF \
+        -Denable-lash=OFF \
+        -Denable-systemd=OFF;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    cd "fluidsynth-${version}";
+    DESTDIR="${STAGE}" cmake --install build
+}

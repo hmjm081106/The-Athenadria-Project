@@ -1,0 +1,30 @@
+name=asio
+version=1.38.2
+release=1
+summary="Cross-platform C++ library for network and low-level I/O (header-only)"
+homepage=https://think-async.com/Asio/
+license="BSL"
+
+sources=(https://github.com/chriskohlhoff/asio/archive/refs/tags/asio-${version//./-}.tar.gz)
+watch=github:chriskohlhoff/asio
+
+
+stage() {
+    cd "asio-asio-${version//./-}/asio/include";
+    install -d "${STAGE}/usr/include";
+    cp -a asio.hpp asio "${STAGE}/usr/include/";
+    find "${STAGE}/usr/include/asio" -name 'Makefile*' -delete;
+    install -d "${STAGE}/usr/lib/pkgconfig";
+    cat > "${STAGE}/usr/lib/pkgconfig/asio.pc" <<EOF
+prefix=/usr
+exec_prefix=\${prefix}
+includedir=\${prefix}/include
+
+Name: asio
+Description: Asio C++ library (header-only)
+Version: ${version}
+Cflags: -I\${includedir}
+Libs: -lpthread
+EOF
+
+}

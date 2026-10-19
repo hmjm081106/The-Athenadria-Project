@@ -1,0 +1,30 @@
+name=iptables
+version=1.8.11
+release=2
+summary="Userspace tools for the kernel packet filter (required by the IVPN daemon firewall)"
+homepage=https://www.netfilter.org/projects/iptables/
+license="GPL-2.0"
+
+sources=(https://www.netfilter.org/projects/iptables/files/iptables-${version}.tar.xz)
+watch=index:https://www.netfilter.org/projects/iptables/files/
+
+build() {
+    cd iptables-$version
+    ./configure --prefix=/usr --sbindir=/usr/sbin --sysconfdir=/etc --disable-static --with-xtlibdir=/usr/lib/xtables
+    make
+}
+
+stage() {
+    cd iptables-$version
+    make install DESTDIR="$STAGE"
+
+    # This kernel has CONFIG_NF_TABLES=m and CONFIG_NETFILTER_XTABLES=y but no
+    # CONFIG_IP_NF_FILTER, so the legacy filter table does not exist and the
+    # legacy binaries fail with "Table does not exist". Upstream still points
+    # the unsuffixed names at the legacy multi-binary, so repoint them at the
+    # nft one (the same choice Debian and Arch make via alternatives). The
+    # -legacy suffixed names stay available.
+    for n in iptables iptables-save iptables-restore ip6tables ip6tables-save ip6tables-restore; do
+        ln -sf xtables-nft-multi "$STAGE/usr/sbin/$n"
+    done
+}

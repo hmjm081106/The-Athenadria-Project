@@ -1,0 +1,21 @@
+name=libXcomposite
+version=0.4.7
+release=1
+summary="libXcomposite"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/lib/libXcomposite-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/lib/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

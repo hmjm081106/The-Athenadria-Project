@@ -1,0 +1,21 @@
+name=xcb-util-cursor
+version=0.1.6
+release=1
+summary="xcb-util-cursor"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://xcb.freedesktop.org/dist/xcb-util-cursor-${version}.tar.xz)
+watch=index:https://xcb.freedesktop.org/dist/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

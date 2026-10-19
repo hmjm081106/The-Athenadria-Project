@@ -1,0 +1,21 @@
+name=freetype
+version=2.14.3
+release=1
+summary="freetype"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.savannah.gnu.org/releases/freetype/freetype-${version}.tar.xz)
+watch=index:https://download.savannah.gnu.org/releases/freetype/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

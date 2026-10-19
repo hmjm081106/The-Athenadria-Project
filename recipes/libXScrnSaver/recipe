@@ -1,0 +1,22 @@
+name=libXScrnSaver
+version=1.2.5
+release=1
+summary="libXScrnSaver"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/pub/individual/lib/libXScrnSaver-${version}.tar.xz)
+sha256=(5057365f847253e0e275871441e10ff7846c8322a5d88e1e187d326de1cd8d00)
+watch=index:https://www.x.org/pub/individual/lib/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

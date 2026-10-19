@@ -1,0 +1,21 @@
+name=mtdev
+version=1.1.7
+release=1
+summary="mtdev"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://bitmath.org/code/mtdev/mtdev-${version}.tar.bz2)
+watch=index:https://bitmath.org/code/mtdev/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

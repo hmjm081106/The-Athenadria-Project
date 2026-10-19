@@ -1,0 +1,22 @@
+name=spirv-headers
+version=1.4.363.0
+release=1
+summary="spirv-headers"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/KhronosGroup/SPIRV-Headers/archive/refs/tags/vulkan-sdk-${version}.tar.gz)
+sha256=(5b3a0d099f5c7649e29c0938476c462e71d66ad89a0bde42fa1ba3eb476956c9)
+watch=github:KhronosGroup/SPIRV-Headers
+# Built from Vulkan SDK tags, not the spec-version tags.
+watch_pattern='vulkan-sdk-(\d+\.\d+\.\d+\.\d+)'
+
+
+build() {
+    cmake -S "SPIRV-Headers-vulkan-sdk-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

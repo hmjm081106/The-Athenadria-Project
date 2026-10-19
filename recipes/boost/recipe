@@ -1,0 +1,21 @@
+name=boost
+version=1.92.0
+release=1
+summary="Boost C++ libraries (headers + the compiled libs Cemu needs)"
+homepage=https://www.boost.org
+license="BSL"
+
+sources=(https://github.com/boostorg/boost/releases/download/boost-${version}/boost-${version}-b2-nodocs.tar.xz)
+watch=github:boostorg/boost
+
+
+build() {
+    cd "boost-${version}";
+    ./bootstrap.sh --prefix=/usr --with-libraries="${_libs}";
+    ./b2 -j"$(nproc)" variant=release link=shared threading=multi --prefix=/usr stage
+}
+
+stage() {
+    cd "boost-${version}";
+    ./b2 -j"$(nproc)" variant=release link=shared threading=multi --prefix="${STAGE}/usr" --libdir="${STAGE}/usr/lib" install
+}

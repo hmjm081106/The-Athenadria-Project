@@ -1,0 +1,21 @@
+name=xcb-util-renderutil
+version=0.3.10
+release=1
+summary="xcb-util-renderutil"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://xcb.freedesktop.org/dist/xcb-util-renderutil-${version}.tar.xz)
+watch=index:https://xcb.freedesktop.org/dist/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

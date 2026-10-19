@@ -1,0 +1,21 @@
+name=btrfs-progs
+version=7.1
+release=1
+summary="btrfs-progs"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://cdn.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/btrfs-progs-v${version}.tar.xz)
+watch=index:https://cdn.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/
+
+
+build() {
+    cd btrfs-progs-v7.1;
+    ./configure --prefix=/usr --disable-static --disable-documentation --disable-python;
+    make
+}
+
+stage() {
+    cd btrfs-progs-v7.1;
+    make DESTDIR="$STAGE" install
+}

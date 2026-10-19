@@ -1,0 +1,19 @@
+name=atk
+version=2.38.0
+release=1
+summary="atk"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/atk/2.38/atk-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/atk/2.38/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dintrospection=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

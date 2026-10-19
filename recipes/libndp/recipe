@@ -1,0 +1,21 @@
+name=libndp
+version=1.9
+release=1
+summary="libndp"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(http://libndp.org/files/libndp-${version}.tar.gz)
+watch=index:http://libndp.org/files/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

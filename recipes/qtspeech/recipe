@@ -1,0 +1,19 @@
+name=qtspeech
+version=6.8.4
+release=1
+summary="qtspeech"
+homepage=https://qt.io
+license="custom"
+
+sources=(https://download.qt.io/official_releases/qt/6.8/${version}/submodules/qtspeech-everywhere-opensource-src-${version}.tar.xz)
+watch=index:https://download.qt.io/official_releases/qt/6.8/6.8.4/submodules/
+
+
+build() {
+    cmake -S qtspeech-everywhere-src-${version} -B build -GNinja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF;
+    cmake --build build --parallel 4
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

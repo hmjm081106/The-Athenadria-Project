@@ -1,0 +1,19 @@
+name=brightnessctl
+version=0.5.1
+release=1
+summary="brightnessctl"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/Hummer12007/brightnessctl/archive/refs/tags/${version}.tar.gz)
+watch=github:Hummer12007/brightnessctl
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dinstall-udev-rule=true;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

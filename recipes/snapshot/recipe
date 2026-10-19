@@ -1,0 +1,59 @@
+name=snapshot
+version=48.0
+release=1
+summary="GNOME Snapshot - a GTK4 camera app, so the webcams have something to open them"
+homepage=https://gitlab.gnome.org/GNOME/snapshot
+license="GPL-3.0-or-later"
+watch=index:https://download.gnome.org/sources/snapshot/48/
+
+sources=(https://download.gnome.org/sources/snapshot/48/snapshot-${version}.tar.xz)
+sha256=(5ff90e43e452bfeab05700d5139e58995ad0822800b53f3a69cbe68cbf349f06)
+
+# WHY 48.0 AND NOT 50.0
+#
+# This machine had no camera application at all - the webcams worked at the
+# kernel level but nothing could show them. Snapshot is the GTK4/libadwaita
+# one, so the existing gold-and-lapis GTK4 rice themes it and it appears in
+# rofi like any other app.
+#
+# 50.0 and 49.0 both add dependencies this system does not have:
+#   50.0  glycin-2, glycin-gtk4-2, lcms2
+#   49.0  lcms2, libseccomp
+# 48.0 needs only gtk4 >= 4.16, libadwaita >= 1.7, glib >= 2.75 and the
+# gstreamer trio - all already installed. That is the whole reason for
+# pinning an older release; there is nothing wrong with 50.
+#
+# PORTAL IS OFF, AND THAT MATTERS
+#
+# meson_options.txt defaults `portal` to true, which routes camera access
+# through the XDG Camera Portal. There is no portal implementation on this
+# machine - i3 is not a desktop environment that ships one, which is the same
+# reason libportal is inert here. With the portal off, Snapshot talks to
+# PipeWire directly through pipewiredeviceprovider, which is what actually
+# works here.
+#
+# x11 is detected from gtk4-x11 and enabled automatically; this is an X11
+# session.
+#
+# RUST CRATES: the tarball vendors all 256 of them under vendor/, and ships
+# a .cargo/config.toml that redirects crates-io to that directory. So cargo
+# never reaches the network and every crate is covered by the tarball digest
+# above - no separate trust question, unlike a cargo fetch would be.
+#
+# RUNTIME: needs a running pipewire plus a session manager. Both are
+# installed and autostarted via ~/.config/autostart, which i3 runs through
+# dex. Without them Snapshot opens and finds no cameras.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dportal=false \
+        -Dprofile=default
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+    rm -f "$STAGE/usr/share/glib-2.0/schemas/gschemas.compiled"
+    rm -f "$STAGE/usr/share/icons/hicolor/icon-theme.cache"
+    rm -f "$STAGE/usr/share/applications/mimeinfo.cache"
+}

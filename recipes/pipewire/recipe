@@ -1,0 +1,128 @@
+name=pipewire
+version=1.6.9
+release=1
+summary="PipeWire - built for its GStreamer plugin, so Alpaca's camera pipeline can exist"
+homepage=https://pipewire.org/
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/${version}/pipewire-${version}.tar.gz)
+sha256=(dbc3624cf71215c26a22fc98f6f71f7b8599f5f6b415eab4a5c90ca96c170c7c)
+
+# WHY THIS IS HERE
+#
+# Alpaca's src/widgets/activities/camera.py runs, at MODULE scope:
+#
+#     pipeline = Gst.parse_launch('pipewiresrc ! videoconvert ! appsink ...')
+#
+# and widgets/activities/__init__.py imports .camera eagerly. So a missing
+# pipewiresrc element is not a broken camera button - it is a traceback
+# before the window ever opens:
+#
+#     gi.repository.GLib.GError: gst_parse_error: no element "pipewiresrc"
+#
+# pipewiresrc lives in PipeWire's own GStreamer plugin and nowhere else,
+# so this package is what lets Alpaca run completely unmodified.
+#
+# *** THIS DELIBERATELY DOES NOT TOUCH THE AUDIO STACK ***
+#
+# This machine runs PulseAudio, and the TLP-vs-platform_profile question on
+# it is still unresolved, so nothing here may start competing for audio:
+#
+#   systemd-system-service / systemd-user-service  disabled
+#       No units are installed, so nothing can autostart. The library and
+#       the GStreamer plugin are all that land on the system.
+#   pipewire-alsa / pipewire-jack / libpulse       disabled
+#       These are the drop-in replacements for ALSA, JACK and the PulseAudio
+#       server. Enabling any of them is how PipeWire takes over audio.
+#   alsa                                           disabled
+#       The ALSA SPA plugin, i.e. PipeWire's own sound card access.
+#   session-managers=[]
+#       wireplumber is not built. Without a session manager a running daemon
+#       routes nothing - which is correct here, because no daemon is meant
+#       to run yet.
+#
+# v4l2 IS enabled: that is the SPA plugin that exposes cameras, and cameras
+# are the entire point. Note what this does and does not get you - the
+# element will exist and Alpaca will start, but actually capturing video
+# needs a running pipewire daemon plus a session manager. That is a separate,
+# deliberate decision about this machine's audio/video stack, not something
+# installing a package should do by itself.
+#
+# bluez5, avahi, libusb, raop, lv2, x11, libcanberra, sndfile, readline and
+# the codec set are all off: they belong to the audio-server role this build
+# is specifically not taking on.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dgstreamer=enabled \
+        -Dgstreamer-device-provider=enabled \
+        -Dv4l2=enabled \
+        -Dspa-plugins=enabled \
+        -Dvideoconvert=enabled \
+        -Dcontrol=enabled \
+        -Ddbus=enabled \
+        -Dudev=enabled \
+        -Dsession-managers=[] \
+        -Dsystemd-system-service=disabled \
+        -Dsystemd-user-service=disabled \
+        -Dpipewire-alsa=disabled \
+        -Dpipewire-jack=disabled \
+        -Dpipewire-v4l2=disabled \
+        -Dalsa=disabled \
+        -Dlibpulse=disabled \
+        -Dbluez5=disabled \
+        -Davahi=disabled \
+        -Dlibusb=disabled \
+        -Draop=disabled \
+        -Dlv2=disabled \
+        -Dx11=disabled \
+        -Dlibcanberra=disabled \
+        -Dsndfile=disabled \
+        -Dreadline=disabled \
+        -Decho-cancel-webrtc=disabled \
+        -Dvulkan=disabled \
+        -Dffmpeg=disabled \
+        -Dsdl2=disabled \
+        -Dlibcamera=disabled \
+        -Dlibmysofa=disabled \
+        -Dopus=disabled \
+        -Dflatpak=disabled \
+        -Dsnap=disabled \
+        -Dpam-defaults-install=false \
+        -Drlimits-install=false \
+        -Dlegacy-rtkit=false \
+        -Dexamples=disabled -Dtests=disabled -Dman=disabled -Ddocs=disabled \
+        -Dgsettings=disabled \
+        -Donnxruntime=disabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # Belt and braces: nothing that could autostart a daemon.
+    rm -rf "$STAGE/usr/lib/systemd"
+    rm -rf "$STAGE/etc/systemd"
+
+    # The option flags above stop PipeWire BUILDING the ALSA/JACK/Pulse
+    # adapters, but the audio-server ROLE still ships as binaries and config.
+    # A scan of the staged tree turned up pipewire-pulse - the drop-in
+    # replacement for the PulseAudio daemon - along with jack.conf and the
+    # netjack2 modules. None of it can start on its own with no units
+    # installed, but on a machine deliberately staying on PulseAudio, the
+    # thing most likely to break audio is someone running `pipewire-pulse`
+    # by hand and wondering why sound stopped. It is not needed by the
+    # camera path, so it goes.
+    rm -f "$STAGE/usr/bin/pipewire-pulse"
+    rm -f "$STAGE/usr/bin/pipewire-avb"
+    rm -f "$STAGE/usr/bin/pipewire-aes67"
+    rm -f "$STAGE/usr/share/pipewire/jack.conf"
+    rm -f "$STAGE/usr/share/pipewire/pipewire-pulse.conf"
+    rm -rf "$STAGE/usr/share/pipewire/pipewire-pulse.conf.avail"
+    rm -f "$STAGE"/usr/lib/pipewire-0.3/libpipewire-module-netjack2-*.so
+
+    # What stays: libgstpipewire.so (the reason this package exists), the
+    # v4l2 SPA plugin, the pipewire daemon itself and the pw-* tools. That
+    # is the set needed to make pipewiresrc exist now, and to make cameras
+    # work later once a daemon and session manager are a deliberate choice.
+}

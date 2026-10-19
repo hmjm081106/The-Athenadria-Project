@@ -1,0 +1,39 @@
+name=athenadria-orrery
+version=1.0
+release=2
+summary="Planetary positions, solar time, and the circadian palette's sun"
+homepage=https://athenadria.local
+license="MIT"
+
+# This package installs into /usr/local on purpose. It is one of Athenadria's
+# own tools, not part of the packaged base, and /usr/local is where this
+# system keeps the software it wrote itself. Declaring that here lets
+# minerva's build lint go on rejecting the real defect - a build that ignored
+# --prefix=/usr and landed in /usr/local by accident - while letting the
+# deliberate case through. See _lint() in /usr/lib/minerva/build.py.
+options=(local)
+
+# orrery.py is the REFERENCE implementation of this system's astronomy. It
+# carries 45 self-tests and was checked against JPL Horizons (worst error 2.1
+# arcsec over 72 Galilean-moon points). athenadria-orrery3d transcribes the
+# same arithmetic into Rust so it can run per-frame, and proves the two agree;
+# that proof is meaningless if this package is not installed, so orrery3d
+# depends on it in spirit even though nothing links it.
+#
+# athenadria-sun also writes the per-minute solar-altitude table that
+# palette.sh reads to drive the circadian rice, and circadian-chart draws the
+# record daynight.sh keeps of it.
+#
+# `if __name__ == "__main__"` must stay at the END of orrery.py - the self
+# tests are defined above it and the module is also imported by solar.py.
+_src=/var/lib/minerva/recipes/athenadria-orrery/src
+
+stage() {
+    install -Dm644 "$_src/orrery.py" "$STAGE/usr/local/lib/athenadria/orrery.py"
+    install -Dm644 "$_src/solar.py"  "$STAGE/usr/local/lib/athenadria/solar.py"
+    install -Dm755 "$_src/orrery"    "$STAGE/usr/local/bin/orrery"
+    [ -f "$_src/athenadria-sun" ] && \
+        install -Dm755 "$_src/athenadria-sun" "$STAGE/usr/local/bin/athenadria-sun"
+    install -Dm755 "$_src/circadian-chart" "$STAGE/usr/local/bin/circadian-chart"
+    true
+}

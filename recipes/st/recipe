@@ -1,0 +1,20 @@
+name=st
+version=0.9.3
+release=1
+summary="Simple terminal implementation for X"
+homepage=https://st.suckless.org
+license="MIT"
+
+sources=(https://dl.suckless.org/st/st-${version}.tar.gz)
+watch=index:https://dl.suckless.org/st/
+
+
+build() {
+    cd st-$version;
+    make PREFIX=/usr CC=gcc
+}
+
+stage() {
+    cd st-$version;
+    make PREFIX=/usr DESTDIR="$STAGE" install
+}

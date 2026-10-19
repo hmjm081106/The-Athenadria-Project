@@ -1,0 +1,21 @@
+name=libwebp
+version=1.6.0
+release=1
+summary="libwebp"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-${version}.tar.gz)
+watch=index:https://storage.googleapis.com/downloads.webmproject.org/releases/webp/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --enable-libwebpmux --enable-libwebpdemux --disable-static;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

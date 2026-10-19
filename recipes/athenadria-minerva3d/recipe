@@ -1,0 +1,53 @@
+name=athenadria-minerva3d
+version=0.1
+release=1
+summary="Minerva's linkage graph in 3D: what the loader actually follows"
+homepage=https://athenadria.local
+license="MIT"
+
+# Reads /var/lib/minerva/db/<pkg>/deps directly rather than shelling out to
+# minerva: the files are plain TSV, so the viewer keeps working even if the
+# package manager itself cannot run.
+#
+# Every edge is MEASURED - taken from the ELF headers of installed files by
+# `minerva measure` - not declared in a recipe. minerva_graph.py exports the
+# same graph as JSON for anything else that wants it.
+_src=/var/lib/minerva/recipes/athenadria-minerva3d/src
+
+stage() {
+    install -Dm755 "$_src/minerva3d" "$STAGE/usr/local/bin/minerva3d"
+    install -Dm755 "$_src/minerva_graph.py" \
+        "$STAGE/usr/local/lib/athenadria/minerva_graph.py"
+
+    install -Dm644 /dev/stdin "$STAGE/usr/share/applications/minerva3d.desktop" <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=Minerva 3D
+GenericName=Dependency Graph
+Comment=Athenadria's packages and the links the loader actually follows
+Exec=minerva3d
+Icon=minerva3d
+Terminal=false
+Categories=System;Development;
+Keywords=package;dependency;graph;minerva;linkage;
+StartupNotify=true
+DESK
+
+    _ic=/var/lib/minerva/recipes/_icons/night
+    install -Dm644 "$_ic/scalable/minerva3d.svg" \
+        "$STAGE/usr/share/icons/hicolor/scalable/apps/minerva3d.svg"
+    for s in 16 22 24 32 48 64 128 256 512; do
+        install -Dm644 "$_ic/${s}x${s}/minerva3d.png" \
+            "$STAGE/usr/share/icons/hicolor/${s}x${s}/apps/minerva3d.png"
+    done
+
+    # The SOURCE travels with the package, not just the binary. A recipe that
+    # installs a prebuilt executable can reinstall it but can never rebuild or
+    # change it - and everything else on this system is built from source that
+    # is kept. 68 KB of Rust against a 112 MB binary is not a cost worth
+    # arguing about.
+    install -d "$STAGE/usr/local/share/minerva3d/source/src"
+    install -m644 "$_src/source/src/"*.rs "$STAGE/usr/local/share/minerva3d/source/src/"
+    install -m644 "$_src/source/Cargo.toml" "$STAGE/usr/local/share/minerva3d/source/Cargo.toml"
+    true
+}

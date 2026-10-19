@@ -1,0 +1,21 @@
+name=libpng
+version=1.6.58
+release=1
+summary="libpng"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://sourceforge.net/projects/libpng/files/libpng16/${version}/libpng-${version}.tar.xz/download)
+watch=index:https://sourceforge.net/projects/libpng/files/libpng16/1.6.58/libpng-1.6.58.tar.xz/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,22 @@
+name=gpgme
+version=2.2.0
+release=1
+summary="gpgme"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.gnupg.org/ftp/gcrypt/gpgme/gpgme-${version}.tar.bz2)
+sha256=(7160e80e84dafd00d956c84891c533bb7ab16a6a54fbe1574b2f3acf0496977b)
+watch=index:https://www.gnupg.org/ftp/gcrypt/gpgme/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-gpg-test --disable-gpgsm-test --disable-g13-test;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

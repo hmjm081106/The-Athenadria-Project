@@ -1,0 +1,30 @@
+name=nettle
+version=3.10.2
+release=1
+summary="Low-level cryptographic library - GnuTLS's crypto backend"
+homepage=https://www.lysator.liu.se/~nisse/nettle/
+license="LGPL-3.0-or-later OR GPL-2.0-or-later"
+watch=index:https://ftp.gnu.org/gnu/nettle/
+
+sources=(https://ftp.gnu.org/gnu/nettle/nettle-${version}.tar.gz)
+sha256=(fe9ff51cb1f2abb5e65a6b8c10a92da0ab5ab6eaf26e7fc2b675c45f1fb519b5)
+
+# 3.10.2 and NOT 4.0, even though 4.0 is out. gnutls 3.8.13 asks pkg-config
+# for "nettle >= 3.10", which 4.0 satisfies numerically while being a major
+# soname and API break that gnutls 3.8.x has not been adapted to. 3.10.x is
+# the pairing gnutls is actually released against.
+#
+# --libdir is explicit: nettle's configure picks lib64 on x86_64 otherwise,
+# and nothing else on this system lives there.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --libdir=/usr/lib \
+        --disable-static --enable-shared --disable-documentation
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

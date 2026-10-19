@@ -1,0 +1,50 @@
+name=gtk4
+version=4.22.5
+release=1
+summary="GTK user interface toolkit, version 4"
+homepage=https://www.gtk.org/
+license="LGPL-2.1-or-later"
+
+sources=(https://download.gnome.org/sources/gtk/4.22/gtk-${version}.tar.xz)
+sha256=(7fd725deb2cb3f8dc218ad862c5056ff8548f49d3b0e4081796e444c22d19686)
+watch=index:https://download.gnome.org/sources/gtk/4.22/
+
+# 4.22 is the ceiling this system can build: gtk 4.24.1 wants glib >= 2.89.3
+# and glib here is 2.88.3. 4.22.5 asks only for glib >= 2.84, pango >= 1.56
+# (have 1.56.4), cairo >= 1.18.2 (1.18.6), harfbuzz >= 8.4 (14.5.1),
+# gi >= 1.84 (1.84.0) - all satisfied.
+#
+# media-gstreamer is 'enabled' by DEFAULT upstream and there is no gstreamer
+# on this system, so it must be turned off explicitly or configure fails.
+#
+# vulkan is ALSO enabled by default, and that is a trap: it needs `glslc` at
+# BUILD time to compile gtk's Vulkan shaders, which is separate from the
+# runtime loader. glslc comes from google/shaderc, and shaderc's CMake
+# compiles glslang, spirv-tools, spirv-headers, abseil, re2 and effcee from
+# in-tree SOURCE - having them installed as libraries does not satisfy it. So
+# that is a nest of extra source trees for a renderer gtk only uses when asked
+# (GSK_RENDERER=vulkan); the GL renderer is the default and is what this
+# builds. Tried with -Dvulkan=enabled first and it failed exactly here:
+#   gtk-4.22.5/meson.build:709:8: ERROR: Program 'glslc' not found
+# To get the Vulkan renderer later: package shaderc, then flip this to
+# enabled. vulkan-loader is still worth having for everything else (Bevy,
+# Blender, orrery3d all use it directly).
+# build-demos and build-testsuite default to true; off here to save a lot of
+# compile time on a laptop.
+
+build() {
+    meson setup gtk-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Dmedia-gstreamer=disabled \
+        -Dprint-cups=enabled \
+        -Dvulkan=disabled \
+        -Dx11-backend=true -Dwayland-backend=true \
+        -Dbuild-demos=false -Dbuild-testsuite=false \
+        -Dbuild-examples=false -Dbuild-tests=false \
+        -Ddocumentation=false -Dman-pages=false -Dscreenshots=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

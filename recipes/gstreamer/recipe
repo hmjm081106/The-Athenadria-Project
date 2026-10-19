@@ -1,0 +1,35 @@
+name=gstreamer
+version=1.28.7
+release=1
+summary="GStreamer multimedia framework core - Alpaca and WebKitGTK both require it"
+homepage=https://gstreamer.freedesktop.org/
+license="LGPL-2.1-or-later"
+watch=index:https://gstreamer.freedesktop.org/src/gstreamer/
+
+sources=(https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-${version}.tar.xz)
+sha256=(787329b2c5758e228a71d926a6dcf960bceaacca3cadd63874ba665dfcda013e)
+
+# 1.28.7 is the current stable series. 1.29.x is the development series and
+# the whole gstreamer family has to stay on ONE version, so core,
+# plugins-base and plugins-bad are all pinned to 1.28.7 together.
+#
+# introspection is the point of this package as far as Alpaca is concerned:
+# main.py does gi.require_version('Gst', '1.0') and will not start without
+# the typelib.
+#
+# ptp-helper is disabled because it wants to install a setuid-root helper for
+# precision time protocol clock sync, which nothing here uses.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Dptp-helper=disabled \
+        -Dexamples=disabled -Dtests=disabled -Dbenchmarks=disabled \
+        -Dgst_debug=true \
+        -Ddoc=disabled -Dnls=enabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

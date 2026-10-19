@@ -1,0 +1,36 @@
+name=xorg-xwayland
+version=24.1.13
+release=1
+summary="X server that runs X11 clients inside a Wayland compositor"
+homepage=https://www.x.org/
+license="MIT"
+
+sources=(https://www.x.org/releases/individual/xserver/xwayland-${version}.tar.xz)
+watch="index:https://www.x.org/releases/individual/xserver/"
+
+# This is what lets X11-only programs appear as panels inside Stardust:
+# xwayland-satellite drives it, and without the binary that client dies
+# instantly with a bare NotFound.
+#
+# Not a full X server build - no DDX drivers, no Xorg, no legacy extensions
+# we have no use for. secure-rpc and xvfb are off to avoid dragging in libtirpc
+# and a second server nobody asked for.
+build() {
+    meson setup xwayland-$version build \
+        --prefix=/usr --buildtype=release \
+        -Dxvfb=false \
+        -Dsecure-rpc=false \
+        -Dxkb_output_dir=/var/lib/xkb
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # xorg-server already owns /usr/lib/xorg/protocol.txt and the two copies
+    # are the same reference file. Two packages cannot own one path, and
+    # --force would leave xorg-server failing verify for a file it no longer
+    # controls. Same call as hwdata vs pciutils.
+    rm -f "$STAGE/usr/lib/xorg/protocol.txt"
+    rmdir "$STAGE/usr/lib/xorg" 2>/dev/null || true
+}

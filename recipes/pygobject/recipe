@@ -1,0 +1,25 @@
+name=pygobject
+version=3.58.0
+release=1
+summary="Python bindings for GObject-based libraries - GTK4 from Python"
+homepage=https://pygobject.gnome.org/
+license="LGPL-2.1-or-later"
+
+sources=(https://download.gnome.org/sources/pygobject/3.58/pygobject-${version}.tar.gz)
+sha256=(45068697de3ffe46840ca369705f23118b34db4f7deb63f6eff079a6734ddcca)
+watch=index:https://download.gnome.org/sources/pygobject/3.58/
+
+# This is what makes `import gi` work at all - it currently fails on this
+# system. 3.58.0 needs python >= 3.9 (have 3.14.7), glib >= 2.80 (2.88.3),
+# and resolves girepository-2.0 out of glib itself (2.88.3), not the older
+# gobject-introspection-1.0.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dpycairo=enabled -Dtests=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

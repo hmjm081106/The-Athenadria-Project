@@ -1,0 +1,20 @@
+name=json-c
+version=0.19-20260627
+release=1
+summary="json-c"
+homepage=https://github.com/json-c/json-c
+license="custom"
+
+sources=(https://codeload.github.com/json-c/json-c/tar.gz/refs/tags/json-c-${version})
+sha256=(f17a6d7d265cf840dfd8f0f46a606d98c6b5b26dc7cfe27275d1546a213086c8)
+watch=github:json-c/json-c
+
+
+build() {
+    cmake -S json-c-json-c-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5;
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

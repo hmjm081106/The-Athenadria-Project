@@ -1,0 +1,22 @@
+name=alsa-utils
+version=1.2.16
+release=1
+summary="alsa-utils"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.alsa-project.org/files/pub/utils/alsa-utils-${version}.tar.bz2)
+sha256=(092399d5e8749a1d5e188e393157521cec4b75693b60ebb79bbce728cff2232c)
+watch=index:https://www.alsa-project.org/files/pub/utils/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-alsaconf --disable-xmlto --disable-nls;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

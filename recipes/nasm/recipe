@@ -1,0 +1,21 @@
+name=nasm
+version=2.16.03
+release=1
+summary="nasm"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.nasm.us/pub/nasm/releasebuilds/${version}/nasm-${version}.tar.xz)
+watch=index:https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

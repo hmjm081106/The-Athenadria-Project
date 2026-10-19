@@ -1,0 +1,27 @@
+name=graphene
+version=1.10.8
+release=1
+summary="Thin layer of graphic data types - GTK4's maths library"
+homepage=https://ebassi.github.io/graphene/
+license="MIT"
+
+sources=(https://download.gnome.org/sources/graphene/1.10/graphene-${version}.tar.xz)
+sha256=(a37bb0e78a419dcbeaa9c7027bcff52f5ec2367c25ec859da31dfde2928f279a)
+watch=index:https://download.gnome.org/sources/graphene/1.10/
+
+# gtk4 hard-requires graphene >= 1.10.0 and it was missing entirely.
+# introspection is 'auto' upstream; pinned to enabled because Gtk-4.0.gir
+# cannot be generated without Graphene-1.0.gir, and an 'auto' that quietly
+# resolves to no would leave gtk4 building but unusable from Python.
+# gobject_types defaults true and is required for the same reason.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled -Dgobject_types=true \
+        -Dtests=false -Dinstalled_tests=false -Dgtk_doc=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

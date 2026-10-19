@@ -1,0 +1,19 @@
+name=xkbcomp
+version=1.5.0
+release=1
+summary="xkbcomp"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/app/xkbcomp-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/app/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,19 @@
+name=libnotify
+version=0.8.6
+release=1
+summary="libnotify"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://gitlab.gnome.org/GNOME/libnotify/-/archive/${version}/libnotify-${version}.tar.gz)
+watch=index:https://gitlab.gnome.org/GNOME/libnotify/-/archive/0.8.6/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgtk_doc=false -Dtests=false -Dman=false -Dintrospection=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

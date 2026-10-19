@@ -1,0 +1,21 @@
+name=opusfile
+version=0.12
+release=1
+summary="opusfile"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://downloads.xiph.org/releases/opus/opusfile-${version}.tar.gz)
+watch=index:https://downloads.xiph.org/releases/opus/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-static --disable-http;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

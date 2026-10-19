@@ -1,0 +1,22 @@
+name=git
+version=2.56.0
+release=1
+summary="Fast distributed version control system"
+license="GPL2"
+
+sources=(https://github.com/git/git/archive/refs/tags/v${version}.tar.gz)
+sha256=(d761232b81394f7d4c3ef1a99fa804ffbe10d278ae1ad302833a0892050ca9fc)
+watch=github:git/git
+
+
+build() {
+    cd git-${version};
+    make configure;
+    ./configure --prefix=/usr --with-openssl --with-curl --with-expat;
+    make NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_RUST=1
+}
+
+stage() {
+    cd git-${version};
+    make NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_RUST=1 DESTDIR="$STAGE" install
+}

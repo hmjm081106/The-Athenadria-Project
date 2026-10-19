@@ -1,0 +1,64 @@
+name=alpaca
+version=9.2.5
+release=1
+summary="GTK4/libadwaita front end for ollama - the full Alpaca UI"
+homepage=https://github.com/Jeffser/Alpaca
+license="GPL-3.0-or-later"
+watch=github:Jeffser/Alpaca
+
+sources=(https://github.com/Jeffser/Alpaca/archive/refs/tags/${version}.tar.gz)
+sha256=(9dcba8ea0e25c68aaaa8ace43a3203d2b9423080a8f283fd7d7c3dc30f1c6eaf)
+
+# EVERY TYPELIB HAS TO BE INSTALLED BEFORE THIS BUILDS, NOT JUST BEFORE IT RUNS
+#
+# src/meson.build compiles 60-odd .blp files through blueprint-compiler, and
+# blueprint resolves the types a .blp references through introspection. So
+# ui/widgets/activities/web_browser.blp opening with `using WebKit 6.0;` makes
+# webkitgtk a BUILD dependency, not only a runtime one. The full set that must
+# already be present:
+#
+#   Adw-1  Gdk-4.0  Gtk-4.0  Gst-1.0  GtkSource-5
+#   Spelling-1  Vte-3.91  Xdp-1.0  WebKit-6.0
+#
+# appstreamcli is find_program(..., required: true) in data/meson.build, and
+# blueprint-compiler is required at >= 0.18.0.
+#
+# TWO THINGS MINERVA CANNOT DO FOR THIS PACKAGE
+#
+# 1. meson's gnome.post_install() is skipped whenever DESTDIR is set, which it
+#    always is here, so glib-compile-schemas / gtk-update-icon-cache /
+#    update-desktop-database never run. The package therefore ships
+#    com.jeffser.Alpaca.gschema.xml but NOT gschemas.compiled, and the install
+#    script regenerates it. Shipping the compiled cache is not an option: that
+#    file is one shared index for every schema on the system and is already
+#    owned by athenadria-base, so a second owner would be a file conflict.
+#
+#    (Worth knowing: that cache was last built on 2026-09-12 and gtk4 landed
+#    on 2026-10-07, so gtk4's own schemas are currently NOT registered either.
+#    The same regeneration fixes both.)
+#
+# 2. The Python dependencies are a separate package, alpaca-python-deps,
+#    because they come from PyPI rather than from this tarball.
+#
+# WHAT WILL NOT WORK EVEN SO
+#
+# The camera activity runs the pipeline 'pipewiresrc ! videoconvert !
+# appsink'. There is no pipewire on this system - it runs PulseAudio - so
+# pipewiresrc does not exist and that one activity fails when opened. The app
+# itself starts normally; nothing else depends on it.
+
+build() {
+    meson setup Alpaca-$version build --prefix=/usr --buildtype=release
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+
+    # Belt and braces: if a future meson ever does run post_install under
+    # DESTDIR, drop the shared caches rather than let them into the package
+    # and collide with athenadria-base.
+    rm -f "$STAGE/usr/share/glib-2.0/schemas/gschemas.compiled"
+    rm -f "$STAGE/usr/share/icons/hicolor/icon-theme.cache"
+    rm -f "$STAGE/usr/share/applications/mimeinfo.cache"
+}

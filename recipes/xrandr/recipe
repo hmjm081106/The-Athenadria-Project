@@ -1,0 +1,27 @@
+name=xrandr
+version=1.5.4
+release=1
+summary="Command-line interface to the X RandR extension (displays, resolutions, rotation)"
+homepage=https://gitlab.freedesktop.org/xorg/app/xrandr
+license=MIT
+
+sources=(https://www.x.org/releases/individual/app/xrandr-${version}.tar.xz)
+sha256=(2cafccb2aaf2491a4068676117a0d4f90ab307724b96fffc54cd1da953779400)
+watch=index:https://www.x.org/releases/individual/app/
+watch_pattern='xrandr-([0-9.]+)\.tar\.xz'
+
+needs_build=(libXrandr libX11 xorgproto)
+
+build() {
+    cd "xrandr-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc
+    make
+}
+
+stage() {
+    cd "xrandr-${version}"
+    make DESTDIR="$STAGE" install
+    # xkeystone is a Tcl script for projector keystone correction; there is
+    # no Tcl here, so it would only be a broken command on PATH.
+    rm -f "$STAGE/usr/bin/xkeystone"
+}

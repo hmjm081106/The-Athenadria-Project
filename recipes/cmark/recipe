@@ -1,0 +1,19 @@
+name=cmark
+version=0.31.2
+release=1
+summary="cmark"
+homepage=https://github.com/commonmark/cmark
+license="custom"
+
+sources=(https://codeload.github.com/commonmark/cmark/tar.gz/refs/tags/${version})
+watch=github:commonmark/cmark
+
+
+build() {
+    cmake -S cmark-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DCMARK_TESTS=OFF -DCMARK_STATIC=OFF;
+    cmake --build build -j2
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

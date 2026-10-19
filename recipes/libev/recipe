@@ -1,0 +1,21 @@
+name=libev
+version=4.33
+release=1
+summary="libev"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(http://dist.schmorp.de/libev/libev-${version}.tar.gz)
+watch=index:http://dist.schmorp.de/libev/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

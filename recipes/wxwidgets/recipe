@@ -1,0 +1,21 @@
+name=wxwidgets
+version=3.3.3
+release=1
+summary="wxwidgets"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/wxWidgets/wxWidgets/releases/download/v${version}/wxWidgets-${version}.tar.bz2)
+watch=github:wxWidgets/wxWidgets
+
+
+build() {
+    cd wxWidgets-${version};
+    ./configure --prefix=/usr --with-gtk=3 --with-opengl --with-libpng=sys --with-libjpeg=sys --with-libtiff=sys --with-zlib=sys --with-expat=sys --without-gtkprint --disable-webview;
+    make
+}
+
+stage() {
+    cd wxWidgets-${version};
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,19 @@
+name=dunst
+version=1.13.2
+release=1
+summary="dunst"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://codeload.github.com/dunst-project/dunst/tar.gz/refs/tags/v${version})
+watch=github:dunst-project/dunst
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

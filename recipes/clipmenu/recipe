@@ -1,0 +1,18 @@
+name=clipmenu
+version=6.2.0
+release=1
+summary="clipmenu"
+homepage=https://github.com/cdown/clipmenu
+license="custom"
+
+sources=(https://codeload.github.com/cdown/clipmenu/tar.gz/refs/tags/${version})
+watch=github:cdown/clipmenu
+
+
+stage() {
+    cd clipmenu-${version};
+    install -Dm755 clipmenu "$STAGE/usr/bin/clipmenu";
+    install -Dm755 clipmenud "$STAGE/usr/bin/clipmenud";
+    install -Dm755 clipdel "$STAGE/usr/bin/clipdel";
+    install -Dm755 clipctl "$STAGE/usr/bin/clipctl"
+}

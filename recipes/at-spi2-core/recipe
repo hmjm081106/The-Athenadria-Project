@@ -1,0 +1,19 @@
+name=at-spi2-core
+version=2.52.0
+release=1
+summary="at-spi2-core"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/at-spi2-core/2.52/at-spi2-core-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/at-spi2-core/2.52/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

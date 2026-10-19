@@ -1,0 +1,19 @@
+name=gdk-pixbuf2
+version=2.42.12
+release=2
+summary="gdk-pixbuf2"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/gdk-pixbuf/2.42/gdk-pixbuf-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/gdk-pixbuf/2.42/
+
+
+build() {
+    meson setup gdk-pixbuf-$version build --prefix=/usr --buildtype=release -Djpeg=disabled -Dtiff=disabled -Dintrospection=enabled -Dman=false -Dgtk_doc=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

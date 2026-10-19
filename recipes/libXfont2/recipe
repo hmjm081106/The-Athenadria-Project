@@ -1,0 +1,21 @@
+name=libXfont2
+version=2.0.9
+release=1
+summary="libXfont2"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/lib/libXfont2-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/lib/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

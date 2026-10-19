@@ -1,0 +1,22 @@
+name=cronie
+version=1.7.2
+release=1
+summary="cronie"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/cronie-crond/cronie/releases/download/cronie-${version}/cronie-${version}.tar.gz)
+watch=github:cronie-crond/cronie
+
+
+build() {
+    export CFLAGS="-std=gnu17";
+    cd $name-$version;
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --without-pam --without-inotify --disable-nls;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

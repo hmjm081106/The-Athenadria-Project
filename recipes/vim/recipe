@@ -1,0 +1,34 @@
+name=vim
+version=9.2.1025
+release=1
+summary="Vi IMproved, a highly configurable text editor"
+license="custom:vim"
+
+sources=(file:///sources/vim-${version}.tar.gz)
+
+
+build() {
+    cd vim-$version;
+    echo '#define SYS_VIMRC_FILE "/etc/vimrc"' >> src/feature.h;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd vim-$version;
+    make DESTDIR="$STAGE" install;
+    ln -sv vim "$STAGE/usr/bin/vi";
+    ln -sv vim.1 "$STAGE/usr/share/man/man1/vi.1";
+    mkdir -p "$STAGE/usr/share/doc";
+    ln -sv ../vim/vim92/doc "$STAGE/usr/share/doc/vim-${version}";
+    mkdir -p "$STAGE/etc";
+    cat > "$STAGE/etc/vimrc" <<'VIMRC'
+set nocompatible
+set backspace=2
+syntax on
+if (&term == "xterm") || (&term == "putty")
+  set background=dark
+endif
+VIMRC
+
+}

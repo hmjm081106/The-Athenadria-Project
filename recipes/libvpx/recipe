@@ -1,0 +1,80 @@
+name=libvpx
+version=1.17.0
+release=1
+summary="Development files for the libvpx that athenadria-base already ships, which had none"
+homepage=https://www.webmproject.org/
+license="BSD-3-Clause"
+watch=github:webmproject/libvpx
+
+sources=(https://github.com/webmproject/libvpx/archive/refs/tags/v${version}.tar.gz)
+sha256=(1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a)
+
+# THIS PACKAGE SHIPS NO LIBRARY, ON PURPOSE.
+#
+# athenadria-base already installs a complete, working libvpx 1.17.0 at
+# /usr/lib/libvpx.so with SONAME libvpx.so.12, carrying both the VP8 and VP9
+# encoders. What it does NOT install is /usr/include/vpx/ or
+# /usr/lib/pkgconfig/vpx.pc - so the library is present and perfectly usable
+# at runtime, while nothing can be BUILT against it. `pkg-config --modversion
+# vpx` fails, and that is why gst-plugins-good could not build its vpx plugin
+# and vp8enc did not exist.
+#
+# This is the same defect as the v4l2 libraries (libv4l2.so and friends,
+# also shipped by base with no headers and no .pc) and is precisely what
+# Minerva's own lint rejects for new packages today: "ships shared libraries
+# but no headers or .pc file". These base packages predate that check.
+#
+# The first attempt here built libvpx 1.15.2 and tried to install it
+# normally. That was wrong twice over: it collided with base on
+# /usr/lib/libvpx.so, and 1.15.2 is OLDER than what is already installed -
+# its soname is libvpx.so.11 against base's libvpx.so.12. Installing it with
+# --force would not have transferred ownership either, since --force only
+# skips the conflict check; both packages would then claim the same paths and
+# `minerva verify athenadria-base` would start failing.
+#
+# So the version here is pinned to 1.17.0 to MATCH the installed binary
+# exactly - headers that describe a different version than the library they
+# describe would be worse than none - and stage() keeps only the development
+# files. The linker resolves -lvpx to base's /usr/lib/libvpx.so, and
+# DT_NEEDED libvpx.so.12 resolves to base's symlink, both unchanged.
+#
+# If base's libvpx is ever rebuilt properly, this package should be dropped
+# rather than updated alongside it.
+#
+# options=(nodev) is deliberately NOT set: this package is nothing BUT dev
+# files, which is the opposite case, and the lint rule only fires on shared
+# libraries without them.
+
+build() {
+    cd $name-$version
+    # Configured only so the headers and vpx.pc are generated with the right
+    # version string; the libraries it also builds are discarded in stage().
+    ./configure --prefix=/usr \
+        --enable-shared --disable-static \
+        --enable-pic \
+        --enable-vp8 --enable-vp9 \
+        --disable-examples --disable-docs --disable-unit-tests
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+
+    # Drop everything base already owns. What remains is /usr/include/vpx
+    # and /usr/lib/pkgconfig/vpx.pc.
+    rm -f "$STAGE"/usr/lib/libvpx.so*
+    rm -f "$STAGE"/usr/lib/libvpx.a
+    rm -rf "$STAGE"/usr/bin
+
+    # Guard: if a future libvpx changes soname, these headers would no longer
+    # match the installed library and this package would be actively harmful.
+    local _soname
+    _soname=$(readelf -d /usr/lib/libvpx.so 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p')
+    if [ "$_soname" != "libvpx.so.12" ]; then
+        echo "installed libvpx soname is '$_soname', expected libvpx.so.12" >&2
+        echo "the headers in this package would not match it - stopping" >&2
+        exit 1
+    fi
+    echo "  soname check ok: system libvpx is $_soname"
+}

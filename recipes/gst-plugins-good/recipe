@@ -1,0 +1,70 @@
+name=gst-plugins-good
+version=1.28.7
+release=2
+summary="The well-supported GStreamer plugin set - notably v4l2src, for cameras"
+homepage=https://gstreamer.freedesktop.org/
+license="LGPL-2.1-or-later"
+watch=index:https://gstreamer.freedesktop.org/src/gst-plugins-good/
+
+sources=(https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-${version}.tar.xz)
+sha256=(87256969c82cf3bc8574301f3e7044a90de0ac500a5a27d8ba38c4dde894dd8b)
+
+# Pinned to 1.28.7 with the rest of the gstreamer family.
+#
+# The immediate reason is v4l2src: there was no way to open a camera through
+# GStreamer on this system at all, which is why `gst-inspect-1.0 v4l2src`
+# reported "No such element or plugin". Beyond that this is the standard
+# plugin set - jpeg, png, flac, vpx, matroska, isomp4, rtp, autodetect - and
+# its absence is why WebKit can build but has little to play media with.
+#
+# v4l2-libv4l2 is DISABLED deliberately. libv4l2 exists on this system but
+# athenadria-base shipped it as runtime libraries only - /usr/lib/libv4l2.so
+# and friends with no headers and no .pc file - so nothing can build against
+# it. (That is precisely the defect Minerva's own lint rejects today: "ships
+# shared libraries but no headers or .pc file".) The v4l2 plugin does not
+# need it; it talks to the kernel through /usr/include/linux/videodev2.h,
+# which is present. libv4l2 only adds some obscure format conversions.
+#
+# pulse is enabled: PulseAudio is this machine's sound server and is staying
+# that way, so GStreamer should be able to reach it.
+#
+# jack and oss are off - no JACK here, and OSS is long dead.
+#
+# release 2: vpx enabled, now that libvpx is packaged.
+#
+# vp8enc is required by GNOME Snapshot (it records WebM/VP8/Vorbis), and
+# VP8/VP9 is also most of the video on the open web - WebKit had no video
+# decoder at all before this.
+#
+# ONLY WHAT EXISTS IS FORCED ON. An earlier cut of this recipe passed
+# -Dflac=enabled -Dvpx=enabled -Dtaglib=enabled and the build stopped dead at
+# "Dependency flac not found", because meson treats `enabled` as a hard
+# requirement while `auto` quietly skips. Surveying the system first: of the
+# usual codec set only opus, libjpeg, libpng, cairo and gdk-pixbuf are
+# installed - flac, vpx, taglib, mpg123, speex, wavpack, mp3lame, twolame,
+# libdv, libcaca, shout and bz2 are all absent. Those are left at their
+# default `auto` so they are skipped rather than demanded.
+#
+# Consequence worth knowing: this gives v4l2 (cameras), the container and
+# RTP/network plugins, and PulseAudio output - but very little audio/video
+# DECODING. Web video in WebKit will still be limited until a codec set
+# (libvpx, flac, and gst-libav for the rest) is packaged.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dv4l2=enabled \
+        -Dv4l2-probe=true \
+        -Dv4l2-libv4l2=disabled \
+        -Dv4l2-gudev=enabled \
+        -Dpulse=enabled \
+        -Djpeg=enabled -Dpng=enabled -Dvpx=enabled \
+        -Dcairo=enabled -Dgdk-pixbuf=enabled \
+        -Djack=disabled -Doss=disabled -Doss4=disabled \
+        -Dgtk3=disabled -Dqt5=disabled -Dqt6=disabled \
+        -Dexamples=disabled -Dtests=disabled -Ddoc=disabled -Dnls=enabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

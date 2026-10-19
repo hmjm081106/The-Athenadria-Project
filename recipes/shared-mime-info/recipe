@@ -1,0 +1,19 @@
+name=shared-mime-info
+version=2.4
+release=1
+summary="shared-mime-info"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/${version}/shared-mime-info-${version}.tar.gz)
+watch=index:https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/2.4/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

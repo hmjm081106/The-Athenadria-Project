@@ -1,0 +1,34 @@
+name=libfm
+version=1.3.2
+release=1
+summary="libfm"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://sourceforge.net/projects/pcmanfm/files/PCManFM%20%2B%20Libfm%20%28tarball%20release%29/LibFM/libfm-${version}.tar.xz/download)
+watch=index:https://sourceforge.net/projects/pcmanfm/files/PCManFM%20%2B%20Libfm%20%28tarball%20release%29/LibFM/libfm-1.3.2.tar.xz/
+
+
+prepare() {
+    # Upstream installs these .desktop files in intltool's source form, with
+    # _Name= instead of Name=. Without intltool-merge the underscore survives,
+    # the file has no Name= key at all, and every launcher skips it - the app
+    # is installed and invisible. Strip the markers; this system is English
+    # only, so the translation merge has nothing else to do.
+    if needs_patch "desktop files keep intltool _Name= markers" \
+                   'grep -rlq "^_Name=" . 2>/dev/null'; then
+        find . -name "*.desktop*" -exec \
+            sed -i -E 's/^_(Name|GenericName|Comment)=/\1=/' {} + 2>/dev/null
+    fi
+}
+
+build() {
+    cd libfm-$version;
+    CFLAGS='-fcommon -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=implicit-int' ./configure --prefix=/usr --with-gtk=3 --disable-static;
+    make
+}
+
+stage() {
+    cd libfm-$version;
+    make DESTDIR="$STAGE" install
+}

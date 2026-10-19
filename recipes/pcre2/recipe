@@ -1,0 +1,38 @@
+name=pcre2
+version=10.49
+release=1
+summary="A library that implements Perl 5-style regular expressions. 2nd version"
+homepage=https://github.com/PCRE2Project/pcre2
+license="BSD-2-Clause BSD-3-Clause WITH PCRE2-exception"
+
+sources=(pcre2::git+https://github.com/PCRE2Project/pcre2?signed#tag=pcre2-${version} sljit::git+https://github.com/zherczeg/sljit.git)
+watch=github:PCRE2Project/pcre2?signed#tag=pcre2-10.49
+
+needs_build=(git)
+needs_run=(bzip2 glibc readline zlib)
+options=(staticlibs)
+
+prepare() {
+    cd $name;
+    git submodule init;
+    git config submodule."deps/sljit".url ../sljit;
+    git -c protocol.file.allow=always submodule update;
+    ./autogen.sh;
+    cp -v deps/sljit/LICENSE ../BSD-2-Clause.txt;
+    sed -n '70,94p' LICENCE.md > ../BSD-3-Clause.txt;
+    sed -n '100,104p' LICENCE.md > ../PCRE2-exception.txt
+}
+
+build() {
+    local configure_options=(--enable-jit --enable-pcre2-16 --enable-pcre2-32 --enable-pcre2grep-libbz2 --enable-pcre2grep-libz --enable-pcre2test-libreadline --prefix=/usr);
+    cd $name;
+    CFLAGS+=" -ffat-lto-objects";
+    CXXFLAGS+=" -ffat-lto-objects";
+    ./configure "${configure_options[@]}";
+    make
+}
+
+stage() {
+    make DESTDIR="$STAGE" install -C $name;
+    install -Dm644 ./*.txt -t "$STAGE/usr/share/licenses/$name/"
+}

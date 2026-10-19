@@ -1,0 +1,53 @@
+name=gst-plugins-bad
+version=1.28.7
+release=2
+summary="GStreamer plugins-bad, built for one thing: the libgstmpegts WebKit requires"
+homepage=https://gstreamer.freedesktop.org/
+license="LGPL-2.1-or-later"
+watch=index:https://gstreamer.freedesktop.org/src/gst-plugins-bad/
+
+sources=(https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-${version}.tar.xz)
+sha256=(dc525383c18b2c265bbe6a43d498656cd918aaa130aa4e3abeabcdaa741c3ffe)
+
+# Here for ONE library. WebKit's GStreamerChecks.cmake lists mpegts among its
+# REQUIRED components when ENABLE_VIDEO is on, FindGStreamer.cmake turns each
+# requested component into a required variable, and gstreamer-mpegts-1.0 only
+# exists in plugins-bad.
+#
+# auto_features=disabled turns off the whole plugin catalogue - this package
+# normally pulls in dozens of codec and hardware libraries, none of which are
+# wanted. The gst-libs are added by unconditional subdir() calls in
+# gst-libs/gst/meson.build, so libgstmpegts is still built. introspection has
+# to be named explicitly because auto_features would otherwise disable it too.
+#
+# Pinned to 1.28.7 with the rest of the gstreamer family. Note 1.29.x is the
+# development series, not a newer stable.
+#
+# release 2: camerabin2 added.
+#
+# release 1 took auto_features=disabled literally and built NO plugins at all,
+# which was right when the only requirement was libgstmpegts for WebKit. It
+# then turned out that GNOME Snapshot's camera library (aperture) builds its
+# viewfinder from `camerabin` and `wrappercamerabinsrc`, both of which live in
+# this package's camerabin2 plugin. Without them Snapshot does not show an
+# error, it panics on startup:
+#
+#     Missing GStreamer Bad Plug-ins: Failed to find element factory with
+#     name 'camerabin'
+#
+# Everything else stays off - this is still a deliberately minimal
+# plugins-bad, now with exactly two plugins' worth of content.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dauto_features=disabled \
+        -Dintrospection=enabled \
+        -Dcamerabin2=enabled \
+        -Dexamples=disabled -Dtests=disabled -Dtools=disabled \
+        -Ddoc=disabled -Dnls=enabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

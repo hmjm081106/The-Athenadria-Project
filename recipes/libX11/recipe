@@ -1,0 +1,21 @@
+name=libX11
+version=1.8.13
+release=1
+summary="libX11"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/lib/libX11-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/lib/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-specs;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

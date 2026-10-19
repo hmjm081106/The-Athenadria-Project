@@ -1,0 +1,50 @@
+name=appstream
+version=1.2.1
+release=1
+summary="AppStream metadata library"
+homepage=https://github.com/ximion/appstream
+license="LGPL"
+
+sources=(https://github.com/ximion/appstream/archive/refs/tags/v${version}.tar.gz)
+sha256=(2bc53d1d63ae28e7409a15747d4ae23a557409249461aab87a7947640402d1bd)
+watch=github:ximion/appstream
+
+
+prepare() {
+    cd appstream-$version;
+    python3 - <<'PYEOF'
+import re
+path = "data/meson.build"
+s = open(path).read()
+old = """metainfo_i18n = i18n.itstool_join(
+    input:  metainfo_with_relinfo,
+    output: 'org.freedesktop.appstream.cli.metainfo.xml',
+    mo_targets: i18n_result[0],
+    its_files: [join_paths(meson.current_source_dir(), 'its', 'metainfo.its')],
+    install: true,
+    install_dir: metainfo_dir,
+)"""
+new = """metainfo_i18n = custom_target('gen-output-noi18n',
+    input: metainfo_with_relinfo,
+    output: 'org.freedesktop.appstream.cli.metainfo.xml',
+    command: ['cp', '@INPUT@', '@OUTPUT@'],
+    install: true,
+    install_dir: metainfo_dir,
+)"""
+assert old in s, "expected itstool_join block not found"
+s = s.replace(old, new)
+open(path, "w").write(s)
+PYEOF
+
+}
+
+build() {
+    cd appstream-$version;
+    meson setup build --prefix=/usr --buildtype=release -Dgir=false -Dman=false -Ddocs=false -Dapidocs=false -Dinstall-docs=false -Dblake3-support=false -Dqt=false -Dvapi=false -Dcompose=false -Dstemming=false -Dapt-support=false -Dtools=true -Dsystemd=true -Dzstd-support=true -Ddisplay-detection=none -Dbash-completion=false;
+    meson compile -C build
+}
+
+stage() {
+    cd appstream-$version;
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,22 @@
+name=wayland
+version=1.26.0
+release=1
+summary="Wayland core protocol library and scanner"
+homepage=https://wayland.freedesktop.org/
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/wayland/wayland/-/releases/${version}/downloads/wayland-${version}.tar.xz)
+watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/wayland%2Fwayland/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
+
+# documentation=false avoids doxygen, xsltproc and the docbook stack, none of
+# which are installed and none of which produce anything we need.
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release \
+        -Ddocumentation=false -Dtests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

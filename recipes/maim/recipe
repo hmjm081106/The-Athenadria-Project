@@ -1,0 +1,21 @@
+name=maim
+version=5.8.2
+release=1
+summary="maim"
+homepage=https://github.com/naelstrof/maim
+license="custom"
+
+sources=(https://github.com/naelstrof/maim/archive/refs/tags/v${version}.tar.gz)
+watch=github:naelstrof/maim
+
+
+build() {
+    cd maim-${version};
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release;
+    cmake --build build -j8
+}
+
+stage() {
+    cd maim-${version};
+    DESTDIR="$STAGE" cmake --install build
+}

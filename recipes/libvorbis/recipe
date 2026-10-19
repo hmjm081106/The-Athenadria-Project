@@ -1,0 +1,70 @@
+name=libvorbis
+version=1.3.7
+release=1
+summary="Vorbis audio codec - gives GStreamer vorbisenc"
+homepage=https://xiph.org/vorbis/
+license="BSD-3-Clause"
+watch=index:https://downloads.xiph.org/releases/vorbis/
+
+sources=(https://downloads.xiph.org/releases/vorbis/libvorbis-${version}.tar.xz)
+sha256=(b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b)
+
+# THIS PACKAGE SHIPS NO LIBRARY, ON PURPOSE - same as libvpx.
+#
+# athenadria-base already installs libvorbis 1.3.7, libvorbisenc and
+# libvorbisfile, with sonames libvorbis.so.0 / libvorbisenc.so.2 /
+# libvorbisfile.so.3. What it does not install is /usr/include/vorbis/ or
+# any of vorbis.pc, vorbisenc.pc, vorbisfile.pc - so the codec works at
+# runtime and nothing can be built against it.
+#
+# An audit of base found this is not a one-off. Of the shared libraries it
+# ships, the whole media set is in this state: FLAC, theora, mp3lame,
+# mpg123, lcms2, dav1d, libv4l2 and libvpx all have the library and neither
+# headers nor .pc. Only opus is complete. That is why gst-plugins-good
+# reported "Dependency flac not found" while /usr/lib/libFLAC.so sat right
+# there - the codecs were never missing, only undevelopable.
+#
+# The version is pinned to 1.3.7 to match the installed binary exactly, and
+# stage() keeps only the development files. -lvorbis resolves to base's
+# library and DT_NEEDED libvorbis.so.0 to base's soname, both untouched.
+#
+# libogg IS installed normally by its own package - base ships no libogg at
+# all, which is its own oddity given it ships libvorbis, which cannot work
+# without one.
+#
+# Snapshot's setup_recording() builds an EncodingContainerProfile of
+# "video/webm" holding video/x-vp8 and audio/x-vorbis. Without vorbisenc the
+# profile cannot be realised and camerabin fails its state change with the
+# unhelpful "Element failed to change its state".
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --disable-static
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+
+    # Drop everything base already owns; keep headers and the three .pc files.
+    rm -f "$STAGE"/usr/lib/libvorbis*.so*
+    rm -f "$STAGE"/usr/lib/libvorbis*.a
+    rm -rf "$STAGE"/usr/share/doc
+
+    # libtool .la files record an absolute libdir and a dependency_libs list.
+    # They are a liability generally, and actively wrong here: they would
+    # describe libraries this package does not install. Nothing on a modern
+    # system consumes them - pkg-config does this job.
+    rm -f "$STAGE"/usr/lib/*.la
+
+    # Guard: headers that describe a different ABI than the installed
+    # library would be worse than no headers at all.
+    local _s
+    _s=$(readelf -d /usr/lib/libvorbis.so 2>/dev/null | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p')
+    if [ "$_s" != "libvorbis.so.0" ]; then
+        echo "installed libvorbis soname is '$_s', expected libvorbis.so.0" >&2
+        exit 1
+    fi
+    echo "  soname check ok: system libvorbis is $_s"
+}

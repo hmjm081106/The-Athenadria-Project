@@ -1,0 +1,23 @@
+name=sdl2
+version=2.32.10
+release=1
+summary="sdl2"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/libsdl-org/SDL/releases/download/release-${version}/SDL2-${version}.tar.gz)
+watch=github:libsdl-org/SDL
+# The SDL repo also releases SDL 3; this package is SDL 2.
+watch_pattern='release-(2\.\d+\.\d+)'
+
+
+build() {
+    cd SDL2-${version};
+    ./configure --prefix=/usr --disable-static --enable-video-x11 --disable-video-wayland --disable-esd;
+    make
+}
+
+stage() {
+    cd SDL2-${version};
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,19 @@
+name=glu
+version=9.0.3
+release=1
+summary="glu"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://archive.mesa3d.org/glu/glu-${version}.tar.xz)
+watch=index:https://archive.mesa3d.org/glu/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

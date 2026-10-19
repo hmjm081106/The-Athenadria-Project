@@ -1,0 +1,21 @@
+name=lzo
+version=2.10
+release=1
+summary="lzo"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(http://www.oberhumer.com/opensource/lzo/download/lzo-${version}.tar.gz)
+watch=index:http://www.oberhumer.com/opensource/lzo/download/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-static --enable-shared;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

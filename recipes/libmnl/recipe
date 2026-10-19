@@ -1,0 +1,23 @@
+name=libmnl
+version=1.0.5
+release=1
+summary="Minimal userspace library for Netlink"
+homepage=https://netfilter.org/projects/libmnl/
+license=LGPL-2.1-or-later
+
+sources=(https://www.netfilter.org/pub/libmnl/libmnl-${version}.tar.bz2)
+sha256=(274b9b919ef3152bfb3da3a13c950dd60d6e2bcd54230ffeca298d03b40d0525)
+watch=index:https://www.netfilter.org/pub/libmnl/
+
+needs_build=(gcc make)
+
+build() {
+    cd "libmnl-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-static
+    make
+}
+
+stage() {
+    cd "libmnl-${version}"
+    make DESTDIR="$STAGE" install
+}

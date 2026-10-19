@@ -1,0 +1,24 @@
+name=sudo
+version=1.9.17p2
+release=1
+summary="sudo"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.sudo.ws/dist/sudo-${version}.tar.gz)
+watch=index:https://www.sudo.ws/dist/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --without-pam --with-env-editor --enable-zlib --disable-log-server --disable-log-client;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+    # setuid root: sudo must run as root to do anything. Set explicitly rather than trusting the
+    # upstream install to do it.
+    chmod 4755 "$STAGE/usr/bin/sudo"
+}

@@ -1,0 +1,19 @@
+name=libxml2
+version=2.15.4
+release=1
+summary="libxml2"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/libxml2/2.15/libxml2-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/libxml2/2.15/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dpython=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,21 @@
+name=dosfstools
+version=4.2
+release=1
+summary="dosfstools"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/dosfstools/dosfstools/releases/download/v${version}/dosfstools-${version}.tar.gz)
+watch=github:dosfstools/dosfstools
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --enable-compat-symlinks;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

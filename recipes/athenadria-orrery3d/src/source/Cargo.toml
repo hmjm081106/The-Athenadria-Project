@@ -1,0 +1,23 @@
+[package]
+name = "orrery3d"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bevy = "0.16.1"
+
+[[bin]]
+name = "orrery3d"
+path = "src/main.rs"
+
+[[bin]]
+name = "verify-kepler"
+path = "src/verify.rs"
+
+[profile.release]
+opt-level = 3
+
+# Bevy is unusably slow in a debug build; its own deps get optimised even when
+# our code does not, which keeps rebuilds of main.rs fast.
+[profile.dev.package."*"]
+opt-level = 3

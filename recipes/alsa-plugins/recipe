@@ -1,0 +1,40 @@
+name=alsa-plugins
+version=1.2.12
+release=2
+summary="ALSA plugins, including the pulse PCM that routes ALSA programs through PulseAudio"
+homepage=https://www.alsa-project.org/
+license=LGPL-2.1-or-later
+
+sources=(https://www.alsa-project.org/files/pub/plugins/alsa-plugins-${version}.tar.bz2)
+sha256=(7bd8a83d304e8e2d86a25895d8dcb0ef0245a8df32e271959cdbdc6af39b66f2)
+watch=index:https://www.alsa-project.org/files/pub/plugins/
+watch_pattern='alsa-plugins-([0-9.]+)\.tar\.bz2'
+
+needs_build=(alsa-lib pulseaudio)
+
+# --disable-libav drops the a52 (AC3 over S/PDIF) and lavrate plugins: 1.2.12
+# uses AVCodec.sample_fmts, which ffmpeg 9 removed, so a52 does not compile.
+
+# Plugins are dlopen()ed by alsa-lib; there is nothing to link against.
+options=(nodev)
+
+build() {
+    cd "alsa-plugins-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc \
+        --with-alsaconfdir=/etc/alsa/conf.d \
+        --disable-jack --disable-maemo-plugin --disable-libav
+    make
+}
+
+stage() {
+    cd "alsa-plugins-${version}"
+    make DESTDIR="$STAGE" install
+    # Without this, an ALSA-only program opens the sound card directly and
+    # either fails while PulseAudio holds it, or locks PulseAudio out.
+    # Making "default" the pulse PCM routes every ALSA program through it.
+    # The example is installed next to the other snippets in /etc/alsa/conf.d
+    # (because of --with-alsaconfdir), so link to it there.
+    ln -sf 99-pulseaudio-default.conf.example \
+        "$STAGE/etc/alsa/conf.d/99-pulseaudio-default.conf"
+    test -e "$STAGE/etc/alsa/conf.d/99-pulseaudio-default.conf"
+}

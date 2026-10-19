@@ -1,0 +1,25 @@
+name=gnupg
+version=2.5.24
+release=1
+summary="GNU Privacy Guard - OpenPGP signing and verification"
+homepage=https://gnupg.org/
+license=GPL-3.0-or-later
+
+sources=(https://www.gnupg.org/ftp/gcrypt/gnupg/gnupg-${version}.tar.bz2)
+sha256=(bf149d01a2b9fcc0e4589b8ae8697d3d5c557ea48ed95a3fa55dd3b1187e6039)
+watch=index:https://www.gnupg.org/ftp/gcrypt/gnupg/
+watch_pattern='gnupg-([0-9.]+)\.tar\.bz2'
+
+needs_build=(libgpg-error libgcrypt libksba libassuan npth)
+
+build() {
+    cd "gnupg-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+        --libdir=/usr/lib --disable-static --disable-doc
+    make
+}
+
+stage() {
+    cd "gnupg-${version}"
+    make DESTDIR="$STAGE" install
+}

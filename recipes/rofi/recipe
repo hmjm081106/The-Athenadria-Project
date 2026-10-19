@@ -1,0 +1,19 @@
+name=rofi
+version=2.0.0
+release=1
+summary="rofi"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/davatorium/rofi/releases/download/${version}/rofi-${version}.tar.xz)
+watch=github:davatorium/rofi
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dcheck=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

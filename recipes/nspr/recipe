@@ -1,0 +1,20 @@
+name=nspr
+version=4.40
+release=1
+summary="Netscape Portable Runtime"
+license="MPL-2.0"
+
+sources=(https://ftp.mozilla.org/pub/nspr/releases/v${version}/src/nspr-${version}.tar.gz)
+watch=index:https://ftp.mozilla.org/pub/nspr/releases/v4.40/src/
+
+
+build() {
+    cd nspr-$version/nspr;
+    ./configure --prefix=/usr --with-mozilla --enable-64bit --disable-debug --enable-optimize;
+    make
+}
+
+stage() {
+    cd nspr-$version/nspr;
+    make DESTDIR="$STAGE" install
+}

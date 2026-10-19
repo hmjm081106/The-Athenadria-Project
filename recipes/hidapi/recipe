@@ -1,0 +1,19 @@
+name=hidapi
+version=0.15.0
+release=1
+summary="hidapi"
+homepage=https://example.invalid
+license="custom"
+
+sources=(https://github.com/libusb/hidapi/archive/refs/tags/hidapi-${version}.tar.gz)
+watch=github:libusb/hidapi
+
+
+build() {
+    cmake -S "hidapi-hidapi-${version}" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

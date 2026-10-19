@@ -1,0 +1,20 @@
+name=flatpak
+version=1.18.4
+release=1
+summary="flatpak"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/flatpak/flatpak/releases/download/${version}/flatpak-${version}.tar.xz)
+sha256=(b899a7a00c48d2c626cb8ec33fe556720b376c25805d7222430c0fdca4c6ac8d)
+watch=github:flatpak/flatpak
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dsystem_helper=disabled -Ddconf=disabled -Dmalcontent=disabled -Dgir=disabled -Dgtkdoc=disabled -Dman=disabled -Dwayland_security_context=disabled -Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus-proxy -Dtests=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

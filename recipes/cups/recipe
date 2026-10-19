@@ -1,0 +1,22 @@
+name=cups
+version=2.4.19
+release=1
+summary="cups"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/OpenPrinting/cups/releases/download/v${version}/cups-${version}-source.tar.gz)
+sha256=(820984b12a67f98705785aae2dd1347fe0ac097828001d4583ff64574aed6389)
+watch=github:OpenPrinting/cups
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --libdir=/usr/lib --disable-avahi --disable-dbus --disable-systemd;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,19 @@
+name=tomlplusplus
+version=3.4.0
+release=1
+summary="tomlplusplus"
+homepage=https://marzer.github.io/tomlplusplus/
+license="custom"
+
+sources=(https://codeload.github.com/marzer/tomlplusplus/tar.gz/refs/tags/v${version})
+watch=github:marzer/tomlplusplus
+
+
+build() {
+    cmake -S tomlplusplus-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -Dtomlplusplus_BUILD_TESTS=OFF -Dtomlplusplus_BUILD_EXAMPLES=OFF -DCMAKE_INSTALL_LIBDIR=lib;
+    cmake --build build -j2
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

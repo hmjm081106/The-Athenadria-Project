@@ -1,0 +1,26 @@
+name=nftables
+version=1.1.7
+release=1
+summary="Userspace tool for the Linux packet filtering framework"
+homepage=https://netfilter.org/projects/nftables/
+license=GPL-2.0-only
+
+sources=(https://www.netfilter.org/pub/nftables/nftables-${version}.tar.xz)
+sha256=(a6fbf060d8d4fff001517a2b94f356bb4366bfbf0ba366366f9d27cc38caa58f)
+watch=index:https://www.netfilter.org/pub/nftables/
+
+# jansson and libedit are absent, so JSON output and the libedit CLI are off.
+needs_build=(gcc make pkg-config bison flex)
+needs_run=(libmnl libnftnl gmp readline)
+
+build() {
+    cd "nftables-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-static \
+                --with-cli=readline --disable-man-doc
+    make
+}
+
+stage() {
+    cd "nftables-${version}"
+    make DESTDIR="$STAGE" install
+}

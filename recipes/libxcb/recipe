@@ -1,0 +1,21 @@
+name=libxcb
+version=1.17.0
+release=1
+summary="libxcb"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://xcb.freedesktop.org/dist/libxcb-${version}.tar.xz)
+watch=index:https://xcb.freedesktop.org/dist/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

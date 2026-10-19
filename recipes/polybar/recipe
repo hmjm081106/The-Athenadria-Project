@@ -1,0 +1,19 @@
+name=polybar
+version=3.7.2
+release=2
+summary="polybar"
+homepage=https://polybar.github.io
+license="custom"
+
+sources=(https://github.com/polybar/polybar/releases/download/${version}/polybar-${version}.tar.gz)
+watch=github:polybar/polybar
+
+
+build() {
+    cmake -S polybar-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DENABLE_PULSEAUDIO=OFF -DENABLE_MPD=OFF -DENABLE_NETWORK=ON -DENABLE_CURL=ON -DENABLE_I3=ON -DENABLE_ALSA=ON -DBUILD_DOC=OFF "-DCMAKE_CXX_FLAGS=-include cstdint";
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

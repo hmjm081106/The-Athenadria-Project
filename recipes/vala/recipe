@@ -1,0 +1,21 @@
+name=vala
+version=0.56.19
+release=1
+summary="vala"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/vala/0.56/vala-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/vala/0.56/
+
+
+build() {
+    cd $name-$version;
+    GI_GIRDIR=/usr/share/gir-1.0 ./configure --prefix=/usr --disable-valadoc;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

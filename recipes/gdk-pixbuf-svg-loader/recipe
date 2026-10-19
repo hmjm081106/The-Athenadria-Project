@@ -1,0 +1,25 @@
+name=gdk-pixbuf-svg-loader
+version=1.0
+release=1
+summary="SVG loader module for gdk-pixbuf, backed by the librsvg already on this system"
+homepage=https://gitlab.gnome.org/GNOME/librsvg
+license="LGPL-2.1"
+
+# librsvg-2.so is installed here but was built with no pixbuf loader and no
+# headers, so SVG was unloadable system-wide and every scalable icon rendered
+# blank (blender and bibletime ship ONLY scalable icons -- they depend on this
+# module entirely). io-svg.c declares the slice of librsvg's classic C API it
+# needs, because there is no rsvg.h on this system to include.
+#
+# Nothing is fetched: the source is kept next to this recipe so it is covered
+# by the recipes backup and cannot be lost with a build directory.
+_src=/var/lib/minerva/recipes/gdk-pixbuf-svg-loader/io-svg.c
+
+build() {
+    cp "$_src" io-svg.c
+    gcc -O2 -shared -fPIC -o libpixbufloader-svg.so io-svg.c $(pkg-config --cflags --libs gdk-pixbuf-2.0 gmodule-2.0) -lrsvg-2
+}
+
+stage() {
+    install -Dm755 libpixbufloader-svg.so "$STAGE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+}

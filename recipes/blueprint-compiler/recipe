@@ -1,0 +1,29 @@
+name=blueprint-compiler
+version=0.22.2
+release=1
+summary="Compiler for .blp UI files - Alpaca's interface is written in Blueprint"
+homepage=https://gitlab.gnome.org/jwestman/blueprint-compiler
+license="LGPL-3.0-or-later"
+watch=index:https://download.gnome.org/sources/blueprint-compiler/0.22/
+
+sources=(https://download.gnome.org/sources/blueprint-compiler/0.22/blueprint-compiler-${version}.tar.xz)
+sha256=(231d72efbac931c235ac3e022fe94982095c20d88721d9a8dcf60152f2017e07)
+
+# A build-time tool for Alpaca, not a runtime dependency. It resolves the
+# types a .blp file references through gobject-introspection, which is why
+# every typelib Alpaca uses - WebKit 6.0 included, via
+# ui/widgets/activities/web_browser.blp - has to be installed before Alpaca
+# is compiled, not just before it is run.
+#
+# options=(nodev): this is a Python program plus data files, no library.
+options=(nodev)
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Ddocs=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

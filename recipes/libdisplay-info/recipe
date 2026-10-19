@@ -1,0 +1,18 @@
+name=libdisplay-info
+version=0.4.0
+release=1
+summary="EDID and DisplayID parsing library"
+homepage=https://gitlab.freedesktop.org/emersion/libdisplay-info
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/${version}/libdisplay-info-${version}.tar.gz)
+watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/emersion%2Flibdisplay-info/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

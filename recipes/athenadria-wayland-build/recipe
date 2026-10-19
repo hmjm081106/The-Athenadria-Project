@@ -1,0 +1,30 @@
+name=sway
+version=1.12
+release=4
+summary="Tiling Wayland compositor and replacement for the i3 window manager"
+homepage=https://swaywm.org/
+license="MIT"
+
+sources=(git+https://github.com/swaywm/sway.git#tag=${version}?signed 50-systemd-user.conf sway-portals.conf remove_git_version_format.patch)
+watch=github:swaywm/sway
+
+needs_build=(git meson ninja scdoc wayland-protocols)
+needs_run=(cairo gdk-pixbuf2 libevdev.so libinput libjson-c.so libpixman-1.so libudev.so libwayland-server.so libxcb libxkbcommon.so pango pcre2 ttf-font wlroots0.20 xcb-util-wm)
+
+prepare() {
+    cd "$name";
+    patch -Np1 -i "$SRC/remove_git_version_format.patch"
+}
+
+build() {
+    mkdir -p build;
+    arch-meson build "$name" -D sd-bus-provider=libsystemd -D werror=false -D b_ndebug=true;
+    ninja -C build
+}
+
+stage() {
+    DESTDIR="$STAGE" ninja -C build install;
+    install -Dm644 "$name/LICENSE" "$STAGE/usr/share/licenses/$name/LICENSE";
+    install -Dm644 50-systemd-user.conf -t "$STAGE/etc/sway/config.d/";
+    install -Dm644 sway-portals.conf "$STAGE/usr/share/xdg-desktop-portal/sway-portals.conf"
+}

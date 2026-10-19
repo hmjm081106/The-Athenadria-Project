@@ -1,0 +1,21 @@
+name=libgee
+version=0.20.8
+release=1
+summary="libgee"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.gnome.org/sources/libgee/0.20/libgee-${version}.tar.xz)
+watch=index:https://download.gnome.org/sources/libgee/0.20/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

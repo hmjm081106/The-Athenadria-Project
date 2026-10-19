@@ -1,0 +1,23 @@
+name=libfyaml
+version=0.9.6
+release=1
+summary="libfyaml"
+homepage=https://github.com/pantoniou/libfyaml
+license="MIT"
+
+sources=(https://github.com/pantoniou/libfyaml/archive/refs/tags/v${version}.tar.gz)
+watch=github:pantoniou/libfyaml
+
+
+build() {
+    cd libfyaml-$version;
+    mkdir -p build;
+    cd build;
+    cmake -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DENABLE_NETWORK=OFF ..;
+    make -j$(nproc)
+}
+
+stage() {
+    cd libfyaml-$version/build;
+    make DESTDIR="$STAGE" install
+}

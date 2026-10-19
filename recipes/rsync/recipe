@@ -1,0 +1,21 @@
+name=rsync
+version=3.5.1
+release=1
+summary="rsync"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://download.samba.org/pub/rsync/src/rsync-${version}.tar.gz)
+watch=index:https://download.samba.org/pub/rsync/src/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-md2man --disable-xxhash --disable-idn;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

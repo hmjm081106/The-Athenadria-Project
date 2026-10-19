@@ -1,0 +1,29 @@
+name=brotli
+version=1.1.0
+release=1
+summary="Brotli compression library - the decoder woff2 needs for WOFF2 web fonts"
+homepage=https://github.com/google/brotli
+license="MIT"
+watch=github:google/brotli
+
+sources=(https://github.com/google/brotli/archive/refs/tags/v${version}.tar.gz)
+sha256=(e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff)
+
+# 1.1.0 rather than the newer 1.2.0 on purpose. The only consumer here is
+# woff2 1.0.2, which upstream has not touched since 2019 and which finds
+# brotli through its own bundled FindBrotliDec module. 1.1.0 is the pairing
+# every distribution ships, so it is the one that is known to work.
+
+build() {
+    cmake -S $name-$version -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBROTLI_DISABLE_TESTS=ON
+    cmake --build build -j"$(nproc)"
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

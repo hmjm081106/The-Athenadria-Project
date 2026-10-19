@@ -1,0 +1,144 @@
+name=webkitgtk
+version=2.54.1
+release=1
+summary="WebKit for GTK4 - the WebKit 6.0 typelib Alpaca requires at startup"
+homepage=https://webkitgtk.org/
+license="LGPL-2.1-or-later AND BSD-2-Clause"
+watch=index:https://webkitgtk.org/releases/
+
+sources=(https://webkitgtk.org/releases/webkitgtk-${version}.tar.xz)
+sha256=(ea0bbb02dbdbc596874a4e7ad35b66645b3e0a232bd0e4081de5ed92eb0a397d)
+
+# WHY THIS IS IN THE CHAIN AT ALL
+#
+# Alpaca 9.2.5's src/main.py has an unguarded
+# gi.require_version("WebKit", "6.0") at module scope, and
+# src/ui/widgets/activities/web_browser.blp opens with `using WebKit 6.0;`.
+# So WebKit is needed both to RUN Alpaca and to COMPILE it - blueprint
+# resolves .blp types through introspection. It is used for exactly one
+# feature, the in-app web browser activity, but there is no way to start the
+# app without it short of patching the import out.
+#
+# USE_GTK4 defaults ON in 2.54 and produces the webkitgtk-6.0 API, which is
+# the one that provides the WebKit-6.0 typelib. ENABLE_INTROSPECTION also
+# defaults ON and is a FATAL_ERROR if gobject-introspection is missing, so
+# the typelib is not something that has to be asked for.
+#
+# MEMORY, AND WHY THE JOB POOLS ARE NOT OPTIONAL
+#
+# This machine has 24 cores, 30 GB of RAM and only 2 GB of swap, and the only
+# linker available is GNU ld - no lld, no mold, no gold. Linking
+# libwebkitgtk-6.0.so with bfd takes several GB on its own, and WebKit queues
+# several large links near the end of the build. At -j24 with concurrent links
+# this OOMs. Unified builds (default ON for release) keep the translation unit
+# count down but make each one much bigger, which is the other half of the
+# memory pressure.
+#
+# The pools are set through WEBKIT_NINJA_LINK_MAX / WEBKIT_NINJA_COMPILE_MAX
+# and NOT through CMake's own -DCMAKE_JOB_POOLS. That matters: WebKit declares
+# its own pools in WebKitCommon.cmake and ends with
+#
+#     set_property(GLOBAL PROPERTY JOB_POOLS ${WK_POOLS})
+#
+# which replaces whatever CMAKE_JOB_POOLS put there. Passing
+# -DCMAKE_JOB_POOLS="compile=12;link=1" therefore configures cleanly, writes
+# `pool = compile` into build.ninja via CMAKE_JOB_POOL_COMPILE, and then
+# ninja dies immediately on "unknown pool name 'compile'" - because the pools
+# that actually got declared are named link_pool_jobs and compile_pool_jobs.
+# The environment variables are the supported knob and the only one that
+# survives.
+#
+# Upstream's own Release default is link_pool_jobs=4. That is too many for
+# bfd on this box, hence 1.
+#
+# WHAT IS TURNED OFF AND WHY
+#
+#   USE_LIBBACKTRACE  libbacktrace is not packaged here.
+#   USE_LCMS          lcms2 is not packaged (colour management).
+#   USE_AVIF          libavif is not packaged.
+#   USE_JPEGXL        libjxl is not packaged.
+#   ENABLE_GAMEPAD    needs libmanette, not packaged.
+#   ENABLE_MINIBROWSER  WebKit's own demo browser; nothing needs it.
+#   ENABLE_WEBDRIVER  browser automation; nothing needs it, and it is a
+#                     meaningful slice of build time.
+#   ENABLE_SPEECH_SYNTHESIS
+#                     needs EITHER libspiel OR flite >= 2.2, and the cmake
+#                     errors out if neither is present rather than degrading.
+#                     flite is a complete text-to-speech engine and libspiel
+#                     needs a speech-provider daemon; this is the Web Speech
+#                     API's synthesis half, which is marginal in an embedded
+#                     browser. Off rather than packaging a TTS engine for it.
+#   USE_SYSTEM_SYSPROF_CAPTURE
+#                     sysprof-capture-4 is not packaged. WebKit carries its
+#                     own copy at Source/ThirdParty/libsysprof-capture, so
+#                     this only chooses system-vs-bundled, and bundled is
+#                     the one that exists.
+#   USE_SYSTEM_UNIFDEF
+#                     same shape: Source/CMakeLists.txt:16 does
+#                     find_package(Unifdef REQUIRED) when this is ON, and
+#                     unifdef is not packaged here. WebKit bundles it at
+#                     Source/ThirdParty/unifdef and builds it itself when
+#                     this is OFF. Note this guard is in Source/CMakeLists.txt,
+#                     NOT in Source/cmake/ - which is why a sweep of
+#                     Source/cmake/*.cmake alone misses it.
+#
+# EVERY OPTION THAT DEFAULTS ON WAS CHECKED AGAINST THIS SYSTEM, because
+# OptionsGTK.cmake has 20 separate FATAL_ERROR guards and they fire one per
+# configure run. The ones that pass on their own: BUBBLEWRAP_SANDBOX (bwrap
+# and xdg-dbus-proxy installed), JOURNALD_LOG (libsystemd 261), INTROSPECTION
+# (gobject-introspection 1.84), SPELLCHECK (enchant), USE_GBM / USE_LIBDRM
+# (mesa 26.2.4), X11 and WAYLAND targets (gtk4 supports both), and
+# USE_WOFF2 (now that woff2 is packaged). ENABLE_QUARTZ_TARGET also defaults
+# ON but self-disables at OptionsGTK.cmake:183 when GTK has no Quartz
+# backend, so it needs no flag.
+#
+# TWO PACKAGES EXIST ONLY BECAUSE OF THIS RECIPE'S FATAL GUARDS:
+#   libsecret  - USE_LIBSECRET, credential storage
+#   hyphen     - USE_LIBHYPHEN, CSS `hyphens: auto`
+# Both are small, both are genuine features, and both were cheaper to build
+# than to argue with.
+#
+# Kept ON: ENABLE_BUBBLEWRAP_SANDBOX, because bwrap and xdg-dbus-proxy are
+# both already installed and a web engine should not run unsandboxed; and
+# ENABLE_JOURNALD_LOG, because libsystemd 261 is here.
+#
+# A NOTE ON CODECS: this builds against gstreamer core, plugins-base and the
+# mpegts library from plugins-bad. That satisfies WebKit's build requirements
+# and gives audio, but actual video playback on the web would additionally
+# want gst-plugins-good and gst-libav, which are not packaged yet.
+
+build() {
+    # See the memory note above - these are WebKit's own pool controls.
+    export WEBKIT_NINJA_COMPILE_MAX=12
+    export WEBKIT_NINJA_LINK_MAX=1
+
+    cmake -S $name-$version -B build -G Ninja \
+        -DPORT=GTK \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_INSTALL_LIBEXECDIR=lib \
+        -DCMAKE_SKIP_INSTALL_RPATH=ON \
+        -DUSE_GTK4=ON \
+        -DUSE_SOUP2=OFF \
+        -DENABLE_INTROSPECTION=ON \
+        -DENABLE_DOCUMENTATION=OFF \
+        -DENABLE_SPELLCHECK=ON \
+        -DENABLE_BUBBLEWRAP_SANDBOX=ON \
+        -DENABLE_JOURNALD_LOG=ON \
+        -DENABLE_MINIBROWSER=OFF \
+        -DENABLE_WEBDRIVER=OFF \
+        -DENABLE_GAMEPAD=OFF \
+        -DUSE_LIBBACKTRACE=OFF \
+        -DUSE_LCMS=OFF \
+        -DUSE_AVIF=OFF \
+        -DUSE_JPEGXL=OFF \
+        -DENABLE_SPEECH_SYNTHESIS=OFF \
+        -DUSE_SYSTEM_SYSPROF_CAPTURE=OFF \
+        -DUSE_SYSTEM_UNIFDEF=OFF
+    cmake --build build
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

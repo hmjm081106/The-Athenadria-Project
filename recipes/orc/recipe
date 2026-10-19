@@ -1,0 +1,21 @@
+name=orc
+version=0.4.44
+release=1
+summary="Optimised Inner Loop Runtime Compiler - gst-plugins-base's SIMD backend"
+homepage=https://gstreamer.freedesktop.org/modules/orc.html
+license="BSD-2-Clause"
+watch=index:https://gstreamer.freedesktop.org/src/orc/
+
+sources=(https://gstreamer.freedesktop.org/src/orc/orc-${version}.tar.xz)
+sha256=(4aeb97aea2b58224029dc2b23d7d064cfa990cb4fb8c4da440bcbe9c95bc5d2d)
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dbenchmarks=disabled -Dexamples=disabled -Dtests=disabled \
+        -Dorc-test=enabled -Dhotdoc=disabled
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

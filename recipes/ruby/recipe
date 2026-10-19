@@ -1,0 +1,54 @@
+name=ruby
+version=3.4.11
+release=2
+summary="Ruby interpreter - WebKitGTK runs its code generators in Ruby"
+homepage=https://www.ruby-lang.org/
+license="BSD-2-Clause OR Ruby"
+watch=index:https://cache.ruby-lang.org/pub/ruby/3.4/
+
+sources=(https://cache.ruby-lang.org/pub/ruby/3.4/ruby-${version}.tar.xz)
+sha256=(f79c6e789ce4f30f77c88a40b23b93e2547c512a843dc17db27ab1f5cc66f4e4)
+
+# This is here for ONE reason: WebKit's build runs a pile of .rb generators
+# and refuses to configure without an interpreter. WebKitCommon.cmake only
+# does find_program(ruby) and asks it for RUBY_VERSION - it never wants the
+# development headers - so nothing here needs to be generous.
+#
+# Documentation generation is the bulk of a default ruby build and none of it
+# is wanted, hence both --disable-install-*doc.
+#
+# release 2: libyaml must be installed FIRST.
+#
+# Ruby's configure does not fail when libyaml is absent. It prints "yaml.h
+# not found", skips building the psych extension, and exits 0. release 1 was
+# built that way, and the consequence appeared about 1000 steps into WebKit's
+# build instead - its DerivedSources generators `require 'yaml'`, and ninja
+# died with "cannot load such file -- psych (LoadError)".
+#
+# Note libfyaml 0.9.6 was already on this system and is NOT a substitute:
+# different implementation, and psych wants libyaml's yaml.h and -lyaml.
+#
+# The check at the end of build() exists so this can never pass silently
+# again. A ruby without psych is not a usable ruby here.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr \
+        --enable-shared \
+        --disable-install-doc \
+        --disable-install-rdoc \
+        --with-out-ext=tk,tcl
+    make -j"$(nproc)"
+
+    # Fail loudly rather than ship a ruby that cannot read YAML.
+    if ! ./ruby -Ilib -I.ext/common -I.ext/x86_64-linux -e "require 'yaml'" 2>/dev/null; then
+        echo "ruby built WITHOUT psych - libyaml is missing or was not found" >&2
+        exit 1
+    fi
+    echo "  psych/yaml present"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

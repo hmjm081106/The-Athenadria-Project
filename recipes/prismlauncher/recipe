@@ -1,0 +1,30 @@
+name=prismlauncher
+version=11.1.1
+release=1
+summary="Minecraft launcher (Prism Launcher)"
+homepage=https://prismlauncher.org
+license="GPL3"
+
+sources=(https://github.com/PrismLauncher/PrismLauncher/releases/download/${version}/PrismLauncher-${version}.tar.gz)
+sha256=(9ea53f93714cd2a59dc0f38153690a59a3f06f439934d1410ec364cc7f363eb5)
+watch=github:PrismLauncher/PrismLauncher
+
+
+prepare() {
+    cd "PrismLauncher-${version}";
+    sed -i 's/-target 7 -source 7/-target 8 -source 8/' libraries/javacheck/CMakeLists.txt libraries/launcher/CMakeLists.txt;
+    sed -i 's/-Wall -Wextra -Wpedantic -Werror/-Wall -Wextra -Wpedantic/' launcher/CMakeLists.txt
+}
+
+build() {
+    cd "PrismLauncher-${version}";
+    export JAVA_HOME=/opt/jdk21;
+    export PATH="/opt/jdk21/bin:$PATH";
+    cmake -S . -B build -DJAVA_HOME=/opt/jdk21 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DLauncher_QT_VERSION_MAJOR=6 -DLauncher_BUILD_PLATFORM=athenadria -DENABLE_LTO=OFF -DBUILD_TESTING=OFF;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    cd "PrismLauncher-${version}";
+    DESTDIR="${STAGE}" cmake --install build
+}

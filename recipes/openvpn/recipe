@@ -1,0 +1,23 @@
+name=openvpn
+version=2.7.7
+release=1
+summary="OpenVPN daemon (the IVPN client uses it for the OpenVPN protocol and its obfuscation modes)"
+homepage=https://openvpn.net/
+license="GPL-2.0"
+
+sources=(https://github.com/OpenVPN/openvpn/releases/download/v${version}/openvpn-${version}.tar.gz)
+watch=index:https://github.com/OpenVPN/openvpn/releases
+
+# 2.7 rather than 2.6: this system has OpenSSL 4, which 2.6 does not build
+# against. DCO is off because the kernel has no ovpn module.
+# IVPN looks for the binary at /usr/sbin/openvpn specifically.
+build() {
+    cd openvpn-$version
+    ./configure --prefix=/usr --sbindir=/usr/sbin --sysconfdir=/etc --disable-static --disable-dco --enable-lzo --enable-lz4
+    make
+}
+
+stage() {
+    cd openvpn-$version
+    make install DESTDIR="$STAGE"
+}

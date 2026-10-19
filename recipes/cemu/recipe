@@ -1,0 +1,58 @@
+name=cemu
+version=2.6
+release=4
+summary="Wii U emulator (built from local patched source tree)"
+homepage=https://cemu.info
+license="MPL2"
+
+# The original patched source tree this was built from is no longer on disk, so
+# release 3 onwards repacks the already-installed payload verbatim and adds the
+# desktop entry that release 2 never shipped (Cemu was invisible in the app
+# menu). Release 4 adds the real upstream icon: release 3 pointed the entry at
+# the generic "applications-games", which does not exist in this system's
+# Adwaita (only "applications-games-symbolic" does), so it rendered blank.
+_installed=/opt/cemu
+sources=(https://raw.githubusercontent.com/cemu-project/Cemu/v${version}/dist/linux/info.cemu.Cemu.png)
+
+build() {
+    # upstream ships one 128x128 PNG; fill in the sizes an icon theme expects
+    for sz in 16 22 24 32 48 64 96; do
+        magick info.cemu.Cemu.png -resize ${sz}x${sz} cemu-${sz}.png
+    done
+}
+
+stage() {
+    install -d "${STAGE}/opt/cemu"
+    cp -a "${_installed}/Cemu_release" "${STAGE}/opt/cemu/"
+    cp -a "${_installed}/gameProfiles" "${STAGE}/opt/cemu/"
+    cp -a "${_installed}/resources" "${STAGE}/opt/cemu/"
+
+    install -d "${STAGE}/usr/bin"
+    printf '%s\n' \
+        '#!/bin/bash' \
+        'cd /opt/cemu || exit 1' \
+        'exec /opt/cemu/Cemu_release "$@"' \
+        > "${STAGE}/usr/bin/cemu"
+    chmod 755 "${STAGE}/usr/bin/cemu"
+
+    install -Dm644 info.cemu.Cemu.png "${STAGE}/usr/share/icons/hicolor/128x128/apps/cemu.png"
+    for sz in 16 22 24 32 48 64 96; do
+        install -Dm644 "cemu-${sz}.png" "${STAGE}/usr/share/icons/hicolor/${sz}x${sz}/apps/cemu.png"
+    done
+
+    install -d "${STAGE}/usr/share/applications"
+    printf '%s\n' \
+        '[Desktop Entry]' \
+        'Type=Application' \
+        'Name=Cemu' \
+        'GenericName=Wii U Emulator' \
+        'Comment=Play Wii U games' \
+        'Exec=cemu' \
+        'Icon=cemu' \
+        'Terminal=false' \
+        'Categories=Game;Emulator;' \
+        'Keywords=emulator;wiiu;nintendo;' \
+        'StartupWMClass=Cemu' \
+        > "${STAGE}/usr/share/applications/cemu.desktop"
+    chmod 644 "${STAGE}/usr/share/applications/cemu.desktop"
+}

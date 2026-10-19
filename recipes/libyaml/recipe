@@ -1,0 +1,35 @@
+name=libyaml
+version=0.2.5
+release=1
+summary="YAML 1.1 parser - what Ruby's psych extension needs, which WebKit's generators need"
+homepage=https://pyyaml.org/wiki/LibYAML
+license="MIT"
+watch=github:yaml/libyaml
+
+sources=(https://github.com/yaml/libyaml/releases/download/${version}/yaml-${version}.tar.gz)
+sha256=(c642ae9b75fee120b2d96c712538bd2cf283228d2337df2cf2988e3c02678ef4)
+
+# The tarball unpacks to yaml-$version, not libyaml-$version.
+#
+# This is NOT the same thing as the libfyaml 0.9.6 already installed here.
+# libfyaml is a separate, fully conformant YAML implementation; Ruby's psych
+# links libyaml specifically and looks for yaml.h and -lyaml. Having libfyaml
+# installed is why this gap was easy to miss.
+#
+# The chain: WebKit's DerivedSources generators are Ruby scripts that
+# `require 'yaml'`, which is psych, which is a C extension around libyaml.
+# Without libyaml at Ruby build time, Ruby's configure prints "yaml.h not
+# found", skips psych, and completes successfully - so the breakage only
+# surfaces thousands of build steps later as
+# "cannot load such file -- psych (LoadError)".
+
+build() {
+    cd yaml-$version
+    ./configure --prefix=/usr --disable-static
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd yaml-$version
+    make DESTDIR="$STAGE" install
+}

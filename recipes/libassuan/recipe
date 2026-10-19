@@ -1,0 +1,21 @@
+name=libassuan
+version=3.0.2
+release=1
+summary="libassuan"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.gnupg.org/ftp/gcrypt/libassuan/libassuan-${version}.tar.bz2)
+watch=index:https://www.gnupg.org/ftp/gcrypt/libassuan/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

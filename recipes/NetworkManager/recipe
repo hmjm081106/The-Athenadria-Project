@@ -1,0 +1,19 @@
+name=NetworkManager
+version=1.58.1
+release=1
+summary="NetworkManager"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/archive/${version}/NetworkManager-${version}.tar.gz)
+watch=index:https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/archive/1.58.1/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dsystemd_journal=false -Dselinux=false -Dpolkit=false -Dbluez5_dun=false -Dmodem_manager=false -Dteamdctl=false -Dconcheck=false -Ddocs=false -Dintrospection=false -Dqt=false -Dtests=no -Dclat=false -Dlibaudit=no -Dcrypto=null -Dppp=false -Dovs=false -Dnmtui=false -Dnm_cloud_setup=false -Dnbft=false -Dman=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

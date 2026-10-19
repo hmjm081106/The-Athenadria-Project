@@ -1,0 +1,21 @@
+name=scdoc
+version=1.11.5
+release=1
+summary="Tool for generating roff manual pages"
+homepage=https://git.sr.ht/~sircmpwn/scdoc/
+license="MIT"
+
+sources=(scdoc-${version}.tar.gz::https://git.sr.ht/~sircmpwn/scdoc/archive/${version}.tar.gz)
+watch=index:https://git.sr.ht/~sircmpwn/scdoc/archive/
+
+
+build() {
+    cd "$name-$version";
+    make PREFIX=/usr LDFLAGS="$LDFLAGS"
+}
+
+stage() {
+    cd "$name-$version";
+    make PREFIX=/usr DESTDIR="$STAGE" install;
+    install -Dm644 COPYING -t "$STAGE/usr/share/licenses/$name"
+}

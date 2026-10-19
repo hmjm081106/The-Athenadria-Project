@@ -1,0 +1,42 @@
+name=runuser
+version=2.42.2
+release=2
+summary="runuser from util-linux: run a command as another user without a password (needed by IVPN split tunnelling)"
+homepage=https://github.com/util-linux/util-linux
+license="GPL-2.0"
+
+# LFS builds util-linux with --disable-runuser, so the binary was never
+# installed. The IVPN daemon shells out to runuser for split tunnelling and
+# logs "Binary Not Found (runuser)" without it. Build the same util-linux
+# version that is already installed, but install only this one program so the
+# rest of the base system is left untouched.
+sources=(https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-${version}.tar.xz)
+watch=index:https://www.kernel.org/pub/linux/utils/util-linux/v2.42/
+
+build() {
+    cd util-linux-$version
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-all-programs --enable-runuser --disable-static
+    make runuser
+}
+
+stage() {
+    cd util-linux-$version
+    install -Dm755 runuser "$STAGE/usr/bin/runuser"
+
+    # There is no /etc/pam.d/runuser on this system, so PAM falls through to
+    # /etc/pam.d/other, which is all pam_deny -- runuser then dies with
+    # "failed to establish user credentials". pam_rootok lets root switch
+    # user without a password, which is the whole point of runuser.
+    install -d "$STAGE/etc/pam.d"
+    cat > "$STAGE/etc/pam.d/runuser" <<PAMEOF
+auth            sufficient      pam_rootok.so
+account         required        pam_unix.so
+session         required        pam_unix.so
+PAMEOF
+    cat > "$STAGE/etc/pam.d/runuser-l" <<PAMEOF
+auth            include         runuser
+account         include         runuser
+session         include         runuser
+PAMEOF
+    install -Dm644 man/man1/runuser.1 "$STAGE/usr/share/man/man1/runuser.1" 2>/dev/null || true
+}

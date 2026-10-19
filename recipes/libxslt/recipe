@@ -1,0 +1,27 @@
+name=libxslt
+version=1.1.45
+release=1
+summary="XSLT 1.0 processor built on libxml2 - required by WebKitGTK"
+homepage=https://gitlab.gnome.org/GNOME/libxslt
+license="MIT"
+watch=index:https://download.gnome.org/sources/libxslt/1.1/
+
+sources=(https://download.gnome.org/sources/libxslt/1.1/libxslt-${version}.tar.xz)
+sha256=(9acfe68419c4d06a45c550321b3212762d92f41465062ca4ea19e632ee5d216e)
+
+# The tarball carries both autotools and CMake. Autotools is the one upstream
+# treats as primary and the one that lays out /usr the way libxml2 already did.
+# python bindings are off: nothing here consumes them and they would need a
+# second build against python 3.14.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --sysconfdir=/etc \
+        --disable-static --without-python
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

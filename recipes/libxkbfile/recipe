@@ -1,0 +1,19 @@
+name=libxkbfile
+version=1.2.0
+release=1
+summary="libxkbfile"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/lib/libxkbfile-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/lib/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

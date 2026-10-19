@@ -1,0 +1,19 @@
+name=fontconfig
+version=2.16.0
+release=1
+summary="fontconfig"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.freedesktop.org/software/fontconfig/release/fontconfig-${version}.tar.xz)
+watch=index:https://www.freedesktop.org/software/fontconfig/release/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

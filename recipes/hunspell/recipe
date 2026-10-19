@@ -1,0 +1,32 @@
+name=hunspell
+version=1.7.2
+release=1
+summary="Spell checker - the provider enchant needs in order to install at all"
+homepage=https://hunspell.github.io/
+license="GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1"
+watch=github:hunspell/hunspell
+
+sources=(https://github.com/hunspell/hunspell/archive/refs/tags/v${version}.tar.gz)
+sha256=(69fa312d3586c988789266eaf7ffc9861d9f6396c31fc930a014d551b59bbd6e)
+
+# hunspell has to exist BEFORE enchant. enchant's make install runs an
+# install-data-hook that does `cd $DESTDIR/usr/lib/enchant-2`, and that
+# directory is only created if at least one provider was built - so with no
+# hunspell, nuspell or aspell on the system enchant does not fail to work,
+# it fails to INSTALL.
+#
+# The GitHub tag archive is the raw tree with no configure script, so the
+# autotools have to be run first. autopoint comes from AM_GNU_GETTEXT in
+# configure.ac.
+
+build() {
+    cd $name-$version
+    autoreconf -vfi
+    ./configure --prefix=/usr --disable-static --with-ui=no
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

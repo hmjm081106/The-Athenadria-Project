@@ -1,0 +1,24 @@
+name=libfuse
+version=3.18.3
+release=1
+summary="libfuse3"
+homepage=https://github.com/libfuse/libfuse
+license="LGPL"
+
+sources=(https://github.com/libfuse/libfuse/archive/refs/tags/fuse-${version}.tar.gz)
+watch=github:libfuse/libfuse
+
+
+build() {
+    cd libfuse-fuse-$version;
+    meson setup build --prefix=/usr --buildtype=release -Dexamples=false -Dtests=false -Denable-usdt=false;
+    meson compile -C build
+}
+
+stage() {
+    cd libfuse-fuse-$version;
+    meson install -C build --destdir "$STAGE"
+    # setuid root: lets users mount FUSE filesystems. Set explicitly rather than trusting the
+    # upstream install to do it.
+    chmod 4755 "$STAGE/usr/bin/fusermount3"
+}

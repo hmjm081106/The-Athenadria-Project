@@ -1,0 +1,27 @@
+name=nss
+version=3.129
+release=1
+summary="Network Security Services"
+license="MPL-2.0"
+
+sources=(https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_129_RTM/src/nss-${version}.tar.gz)
+watch=index:https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_129_RTM/src/
+
+
+build() {
+    cd nss-$version/nss;
+    ./build.sh --system-nspr --system-sqlite --opt -j 8 --disable-tests || true;
+    test -f ../dist/Release/lib/libnss3.so
+}
+
+stage() {
+    cd nss-$version;
+    install -d "$STAGE/usr/lib" "$STAGE/usr/include/nss" "$STAGE/usr/bin" "$STAGE/usr/lib/pkgconfig";
+    find dist/Release/lib -name '*.so' -o -name '*.chk' | xargs -I{} install -m755 {} "$STAGE/usr/lib/";
+    cp -r dist/public/nss/* "$STAGE/usr/include/nss/";
+    find dist/Release/bin -type f -executable -exec install -m755 {} "$STAGE/usr/bin/" \;;
+    for pc in nss.pc nss-config;
+    do
+        find dist -name "$pc" -exec cp {} "$STAGE/usr/lib/pkgconfig/" \; 2> /dev/null || true;
+    done
+}

@@ -1,0 +1,55 @@
+name=xcb-util-xrm
+version=1.3
+release=1
+summary="XCB utility functions for the X resource manager"
+license="MIT"
+
+sources=(https://github.com/Airblader/xcb-util-xrm/archive/refs/tags/v${version}.tar.gz)
+watch=github:Airblader/xcb-util-xrm
+
+
+prepare() {
+    cd xcb-util-xrm-$version;
+    cat > configure.ac <<'CONFEOF'
+AC_PREREQ(2.62)
+AC_INIT([xcb-util-xrm],1.3,[xcb@lists.freedesktop.org])
+AC_CONFIG_SRCDIR([Makefile.am])
+AC_CONFIG_MACRO_DIR([m4])
+
+AC_USE_SYSTEM_EXTENSIONS
+
+AM_INIT_AUTOMAKE([foreign dist-bzip2 subdir-objects])
+AM_MAINTAINER_MODE
+
+AC_PROG_CC
+LT_INIT
+PKG_PROG_PKG_CONFIG
+
+xcbincludedir='${includedir}/xcb'
+AC_SUBST(xcbincludedir)
+pkgconfigdir='${libdir}/pkgconfig'
+AC_SUBST(pkgconfigdir)
+
+PKG_CHECK_MODULES(XCB, xcb)
+PKG_CHECK_MODULES(XCB_AUX, xcb-aux)
+PKG_CHECK_MODULES(XLIB, x11)
+
+AC_OUTPUT([Makefile
+	xcb-xrm.pc
+	xcb_xrm_intro
+	])
+CONFEOF
+
+}
+
+build() {
+    cd xcb-util-xrm-$version;
+    autoreconf -fi;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd xcb-util-xrm-$version;
+    make DESTDIR="$STAGE" install
+}

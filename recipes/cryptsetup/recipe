@@ -1,0 +1,21 @@
+name=cryptsetup
+version=2.8.8
+release=1
+summary="cryptsetup"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://cdn.kernel.org/pub/linux/utils/cryptsetup/v2.8/cryptsetup-${version}.tar.xz)
+watch=index:https://cdn.kernel.org/pub/linux/utils/cryptsetup/v2.8/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-static --with-crypto_backend=openssl --disable-asciidoc --disable-ssh-token --disable-fips;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

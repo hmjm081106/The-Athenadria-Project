@@ -1,0 +1,32 @@
+name=balena-etcher
+version=2.1.7
+release=1
+summary="Flash OS images to SD cards and USB drives, safely and easily"
+homepage=https://github.com/balena-io/etcher
+license=Apache-2.0
+
+# Upstream ships Linux builds only as .deb/.rpm/.zip. The .deb is used here
+# (same approach as the ivpn recipe) because it carries the real .desktop
+# file and icon alongside the binary instead of a bare portable directory.
+sources=(https://github.com/balena-io/etcher/releases/download/v${version}/balena-etcher_${version}_amd64.deb)
+sha256=(9dbea6165ddee1ec1f1b7a38fe92f0d2c54c6217710438a7af6752c267d19395)
+watch="cmd:curl -fsS https://api.github.com/repos/balena-io/etcher/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"tag_name\"].lstrip(\"v\"))'"
+
+# Bundles its own private Electron/Chromium libraries under /opt/balena-etcher;
+# nothing else on the system links against them.
+options=(nodev)
+
+build() {
+    ar x balena-etcher_${version}_amd64.deb
+    rm -rf payload && mkdir payload
+    tar --zstd -xf data.tar.zst -C payload
+}
+
+stage() {
+    mkdir -p "$STAGE/opt"
+    cp -a payload/usr/lib/balena-etcher "$STAGE/opt/balena-etcher"
+
+    # The extraction filter strips setuid/setgid bits; Electron's sandbox
+    # helper needs this back or the app falls back to running unsandboxed.
+    chmod 4755 "$STAGE/opt/balena-etcher/chrome-sandbox"
+}

@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""jdate - print or convert dates in the Julian calendar.
+
+Athenadria's `date`. Scripts call this instead of coreutils `date` when they
+want the system's own calendar. Only the DATE differs between the calendars;
+the time of day is identical, so time formatting is left to `date`.
+"""
+import argparse
+import sys
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+import jlib
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="jdate",
+        description="Print or convert a date in the Julian calendar.",
+        epilog="Julian currently runs 13 days behind Gregorian. "
+               "Example: jdate -d 2026-12-25  ->  12 December 2026")
+    p.add_argument("-d", "--date", metavar="WHEN",
+                   help="a Gregorian date to convert (YYYY-MM-DD, or "
+                        "today/tomorrow/yesterday)")
+    p.add_argument("-j", "--julian", metavar="WHEN",
+                   help="read WHEN as a JULIAN date instead, and show what it "
+                        "is in Gregorian")
+    p.add_argument("--greg", action="store_true",
+                   help="print the Gregorian equivalent instead")
+    p.add_argument("--jdn", action="store_true",
+                   help="print the Julian Day Number")
+    p.add_argument("--iso", action="store_true", help="print as YYYY-MM-DD")
+    p.add_argument("--both", action="store_true",
+                   help="print both calendars and the current gap")
+    p.add_argument("format", nargs="?",
+                   help="+FORMAT, e.g. +'%%a, %%b %%-d' (%%F julian iso, "
+                        "%%G gregorian iso, %%j day number)")
+    args = p.parse_args()
+
+    try:
+        if args.julian:
+            g = jlib.parse_gregorian(args.julian)   # same YYYY-MM-DD shape
+            d = jlib.JDate.from_julian(g.year, g.month, g.day)
+        elif args.date:
+            g = jlib.parse_gregorian(args.date)
+            d = jlib.JDate.from_gregorian(g.year, g.month, g.day)
+        else:
+            d = jlib.JDate.today()
+    except ValueError as exc:
+        sys.exit(f"jdate: {exc}")
+
+    if args.format and args.format.startswith("+"):
+        print(d.format(args.format[1:]))
+    elif args.jdn:
+        print(d.jdn)
+    elif args.greg:
+        print(d.greg_iso() if args.iso else
+              f"{jlib.DAYS[d.dow]}, {d.gday} {jlib.MONTHS[d.gmonth - 1]} {d.gyear}")
+    elif args.both:
+        print(f"Julian     {d.long()}")
+        print(f"Gregorian  {jlib.DAYS[d.dow]}, {d.gday} "
+              f"{jlib.MONTHS[d.gmonth - 1]} {d.gyear}")
+        print(f"JDN        {d.jdn}")
+        print(f"gap        {d.gap} days behind Gregorian")
+    elif args.iso:
+        print(d.iso())
+    else:
+        print(d.long())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

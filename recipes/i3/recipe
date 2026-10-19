@@ -1,0 +1,19 @@
+name=i3
+version=4.25.1
+release=1
+summary="i3"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/i3/i3/archive/refs/tags/${version}.tar.gz)
+watch=github:i3/i3
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Ddocs=false -Dmans=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,25 @@
+name=libgcrypt
+version=1.12.4
+release=1
+summary="GnuPG's general-purpose cryptographic library"
+homepage=https://gnupg.org/software/libgcrypt/
+license=LGPL-2.1-or-later
+
+sources=(https://www.gnupg.org/ftp/gcrypt/libgcrypt/libgcrypt-${version}.tar.bz2)
+sha256=(d77f68f48879510e79a2f65977ccc68981781ea0923e5bdffac2a193ea3d660e)
+watch=index:https://www.gnupg.org/ftp/gcrypt/libgcrypt/
+watch_pattern='libgcrypt-([0-9.]+)\.tar\.bz2'
+
+needs_build=(libgpg-error)
+
+build() {
+    cd "libgcrypt-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+        --libdir=/usr/lib --disable-static 
+    make
+}
+
+stage() {
+    cd "libgcrypt-${version}"
+    make DESTDIR="$STAGE" install
+}

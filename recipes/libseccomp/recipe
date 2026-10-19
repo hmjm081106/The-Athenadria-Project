@@ -1,0 +1,22 @@
+name=libseccomp
+version=2.6.1
+release=1
+summary="libseccomp"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/seccomp/libseccomp/releases/download/v${version}/libseccomp-${version}.tar.gz)
+sha256=(501f66c667225d53791b97e1d7cf85ab764c297d04881f60f38f451c4b0ee1be)
+watch=github:seccomp/libseccomp
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-python;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

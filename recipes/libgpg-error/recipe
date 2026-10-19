@@ -1,0 +1,22 @@
+name=libgpg-error
+version=1.61
+release=1
+summary="libgpg-error"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${version}.tar.bz2)
+sha256=(7a85413f2bc354f4f8aa832b718af122e48965e9e0eb9012ee659c13c6385c93)
+watch=index:https://www.gnupg.org/ftp/gcrypt/libgpg-error/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-doc;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

@@ -1,0 +1,15 @@
+name=dejavu-fonts
+version=2.37
+release=1
+summary="DejaVu fonts"
+license="custom"
+
+sources=(https://sourceforge.net/projects/dejavu/files/dejavu/${version}/dejavu-fonts-ttf-${version}.tar.bz2/download)
+watch=index:https://sourceforge.net/projects/dejavu/files/dejavu/2.37/dejavu-fonts-ttf-2.37.tar.bz2/
+
+
+stage() {
+    cd dejavu-fonts-ttf-$version;
+    install -d "$STAGE/usr/share/fonts/dejavu";
+    install -m644 ttf/*.ttf "$STAGE/usr/share/fonts/dejavu/"
+}

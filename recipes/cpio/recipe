@@ -1,0 +1,22 @@
+name=cpio
+version=2.15
+release=1
+summary="cpio"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://ftp.gnu.org/gnu/cpio/cpio-${version}.tar.bz2)
+watch=index:https://ftp.gnu.org/gnu/cpio/
+
+
+build() {
+    export CFLAGS="-std=gnu17";
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

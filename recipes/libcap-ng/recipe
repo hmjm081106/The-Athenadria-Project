@@ -1,0 +1,20 @@
+name=libcap-ng
+version=0.8.5
+release=1
+summary="Library for working with POSIX capabilities (build dependency of OpenVPN 2.7)"
+homepage=https://people.redhat.com/sgrubb/libcap-ng/
+license="LGPL-2.1"
+
+sources=(https://people.redhat.com/sgrubb/libcap-ng/libcap-ng-${version}.tar.gz)
+watch=index:https://people.redhat.com/sgrubb/libcap-ng/
+
+build() {
+    cd libcap-ng-$version
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-static --without-python --without-python3
+    make
+}
+
+stage() {
+    cd libcap-ng-$version
+    make install DESTDIR="$STAGE"
+}

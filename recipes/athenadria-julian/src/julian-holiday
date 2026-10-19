@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""julian-holiday - where a holiday falls in the Julian calendar.
+
+Holidays are defined by Gregorian dates, so their Julian position is 13 days
+earlier: Christmas is 25 December Gregorian, which is 12 December Julian.
+A timer that should fire "on Christmas" in this system's own calendar wants
+the Julian position, which is what this prints.
+"""
+import argparse
+import datetime
+import importlib.machinery
+import importlib.util
+import sys
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+import jlib
+
+
+def load_holidays():
+    loader = importlib.machinery.SourceFileLoader("h", "/usr/local/bin/holidays")
+    spec = importlib.util.spec_from_loader("h", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="julian-holiday",
+        description="Print a holiday's date in the Julian calendar.")
+    p.add_argument("name", nargs="?", help="holiday name, or part of one")
+    p.add_argument("--year", type=int, help="Gregorian year (default: this one)")
+    p.add_argument("--list", action="store_true", help="every holiday this year")
+    p.add_argument("--iso", action="store_true", help="print as YYYY-MM-DD")
+    args = p.parse_args()
+
+    hol = load_holidays()
+    year = args.year or datetime.date.today().year
+    entries = hol.for_year(year)
+
+    def julian_of(gdate):
+        return jlib.JDate.from_gregorian(gdate.year, gdate.month, gdate.day)
+
+    if args.list or not args.name:
+        print(f"Holidays {year}, in the Julian calendar")
+        print()
+        for name, icon, federal, gdate in entries:
+            d = julian_of(gdate)
+            tag = " [federal]" if federal else ""
+            print(f"  {d.day:2d} {jlib.MONTHS[d.month-1][:3]} {d.year}   "
+                  f"{name}{tag}")
+            print(f"                     ({gdate.strftime('%-d %b %Y')} Gregorian)")
+        return 0
+
+    needle = args.name.lower()
+    matches = [e for e in entries if needle in e[0].lower()]
+    if not matches:
+        sys.exit(f"julian-holiday: no holiday matching {args.name!r} in {year}. "
+                 f"Try --list.")
+    if len(matches) > 1:
+        print(f"{len(matches)} matches:", file=sys.stderr)
+    for name, icon, federal, gdate in matches:
+        d = julian_of(gdate)
+        if args.iso:
+            print(d.iso())
+        else:
+            print(f"{name}: {d.long()} (Julian)  "
+                  f"= {gdate.strftime('%-d %B %Y')} Gregorian")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

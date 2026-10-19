@@ -1,0 +1,19 @@
+name=libevdev
+version=1.13.7
+release=1
+summary="libevdev"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.freedesktop.org/software/libevdev/libevdev-${version}.tar.xz)
+watch=index:https://www.freedesktop.org/software/libevdev/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Ddocumentation=disabled -Dtests=disabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,24 @@
+name=clucene-core
+version=2.3.3.4
+release=1
+summary="clucene-core"
+homepage=https://clucene.sourceforge.net
+license="custom"
+
+sources=(https://codeload.github.com/Distrotech/clucene-core/tar.gz/refs/tags/clucene-src-${version})
+watch=github:Distrotech/clucene-core
+
+
+prepare() {
+    cd clucene-core-clucene-src-${version};
+    sed -i "1i #include <ctime>" src/core/CLucene/document/DateTools.cpp
+}
+
+build() {
+    cmake -S clucene-core-clucene-src-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_CONTRIBS_LIB=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5;
+    cmake --build build -j4
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

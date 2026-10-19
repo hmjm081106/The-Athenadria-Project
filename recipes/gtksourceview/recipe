@@ -1,0 +1,27 @@
+name=gtksourceview
+version=5.22.0
+release=1
+summary="Source code editing widget for GTK4 - Alpaca's code view and GtkSource.init()"
+homepage=https://wiki.gnome.org/Projects/GtkSourceView
+license="LGPL-2.1-or-later"
+watch=index:https://download.gnome.org/sources/gtksourceview/5.22/
+
+sources=(https://download.gnome.org/sources/gtksourceview/5.22/gtksourceview-${version}.tar.xz)
+sha256=(3ebce33c781e65590a450ecd3ffade480d8e3135b52ee996f1620d6c7dffbbff)
+
+# vapi defaults to ON and needs vapigen, which is not on this system; the
+# testsuite defaults to ON and builds a pile of binaries nothing runs.
+# sysprof would need sysprof-capture-4, also absent.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled \
+        -Dvapi=false \
+        -Dbuild-testsuite=false -Dinstall-tests=false \
+        -Ddocumentation=false -Dsysprof=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,22 @@
+name=libconfig
+version=1.8.2
+release=1
+summary="libconfig"
+homepage=https://hyperrealm.github.io/libconfig/
+license="custom"
+
+sources=(https://codeload.github.com/hyperrealm/libconfig/tar.gz/refs/tags/v${version})
+watch=github:hyperrealm/libconfig
+
+
+build() {
+    cd libconfig-${version};
+    autoreconf -fi;
+    ./configure --prefix=/usr --disable-examples;
+    make
+}
+
+stage() {
+    cd libconfig-${version};
+    make DESTDIR="$STAGE" install
+}

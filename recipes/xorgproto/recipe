@@ -1,0 +1,19 @@
+name=xorgproto
+version=2025.1
+release=1
+summary="combined X.Org X11 Protocol headers"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/proto/xorgproto-${version}.tar.xz)
+watch=index:https://www.x.org/archive/individual/proto/
+
+
+build() {
+    meson setup xorgproto-$version build --prefix=/usr -D legacy=true;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,19 @@
+name=libsndfile
+version=1.2.2
+release=1
+summary="libsndfile"
+homepage=https://libsndfile.github.io/libsndfile/
+license="custom"
+
+sources=(https://codeload.github.com/libsndfile/libsndfile/tar.gz/refs/tags/${version})
+watch=github:libsndfile/libsndfile
+
+
+build() {
+    cmake -S libsndfile-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DBUILD_PROGRAMS=OFF -DBUILD_EXAMPLES=OFF -DENABLE_EXTERNAL_LIBS=OFF -DENABLE_MPEG=OFF -DBUILD_SHARED_LIBS=ON -DCMAKE_POLICY_VERSION_MINIMUM=3.5;
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

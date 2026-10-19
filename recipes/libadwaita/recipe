@@ -1,0 +1,38 @@
+name=libadwaita
+version=1.9.4
+release=1
+summary="GNOME building blocks for adaptive GTK4 applications"
+homepage=https://gnome.pages.gitlab.gnome.org/libadwaita/
+license="LGPL-2.1-or-later"
+
+sources=(https://download.gnome.org/sources/libadwaita/1.9/libadwaita-${version}.tar.xz)
+sha256=(f5ab3453ee743dc293cdf96d6821789cd20e8d125d9b41637703c12bfa4162ee)
+watch=index:https://download.gnome.org/sources/libadwaita/1.9/
+
+# 1.9.4 is the newest that fits: it wants gtk >= 4.21.1 and glib >= 2.84.0,
+# both satisfied. libadwaita 1.10.0 needs gtk >= 4.23.1 and glib >= 2.89.3,
+# which this system cannot reach without moving glib.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dintrospection=enabled -Dvapi=false \
+        -Dtests=false -Dexamples=false \
+        -Ddocumentation=false -Dgtk_doc=false;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE";
+
+    # libadwaita builds libsass as a meson subproject to compile its own
+    # stylesheets, and the subproject's install rules fire too - leaving
+    # /usr/bin/sassc, /usr/lib/libsass.so, the sass headers and libsass.pc
+    # owned by libadwaita. Verified that libadwaita-1.so.0 does NOT link
+    # libsass (sass is build-time only), so these are dead weight that would
+    # also collide with any real libsass package later. Drop them.
+    rm -f  "$STAGE/usr/bin/sassc"
+    rm -f  "$STAGE/usr/lib/libsass.so"
+    rm -f  "$STAGE/usr/lib/pkgconfig/libsass.pc"
+    rm -f  "$STAGE/usr/include/sass.h" "$STAGE/usr/include/sass2scss.h"
+    rm -rf "$STAGE/usr/include/sass"
+}

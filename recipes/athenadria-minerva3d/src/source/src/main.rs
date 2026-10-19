@@ -1,0 +1,475 @@
+//! minerva3d - Athenadria's own dependency graph, in three dimensions.
+//!
+//! Every edge here was measured from the ELF headers of installed files by
+//! Minerva, not declared in a recipe. So this is not a picture of what the
+//! system is supposed to link - it is a picture of what the dynamic loader
+//! will actually go looking for.
+//!
+//! WHAT YOU ARE LOOKING AT
+//! -----------------------
+//! The axes mean nothing; there is no up. Only DISTANCE means something:
+//! packages that link each other are pulled together, everything pushes
+//! everything else apart, and the result settles into the shape the system
+//! actually has. The heavily-linked core ends up in the middle because the
+//! whole graph is pulling on it at once.
+//!
+//! Colour is role, judged purely by linkage:
+//!   gold       core      - linked by twelve or more packages
+//!   lapis      library   - linked by some, links few
+//!   turquoise  leaf      - links others, nothing links it: apps and tools
+//!   dim        orphan    - connected to nothing either way
+//!
+//! Size is in-degree: how many packages would break if it went away.
+
+use bevy::input::mouse::{MouseMotion, MouseWheel};
+use bevy::prelude::*;
+
+mod graph;
+use graph::{load, role, Graph, Role};
+
+// Gold and lapis, the same palette as the rest of the rice.
+const C_BG: Color = Color::srgb(0.016, 0.028, 0.062);
+const C_CORE: Color = Color::srgb(0.831, 0.686, 0.216);
+const C_LIB: Color = Color::srgb(0.255, 0.420, 0.639);
+const C_LEAF: Color = Color::srgb(0.165, 0.675, 0.722);
+const C_ORPHAN: Color = Color::srgb(0.420, 0.447, 0.522);
+const C_TEXT: Color = Color::srgb(0.929, 0.878, 0.784);
+const C_DIM: Color = Color::srgb(0.561, 0.627, 0.737);
+
+#[derive(Resource)]
+struct Gr(Graph);
+
+#[derive(Resource, Default)]
+struct Sel {
+    /// Node under the cursor, if any.
+    hover: Option<usize>,
+    /// Node clicked, which stays selected and highlights its ties.
+    picked: Option<usize>,
+    /// Hide everything not touching the picked node.
+    isolate: bool,
+    show_edges: bool,
+    show_labels: bool,
+}
+
+#[derive(Component)]
+struct NodeId(usize);
+
+#[derive(Component)]
+struct OrbitCam {
+    dist: f32,
+    yaw: f32,
+    pitch: f32,
+}
+
+#[derive(Component)]
+struct InfoText;
+
+#[derive(Component)]
+struct HintText;
+
+/// One of a fixed pool of floating name tags, reassigned each frame to
+/// whichever packages are worth labelling. A pool is used rather than one
+/// label per package because 251 pieces of UI text cost more than they are
+/// worth when at most a couple of dozen can be read at once.
+#[derive(Component)]
+struct Tag(usize);
+
+const TAG_POOL: usize = 44;
+
+fn colour(r: Role) -> Color {
+    match r {
+        Role::Core => C_CORE,
+        Role::Library => C_LIB,
+        Role::Leaf => C_LEAF,
+        Role::Orphan => C_ORPHAN,
+    }
+}
+
+/// Radius from in-degree. Logarithmic: athenadria-base is linked by 227
+/// packages and the median library by two, and a linear scale would make
+/// everything except the core invisible.
+fn radius(indeg: usize) -> f32 {
+    0.30 + (indeg as f32 + 1.0).ln() * 0.34
+}
+
+fn main() {
+    let g = load();
+    println!(
+        "minerva3d: {} packages, {} linkage edges",
+        g.nodes.len(),
+        g.edges.len()
+    );
+
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "minerva3d".into(),
+                resolution: bevy::window::WindowResolution::new(1600.0, 1000.0)
+                    .with_scale_factor_override(1.0),
+                ..default()
+            }),
+            ..default()
+        }))
+        .insert_resource(ClearColor(C_BG))
+        .insert_resource(AmbientLight {
+            color: Color::WHITE,
+            brightness: 260.0,
+            ..default()
+        })
+        .insert_resource(Gr(g))
+        .insert_resource(Sel {
+            show_edges: true,
+            show_labels: true,
+            ..default()
+        })
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (controls, camera, pick, draw_edges, info, labels).chain(),
+        )
+        .run();
+}
+
+fn setup(
+    mut commands: Commands,
+    gr: Res<Gr>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let sphere = meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap());
+
+    for (i, n) in gr.0.nodes.iter().enumerate() {
+        let c = colour(role(n));
+        commands.spawn((
+            Mesh3d(sphere.clone()),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: c,
+                emissive: LinearRgba::from(c) * 0.22,
+                perceptual_roughness: 0.65,
+                ..default()
+            })),
+            Transform::from_translation(Vec3::from(n.pos))
+                .with_scale(Vec3::splat(radius(n.indeg))),
+            NodeId(i),
+        ));
+    }
+
+    commands.spawn((
+        PointLight {
+            intensity: 3.0e6,
+            range: 500.0,
+            shadows_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(40.0, 60.0, 40.0),
+    ));
+
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 30.0, 90.0).looking_at(Vec3::ZERO, Vec3::Y),
+        OrbitCam { dist: 95.0, yaw: 0.0, pitch: 0.35 },
+    ));
+
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(16.0),
+                left: Val::Px(16.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                padding: UiRect::axes(Val::Px(16.0), Val::Px(13.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                min_width: Val::Px(260.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.016, 0.028, 0.062, 0.86)),
+            BorderColor(Color::srgba(0.831, 0.686, 0.216, 0.30)),
+            BorderRadius::all(Val::Px(7.0)),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Text::new(""),
+                TextFont { font_size: 14.0, ..default() },
+                TextColor(C_TEXT),
+                InfoText,
+            ));
+        });
+
+    for k in 0..TAG_POOL {
+        commands.spawn((
+            Text::new(""),
+            TextFont { font_size: 11.5, ..default() },
+            TextColor(C_TEXT),
+            Node { position_type: PositionType::Absolute, ..default() },
+            Visibility::Hidden,
+            Tag(k),
+        ));
+    }
+
+    commands.spawn((
+        Text::new(
+            "drag look    scroll zoom    hover a package    click to pin it\n\
+             e edges    l labels    i isolate the pinned package    esc quit",
+        ),
+        TextFont { font_size: 11.5, ..default() },
+        TextColor(C_DIM),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Px(14.0),
+            left: Val::Px(18.0),
+            ..default()
+        },
+        HintText,
+    ));
+}
+
+fn controls(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut sel: ResMut<Sel>,
+    mut exit: EventWriter<AppExit>,
+) {
+    if keys.just_pressed(KeyCode::Escape) {
+        exit.write(AppExit::Success);
+    }
+    if keys.just_pressed(KeyCode::KeyE) {
+        sel.show_edges = !sel.show_edges;
+    }
+    if keys.just_pressed(KeyCode::KeyL) {
+        sel.show_labels = !sel.show_labels;
+    }
+    if keys.just_pressed(KeyCode::KeyI) {
+        sel.isolate = !sel.isolate;
+    }
+}
+
+fn camera(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut motion: EventReader<MouseMotion>,
+    mut wheel: EventReader<MouseWheel>,
+    mut q: Query<(&mut OrbitCam, &mut Transform)>,
+) {
+    let Ok((mut cam, mut t)) = q.single_mut() else { return };
+
+    if mouse.pressed(MouseButton::Left) {
+        for m in motion.read() {
+            cam.yaw -= m.delta.x * 0.006;
+            cam.pitch = (cam.pitch + m.delta.y * 0.006).clamp(-1.52, 1.52);
+        }
+    } else {
+        motion.clear();
+    }
+    for w in wheel.read() {
+        cam.dist = (cam.dist * (1.0 - w.y * 0.12)).clamp(3.0, 400.0);
+    }
+
+    t.translation = Vec3::new(
+        cam.dist * cam.pitch.cos() * cam.yaw.sin(),
+        cam.dist * cam.pitch.sin(),
+        cam.dist * cam.pitch.cos() * cam.yaw.cos(),
+    );
+    t.look_at(Vec3::ZERO, Vec3::Y);
+}
+
+/// Hover and click, by projecting every node to the screen and taking the
+/// nearest within its drawn radius. With 251 nodes a screen-space search is
+/// far simpler than a raycast and quite fast enough.
+fn pick(
+    gr: Res<Gr>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
+    cam: Query<(&Camera, &GlobalTransform)>,
+    mut sel: ResMut<Sel>,
+) {
+    let Ok(win) = windows.single() else { return };
+    let Some(cursor) = win.cursor_position() else { return };
+    let Ok((camera, cam_tf)) = cam.single() else { return };
+
+    let mut best: Option<(usize, f32)> = None;
+    for (i, n) in gr.0.nodes.iter().enumerate() {
+        let world = Vec3::from(n.pos);
+        let Ok(p) = camera.world_to_viewport(cam_tf, world) else { continue };
+        let d = p.distance(cursor);
+        // generous: a small node is only a few pixels across
+        let reach = 14.0_f32.max(radius(n.indeg) * 9.0);
+        if d < reach && best.map_or(true, |(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+
+    sel.hover = best.map(|(i, _)| i);
+    if mouse.just_pressed(MouseButton::Right) {
+        sel.picked = None;
+        sel.isolate = false;
+    }
+    if mouse.just_pressed(MouseButton::Left) {
+        if let Some(i) = sel.hover {
+            sel.picked = Some(i);
+        }
+    }
+}
+
+fn draw_edges(gr: Res<Gr>, sel: Res<Sel>, mut gizmos: Gizmos) {
+    if !sel.show_edges {
+        return;
+    }
+    let focus = sel.picked.or(sel.hover);
+
+    for e in gr.0.edges.iter() {
+        let touches = focus.map_or(false, |f| e.from == f || e.to == f);
+        if sel.isolate && sel.picked.is_some() && !touches {
+            continue;
+        }
+        let a = Vec3::from(gr.0.nodes[e.from].pos);
+        let b = Vec3::from(gr.0.nodes[e.to].pos);
+        let c = if touches {
+            // an edge in focus is drawn in the colour of what it points AT,
+            // so a package's dependencies read as the kind of thing they are
+            let r = role(&gr.0.nodes[e.to]);
+            colour(r).with_alpha(0.95)
+        } else if focus.is_some() {
+            Color::srgba(0.35, 0.42, 0.56, 0.05)
+        } else {
+            Color::srgba(0.35, 0.45, 0.62, 0.11)
+        };
+        gizmos.line(a, b, c);
+    }
+}
+
+fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
+    let Ok(mut text) = q.single_mut() else { return };
+
+    let n = gr.0.nodes.len();
+    let e = gr.0.edges.len();
+
+    let which = sel.picked.or(sel.hover);
+    let body = match which {
+        None => {
+            let cores = gr.0.nodes.iter().filter(|x| role(x) == Role::Core).count();
+            let orph = gr.0.nodes.iter().filter(|x| role(x) == Role::Orphan).count();
+            format!(
+                "Athenadria\n\n\
+                 {n} packages\n\
+                 {e} linkage edges\n\n\
+                 {cores} core    {orph} orphaned\n\n\
+                 gold core   lapis library\n\
+                 teal leaf   grey orphan"
+            )
+        }
+        Some(i) => {
+            let x = &gr.0.nodes[i];
+            let r = match role(x) {
+                Role::Core => "core",
+                Role::Library => "library",
+                Role::Leaf => "leaf",
+                Role::Orphan => "orphan",
+            };
+            let pinned = if sel.picked == Some(i) { "  [pinned]" } else { "" };
+            let mut s = format!("{}{}\n", x.name, pinned);
+            if !x.version.is_empty() {
+                s.push_str(&format!("  {}\n", x.version));
+            }
+            if !x.summary.is_empty() {
+                let sum: String = x.summary.chars().take(46).collect();
+                s.push_str(&format!("  {sum}\n"));
+            }
+            s.push_str(&format!(
+                "\n  {r}\n\n  \
+                 linked BY   {}\n  \
+                 links TO    {}\n  \
+                 provides    {} sonames\n  \
+                 files       {}",
+                x.indeg, x.outdeg, x.provides, x.files
+            ));
+            if x.indeg > 0 {
+                s.push_str(&format!(
+                    "\n\n  {} package(s) would\n  break without it",
+                    x.indeg
+                ));
+            }
+            s
+        }
+    };
+    *text = Text::new(body);
+}
+
+/// Label the biggest things, plus whatever is under the cursor.
+///
+/// Labelling all 251 at once is unreadable at any zoom, so candidates are
+/// ranked by how large they appear ON SCREEN - which folds together both
+/// in-degree and nearness to the camera, so flying toward a cluster reveals
+/// its names rather than keeping whatever was biggest overall. A greedy pass
+/// then drops any tag that would overprint one already placed.
+///
+/// The hovered and pinned packages are always labelled, whatever their size,
+/// and jump the queue so they are never the ones dropped.
+fn labels(
+    gr: Res<Gr>,
+    sel: Res<Sel>,
+    cam: Query<(&Camera, &GlobalTransform)>,
+    mut tags: Query<(&Tag, &mut Node, &mut Visibility, &mut Text, &mut TextColor)>,
+) {
+    let mut slots: Vec<(usize, Vec2, Color)> = Vec::new();
+
+    if sel.show_labels {
+        if let Ok((camera, cam_tf)) = cam.single() {
+            let eye = cam_tf.translation();
+
+            let mut cand: Vec<(usize, Vec2, f32)> = Vec::new();
+            for (i, n) in gr.0.nodes.iter().enumerate() {
+                let world = Vec3::from(n.pos);
+                let Ok(p) = camera.world_to_viewport(cam_tf, world) else { continue };
+                // apparent size: radius over distance
+                let apparent = radius(n.indeg) / eye.distance(world).max(0.001);
+                cand.push((i, p, apparent));
+            }
+
+            // forced entries first, then by apparent size
+            let forced: Vec<usize> = sel.picked.into_iter().chain(sel.hover).collect();
+            cand.sort_by(|a, b| {
+                let fa = forced.contains(&a.0);
+                let fb = forced.contains(&b.0);
+                fb.cmp(&fa).then(b.2.total_cmp(&a.2))
+            });
+
+            let mut placed: Vec<(Vec2, f32)> = Vec::new();
+            for (i, p, apparent) in cand {
+                if slots.len() >= TAG_POOL {
+                    break;
+                }
+                let forced_here = forced.contains(&i);
+                // below this it is a speck and its name is noise
+                if !forced_here && apparent < 0.0055 {
+                    continue;
+                }
+                let w = gr.0.nodes[i].name.len() as f32 * 6.2;
+                let clear = placed.iter().all(|(q, qw)| {
+                    (p.x - q.x).abs() > (w + qw) * 0.5 + 5.0 || (p.y - q.y).abs() > 13.0
+                });
+                if clear || forced_here {
+                    placed.push((p, w));
+                    let c = if forced_here {
+                        C_CORE
+                    } else {
+                        colour(role(&gr.0.nodes[i])).mix(&C_TEXT, 0.55)
+                    };
+                    slots.push((i, p, c));
+                }
+            }
+        }
+    }
+
+    for (tag, mut node, mut vis, mut text, mut colr) in tags.iter_mut() {
+        match slots.get(tag.0) {
+            Some((i, p, c)) => {
+                let n = &gr.0.nodes[*i];
+                *vis = Visibility::Inherited;
+                node.left = Val::Px(p.x - n.name.len() as f32 * 3.1);
+                node.top = Val::Px(p.y - 10.0 - radius(n.indeg) * 7.0);
+                *text = Text::new(n.name.clone());
+                *colr = TextColor(*c);
+            }
+            None => *vis = Visibility::Hidden,
+        }
+    }
+}

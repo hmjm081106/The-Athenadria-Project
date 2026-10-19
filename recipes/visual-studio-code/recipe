@@ -1,0 +1,31 @@
+name=visual-studio-code
+version=1.140.0
+release=1
+summary="Microsoft's source code editor: code editing, redefined"
+homepage=https://code.visualstudio.com
+license="custom:Microsoft Software License Terms (core editor is MIT)"
+
+# Microsoft's own x86_64 build, same approach as the firefox recipe: built
+# from source this is the whole Chromium/Electron/TypeScript build chain,
+# hours long, for an editor that needs to track upstream closely anyway.
+#
+# The "latest" redirect is used instead of a resolved CDN link: the real
+# download URL embeds a release-specific commit hash and timestamp that
+# can't be derived from ${version}, so a literal link here would go stale
+# the moment this recipe is bumped. Re-verify the sha256 at bump time.
+sources=(https://update.code.visualstudio.com/latest/linux-x64/stable)
+sha256=(d32031e9e213d59532af3cf32fcb8b357a1cdd10417967b4f5b5ba30436dc0dc)
+watch="cmd:curl -fsS https://update.code.visualstudio.com/api/update/linux-x64/stable/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"productVersion\"])'"
+
+# Bundles its own private Electron/Chromium/V8 libraries under
+# /opt/visual-studio-code; nothing else on the system links against them.
+options=(nodev)
+
+stage() {
+    mkdir -p "$STAGE/opt"
+    cp -a VSCode-linux-x64 "$STAGE/opt/visual-studio-code"
+
+    # The extraction filter strips setuid/setgid bits; Electron's sandbox
+    # helper needs this back or the app falls back to running unsandboxed.
+    chmod 4755 "$STAGE/opt/visual-studio-code/chrome-sandbox"
+}

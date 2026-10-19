@@ -1,0 +1,19 @@
+name=libxmlb
+version=0.3.29
+release=1
+summary="libxmlb"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/hughsie/libxmlb/archive/refs/tags/${version}.tar.gz)
+watch=github:hughsie/libxmlb
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dgtkdoc=false -Dintrospection=false -Dtests=false -Dstemmer=false -Dcli=true -Dlzma=enabled -Dzstd=enabled;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

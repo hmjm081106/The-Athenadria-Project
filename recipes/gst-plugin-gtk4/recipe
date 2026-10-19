@@ -1,0 +1,46 @@
+name=gst-plugin-gtk4
+version=0.15.4
+release=1
+summary="GStreamer gtk4paintablesink - the element GNOME Snapshot renders its viewfinder with"
+homepage=https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs
+license="MPL-2.0"
+
+sources=(https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/${version}/gst-plugins-rs-${version}.tar.gz)
+sha256=(2c19ed8316695782b782135ba35601a78886e16f5197965aab66d26f477534ed)
+
+# Snapshot's camera library (aperture) builds its viewfinder like this:
+#
+#     gst::ElementFactory::make("gtk4paintablesink")
+#         .build()
+#         .expect("Missing gst-plugin-gtk4")
+#
+# - an .expect(), so a missing element is a panic at startup, not a
+# degraded mode. The element exists only in gst-plugins-rs, the Rust plugin
+# set, which is a separate project from the C plugins-base/good/bad trio.
+#
+# ONLY THE GTK4 PLUGIN IS BUILT. gst-plugins-rs is a large workspace of
+# dozens of plugins; `cargo build -p gst-plugin-gtk4` takes just this one.
+# Nothing else in it is wanted here.
+#
+# CRATES ARE FETCHED DURING build(), like the Go modules in the ollama
+# recipe and the wheels in alpaca-python-deps. The guarantee is the same
+# shape: Cargo.lock ships inside the tarball verified above and pins every
+# dependency with a checksum, and cargo refuses any crate whose hash does not
+# match. Unlike Snapshot, this tarball has no vendor/ directory - it is a
+# source archive of the git tree rather than a release tarball - so the
+# crates genuinely come over the network, checked against the lockfile.
+#
+# options=(nodev): a single loadable GStreamer plugin, no headers, no .pc.
+options=(nodev)
+
+build() {
+    cd gst-plugins-rs-$version
+    export CARGO_HOME="$PWD/.cargo-home"
+    cargo build --release -p gst-plugin-gtk4
+}
+
+stage() {
+    cd gst-plugins-rs-$version
+    install -Dm755 target/release/libgstgtk4.so \
+        "$STAGE/usr/lib/gstreamer-1.0/libgstgtk4.so"
+}

@@ -1,0 +1,27 @@
+name=xf86-input-libinput
+version=1.5.0
+release=1
+summary="X.Org input driver backed by libinput"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.x.org/archive/individual/driver/xf86-input-libinput-${version}.tar.xz)
+sha256=(2524c35f196554ea11aef3bba1cf324759454e1d49f98ac026ace2f6003580e6)
+watch=index:https://www.x.org/archive/individual/driver/
+
+# The thin Xorg shim over the libinput already on this system. Without it X
+# falls back to xf86-input-evdev, which drives an I2C precision touchpad as a
+# bare absolute-axis pointer: no tap, no two-finger scroll, no palm rejection.
+# Ships conf/40-libinput.conf, which is read after 10-evdev.conf and so wins
+# the catch-all for touchpads.
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

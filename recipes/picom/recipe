@@ -1,0 +1,19 @@
+name=picom
+version=13
+release=1
+summary="picom"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://codeload.github.com/yshui/picom/tar.gz/refs/tags/v${version})
+watch=github:yshui/picom
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

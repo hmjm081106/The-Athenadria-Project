@@ -1,0 +1,21 @@
+name=speexdsp
+version=1.2.1
+release=1
+summary="speexdsp"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://downloads.xiph.org/releases/speex/speexdsp-${version}.tar.gz)
+watch=index:https://downloads.xiph.org/releases/speex/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

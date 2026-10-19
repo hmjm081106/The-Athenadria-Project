@@ -1,0 +1,32 @@
+name=mbedtls
+version=3.6.7
+release=1
+summary="C library implementing TLS and cryptographic primitives (3.x LTS)"
+homepage=https://www.trustedfirmware.org/projects/mbed-tls/
+license="Apache-2.0"
+
+sources=(https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${version}/mbedtls-${version}.tar.bz2)
+sha256=(a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6)
+watch=github:Mbed-TLS/mbedtls
+# Pinned to the 3.x line ON PURPOSE: OpenRGB does not build against
+# mbedtls 4.x (its OpenRGB.pro says so outright). Without this pattern
+# `minerva outdated` offers 4.x and taking it breaks openrgb.
+watch_pattern='mbedtls-(3\.[0-9.]+)'
+
+build() {
+    cd mbedtls-$version;
+    cmake -S . -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DUSE_SHARED_MBEDTLS_LIBRARY=On \
+        -DUSE_STATIC_MBEDTLS_LIBRARY=Off \
+        -DENABLE_TESTING=Off \
+        -DENABLE_PROGRAMS=Off;
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    cd mbedtls-$version;
+    DESTDIR="$STAGE" cmake --install build
+}

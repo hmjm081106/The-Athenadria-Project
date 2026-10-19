@@ -1,0 +1,23 @@
+name=libostree
+version=2026.4
+release=2
+summary="libostree"
+homepage=https://ostreedev.github.io/ostree/
+license="LGPL"
+
+sources=(https://github.com/ostreedev/ostree/releases/download/v${version}/libostree-${version}.tar.xz)
+sha256=(b26c9016eb03bb4ee52cc00c642d56e00fc79ae7faac6bf4aa317d7451339ef7)
+watch=github:ostreedev/ostree
+
+
+build() {
+    cd libostree-$version;
+    export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt;
+    ./configure --prefix=/usr --sysconfdir=/etc --with-curl --without-soup --without-soup3 --with-gpgme --with-crypto=openssl --disable-rofiles-fuse --without-composefs --without-smack --without-selinux --disable-man --disable-man-html --with-dracut=no --with-mkinitcpio=no --disable-static;
+    make -j$(nproc)
+}
+
+stage() {
+    cd libostree-$version;
+    make DESTDIR="$STAGE" install
+}

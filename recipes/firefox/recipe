@@ -1,0 +1,22 @@
+name=firefox
+version=157.0
+release=1
+summary="Firefox web browser"
+homepage=https://www.mozilla.org/firefox/
+license=MPL-2.0
+
+# Mozilla's own x86_64 build. Built from source it would be hours of Rust and
+# C++ per release, and Firefox needs updating promptly - it is the most exposed
+# thing on the system.
+sources=(https://download-installer.cdn.mozilla.net/pub/firefox/releases/${version}/linux-x86_64/en-US/firefox-${version}.tar.xz)
+sha256=(42f2c62a562316982ef5a796738c57602bf84a984f5c616e80bcff4627f78fff)
+# Mozilla's release metadata, rather than scraping the FTP index.
+watch="cmd:curl -fsS https://product-details.mozilla.org/1.0/firefox_versions.json | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"LATEST_FIREFOX_VERSION\"])'"
+
+# Bundles its own private libraries under /opt/firefox; nothing links to them.
+options=(nodev)
+
+stage() {
+    mkdir -p "$STAGE/opt"
+    cp -a firefox "$STAGE/opt/firefox"
+}

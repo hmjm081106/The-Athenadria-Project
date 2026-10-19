@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""jls - list files with Julian-calendar timestamps.
+
+`ls` shows Gregorian dates. On a system whose calendar is Julian that is the
+translation rather than the date, so this prints the Julian one, with the
+Julian Day Number available as a single sortable number for file ages.
+"""
+import argparse
+import os
+import stat
+import sys
+import time
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+import jlib
+
+
+def main():
+    p = argparse.ArgumentParser(
+        prog="jls", description="List files with Julian-calendar dates.")
+    p.add_argument("paths", nargs="*", default=["."], help="files or directories")
+    p.add_argument("-a", "--all", action="store_true", help="include dotfiles")
+    p.add_argument("--jdn", action="store_true",
+                   help="show the Julian Day Number instead of a date")
+    p.add_argument("--sort", choices=("name", "time"), default="name")
+    args = p.parse_args()
+
+    entries = []
+    for target in args.paths:
+        if os.path.isdir(target):
+            try:
+                names = sorted(os.listdir(target))
+            except OSError as exc:
+                print(f"jls: {exc}", file=sys.stderr)
+                continue
+            for n in names:
+                if not args.all and n.startswith("."):
+                    continue
+                entries.append(os.path.join(target, n))
+        else:
+            entries.append(target)
+
+    rows = []
+    for path in entries:
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        d = jlib.JDate.from_timestamp(st.st_mtime)
+        rows.append((st.st_mtime, path, st, d))
+
+    if args.sort == "time":
+        rows.sort()
+
+    for mtime, path, st, d in rows:
+        kind = "d" if stat.S_ISDIR(st.st_mode) else (
+            "l" if stat.S_ISLNK(st.st_mode) else "-")
+        when = str(d.jdn) if args.jdn else f"{d.day:2d} {jlib.MONTHS[d.month-1][:3]} {d.year}"
+        clock = time.strftime("%H:%M", time.localtime(mtime))
+        name = os.path.basename(path.rstrip("/")) or path
+        print(f"{kind}{stat.filemode(st.st_mode)[1:]} {st.st_size:>10} "
+              f"{when} {clock}  {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

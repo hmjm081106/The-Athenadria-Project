@@ -1,0 +1,28 @@
+name=xdg-utils
+version=1.2.1
+release=1
+summary="Desktop integration helpers: xdg-open, xdg-mime, xdg-email, xdg-settings and friends"
+homepage=https://www.freedesktop.org/wiki/Software/xdg-utils/
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/xdg/xdg-utils/-/archive/v${version}/xdg-utils-v${version}.tar.gz)
+watch=index:https://gitlab.freedesktop.org/xdg/xdg-utils/-/tags
+
+_scripts="xdg-desktop-menu xdg-desktop-icon xdg-mime xdg-icon-resource xdg-open xdg-email xdg-screensaver xdg-settings"
+
+# Scripts only, no man/html pages: those need xmlto + xsltproc, which are not
+# installed here. Each script also takes a %.txt prerequisite that xmlto would
+# generate from the DocBook source; the generator inserts it as the EXAMPLES
+# section of --manual, so empty placeholders cost only that section.
+build() {
+    cd xdg-utils-v$version
+    ./configure --prefix=/usr --mandir=/usr/share/man
+    for s in $_scripts; do : > "scripts/$s.txt"; done
+    make -C scripts $_scripts
+}
+
+stage() {
+    cd xdg-utils-v$version/scripts
+    install -d "$STAGE/usr/bin"
+    for s in $_scripts; do install -m755 "$s" "$STAGE/usr/bin/$s"; done
+}

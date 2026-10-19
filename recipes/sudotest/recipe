@@ -1,0 +1,10 @@
+name=sudotest
+version=1.0
+release=1
+summary="sudo integration test"
+
+
+
+stage() {
+    install -Dm755 /dev/null \"$STAGE/usr/bin/sudotest\"
+}

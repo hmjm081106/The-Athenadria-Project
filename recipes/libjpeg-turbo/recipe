@@ -1,0 +1,20 @@
+name=libjpeg-turbo
+version=3.2.0
+release=1
+summary="libjpeg-turbo"
+homepage=https://libjpeg-turbo.org
+license="custom"
+
+sources=(https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/${version}/libjpeg-turbo-${version}.tar.gz)
+sha256=(6f30092cef9fb839779646608f4ee14ae3cbac989c47fa05e841b0841f09878e)
+watch=github:libjpeg-turbo/libjpeg-turbo
+
+
+build() {
+    cmake -S libjpeg-turbo-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DWITH_JPEG8=1 -DENABLE_STATIC=0;
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

@@ -1,0 +1,21 @@
+name=opus
+version=1.6.1
+release=1
+summary="opus"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://downloads.xiph.org/releases/opus/opus-${version}.tar.gz)
+watch=index:https://downloads.xiph.org/releases/opus/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --disable-static;
+    make
+}
+
+stage() {
+    cd $name-$version;
+    make DESTDIR="$STAGE" install
+}

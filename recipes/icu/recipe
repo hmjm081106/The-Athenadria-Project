@@ -1,0 +1,21 @@
+name=icu
+version=78.3
+release=1
+summary="icu"
+homepage=https://icu.unicode.org
+license="custom"
+
+sources=(https://github.com/unicode-org/icu/releases/download/release-${version}/icu4c-${version}-sources.tgz)
+watch=github:unicode-org/icu
+
+
+build() {
+    cd icu/source;
+    ./configure --prefix=/usr --disable-tests --disable-samples;
+    make -j8
+}
+
+stage() {
+    cd icu/source;
+    make DESTDIR="$STAGE" install
+}

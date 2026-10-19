@@ -1,0 +1,22 @@
+name=imagemagick
+version=7.1.2-32
+release=1
+summary="imagemagick"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/ImageMagick/ImageMagick/archive/refs/tags/${version}.tar.gz)
+sha256=(940e349f0ef394e658fd57400b83d1d7a81b954f6e7bdbfbfad31b2718c10add)
+watch=github:ImageMagick/ImageMagick
+
+
+build() {
+    cd "ImageMagick-${version}";
+    ./configure --prefix=/usr --sysconfdir=/etc --without-modules --disable-static --with-quantum-depth=8 --without-perl --without-x --without-fontconfig --with-zlib --with-png;
+    make
+}
+
+stage() {
+    cd "ImageMagick-${version}";
+    make DESTDIR="$STAGE" install
+}

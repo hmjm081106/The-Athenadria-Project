@@ -1,0 +1,62 @@
+name=vte
+version=0.82.4
+release=2
+summary="Terminal emulator widget - rebuilt for GTK4 so Alpaca gets the Vte-3.91 typelib"
+homepage=https://gitlab.gnome.org/GNOME/vte
+license="LGPL-3.0-or-later"
+watch=index:https://download.gnome.org/sources/vte/0.82/
+
+sources=(https://download.gnome.org/sources/vte/0.82/vte-${version}.tar.xz)
+sha256=(6b1c06fb4df10c82661e3596130fc6bf77a2fa9f57d8432826b1d5eca23bf3e1)
+
+# release 2: same version, rebuilt with -Dgtk4=true -Dgir=true.
+#
+# Alpaca does gi.require_version('Vte', '3.91'), which is the GTK4 build's
+# typelib. release 1 was configured with gtk4=false and gir=false, so it
+# shipped the GTK3 widget and no introspection data at all.
+#
+# This is deliberately an ADDITIVE rebuild. gtk3 support stays on, and
+# gnutls and icu stay off exactly as they were in release 1, even though
+# gnutls is now on the system because of the WebKit chain. Turning either on
+# would change what the existing libvte-2.91 links against, and `minerva
+# rdeps vte` already has a consumer. The only new files are the GTK4 library,
+# its .pc, and the Vte-2.91/Vte-3.91 girs and typelibs.
+#
+# release 1 also recorded no sha256 at all; the digest above is now pinned.
+
+# gtk3 on this system was installed WITHOUT introspection data: there is no
+# Gdk-3.0.gir in /usr/share/gir-1.0, so g-ir-scanner cannot generate the
+# gtk3 flavour of vte's gir and the build dies at
+# "Couldn't find include 'Gdk-3.0.gir'".
+#
+# -Dgir=true is a single switch covering both flavours, so the gtk3 gir block
+# has to go. It is safe to drop: inside vte, libvte_gtk3_gir is consumed only
+# by bindings/vala (vapi=false here) and doc/reference (docs=false here), and
+# outside vte nothing wants a Vte-2.91 typelib - Alpaca asks for Vte 3.91,
+# which is the gtk4 one.
+#
+# The alternative was rebuilding gtk3 with introspection enabled, which is a
+# cascade through everything that links gtk3 in order to produce a typelib
+# that nothing would use.
+
+prepare() {
+    cd $name-$version
+    # Disable only the gtk3 gir block in bindings/gir/meson.build. The
+    # gtk4 block a few lines below is gated separately on get_option('gtk4')
+    # and is left alone.
+    sed -i "0,/^if get_option('gtk3')$/s//if false # gtk3 gir: no Gdk-3.0.gir on this system/" \
+        bindings/gir/meson.build
+    grep -q "gtk3 gir: no Gdk-3.0.gir" bindings/gir/meson.build
+}
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dgtk3=true -Dgtk4=true -Dgir=true \
+        -Dgnutls=false -Dicu=false \
+        -Dapp=false -Dglade=false -Ddocs=false -Dvapi=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

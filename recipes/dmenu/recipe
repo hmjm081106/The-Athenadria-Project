@@ -1,0 +1,20 @@
+name=dmenu
+version=5.4
+release=1
+summary="Dynamic menu for X"
+homepage=https://tools.suckless.org/dmenu/
+license="MIT"
+
+sources=(https://dl.suckless.org/tools/dmenu-${version}.tar.gz)
+watch=index:https://dl.suckless.org/tools/
+
+
+build() {
+    cd dmenu-$version;
+    make CC=gcc
+}
+
+stage() {
+    cd dmenu-$version;
+    make PREFIX=/usr DESTDIR="$STAGE" install
+}

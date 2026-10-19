@@ -1,0 +1,55 @@
+name=woff2
+version=1.0.2
+release=1
+summary="WOFF2 web font decoder - WebKitGTK refuses to configure without libwoff2dec"
+homepage=https://github.com/google/woff2
+license="MIT"
+watch=github:google/woff2
+
+sources=(https://github.com/google/woff2/archive/refs/tags/v${version}.tar.gz)
+sha256=(add272bb09e6384a4833ffca4896350fdb16e0ca22df68c0384773c67a175594)
+
+# Why this is not optional: OptionsGTK.cmake turns USE_WOFF2 off only when
+# FreeType was built with its own WOFF2 support, which is detected by
+# compiling a test program. FreeType here is 2.14.3 but links no brotli, so
+# that probe fails, USE_WOFF2 stays ON, and the next line is a FATAL_ERROR
+# reading "libwoff2dec is required for USE_WOFF2".
+#
+# The alternative was rebuilding FreeType against brotli and letting WebKit
+# use FreeType's decoder instead. Not done: FreeType sits under almost
+# everything on this system and a cascade of that size is a far bigger change
+# than adding one leaf package.
+#
+# CMAKE_POLICY_VERSION_MINIMUM is needed because upstream declares
+# cmake_minimum_required(VERSION 2.8.6) and this system has CMake 4.4.4,
+# which removed compatibility with anything below 3.5 and errors out at
+# configure time rather than warning.
+
+# CMAKE_CXX_FLAGS="-include cstdint" is the other concession to age. woff2
+# uses uint8_t/uint32_t in 23 of its headers and sources without ever
+# including <cstdint>, which worked when libstdc++ pulled it in transitively.
+# GCC stopped doing that, so with gcc 16 the first class member declaration
+# fails ("'uint8_t' does not name a type") and every use of it afterwards
+# reports as an undeclared identifier. Force-including the header once is a
+# one-line fix; the alternative is editing 23 files to add an include that
+# upstream will never merge, since the project has been dormant since 2019.
+#
+# Note Minerva's own diagnosis of this failure reads "undefined macro or
+# symbol: buf_", which is the downstream symptom rather than the cause - the
+# member could not be declared because its TYPE was unknown.
+
+build() {
+    cmake -S $name-$version -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_CXX_FLAGS="-include cstdint" \
+        -DBUILD_SHARED_LIBS=ON \
+        -DCANONICAL_PREFIXES=ON
+    cmake --build build -j"$(nproc)"
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

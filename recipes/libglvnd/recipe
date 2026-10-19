@@ -1,0 +1,19 @@
+name=libglvnd
+version=1.7.0
+release=1
+summary="libglvnd"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v${version}/libglvnd-v${version}.tar.gz)
+watch=index:https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v1.7.0/
+
+
+build() {
+    meson setup libglvnd-v1.7.0 build --prefix=/usr --buildtype=release -Dx11=enabled -Dglx=enabled -Degl=true -Dgles1=true -Dgles2=true;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

@@ -1,0 +1,21 @@
+name=clipnotify
+version=1.0.2
+release=1
+summary="clipnotify"
+homepage=https://github.com/cdown/clipnotify
+license="custom"
+
+sources=(https://github.com/cdown/clipnotify/archive/refs/tags/${version}.tar.gz)
+sha256=(949125472e8b7d8718ade926812ae99676b86c2f95c54f7bf47ab00ac8edc93c)
+watch=github:cdown/clipnotify
+
+
+build() {
+    cd clipnotify-${version};
+    make
+}
+
+stage() {
+    cd clipnotify-${version};
+    install -Dm755 clipnotify "$STAGE/usr/bin/clipnotify"
+}

@@ -1,0 +1,71 @@
+name=wireplumber
+version=0.5.18
+release=1
+summary="PipeWire session manager - what actually makes a camera node appear"
+homepage=https://pipewire.pages.freedesktop.org/wireplumber/
+license="MIT"
+
+sources=(https://gitlab.freedesktop.org/pipewire/wireplumber/-/archive/${version}/wireplumber-${version}.tar.gz)
+sha256=(8c8a326a5b2a570681c1503c83f1fce0cc54ba862019815604b2bc92a7d483a1)
+
+# A running pipewire daemon on its own routes nothing. The session manager is
+# the piece that enumerates devices, creates nodes and links them - without
+# it, pipewiresrc finds no camera even though the element exists.
+#
+# LUA: -Dsystem-lua=false, deliberately.
+#
+# This system has lua 5.5.1, but only as /usr/lib/liblua.a - a static archive
+# with no shared library. wireplumber's lua glue is built into loadable
+# modules, so linking against a non-PIC static lua is the wrong shape.
+# wireplumber ships subprojects/lua.wrap pinning lua 5.5.0 with a recorded
+# sha256, which meson verifies before unpacking, so using the bundled copy
+# does not weaken the digest guarantee that applies to everything else here.
+#
+# NO SYSTEMD UNITS, and not for the usual reason: this machine has no
+# systemd user session at all. `loginctl list-sessions` reports "No
+# sessions" and `systemctl --user` cannot reach a bus, because the i3
+# session is started outside logind. User units would be dead files. i3's
+# own `exec --no-startup-id` is the autostart mechanism here, matching how
+# clipmenud and polybar already start.
+#
+# AUDIO: wireplumber's default configuration includes an ALSA monitor, but
+# the pipewire package it drives was built with -Dalsa=disabled and ships no
+# ALSA SPA plugin, so that monitor has nothing to enumerate. The companion
+# config fragment disables it explicitly anyway rather than relying on that.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dsystem-lua=false \
+        -Ddaemon=true \
+        -Dmodules=true \
+        -Dtools=true \
+        -Dsystemd=disabled \
+        -Dsystemd-system-service=false \
+        -Dsystemd-user-service=false \
+        -Delogind=disabled \
+        -Dintrospection=disabled \
+        -Ddoc=disabled \
+        -Dtests=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+    rm -rf "$STAGE/usr/lib/systemd" "$STAGE/etc/systemd"
+
+    # The bundled lua subproject's own install rules fire during
+    # `meson install`, dropping /usr/lib/liblua.a into the package - which
+    # the `lua` package already owns, so Minerva refuses the install:
+    #
+    #     wireplumber: 1 file(s) already owned by another package:
+    #         /usr/lib/liblua.a  (owned by lua)
+    #
+    # Exactly the same failure shape as libadwaita leaking libsass. lua is
+    # linked statically INTO libwireplumber-module-lua-scripting.so, so the
+    # archive is build-time only and nothing here needs it installed. The
+    # system's own lua 5.5.1 keeps ownership of that path.
+    rm -f "$STAGE/usr/lib/liblua.a"
+    rm -f "$STAGE/usr/lib/pkgconfig/lua.pc"
+    rm -f "$STAGE/usr/include/lua.h" "$STAGE/usr/include/luaconf.h" \
+          "$STAGE/usr/include/lualib.h" "$STAGE/usr/include/lauxlib.h"
+}

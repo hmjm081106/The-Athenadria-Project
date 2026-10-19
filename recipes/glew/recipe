@@ -1,0 +1,20 @@
+name=glew
+version=2.2.0
+release=1
+summary="glew"
+homepage=https://github.com/nigels-com/glew
+license="custom"
+
+sources=(https://sourceforge.net/projects/glew/files/glew/${version}/glew-${version}.tgz/download)
+watch=index:https://sourceforge.net/projects/glew/files/glew/2.2.0/glew-2.2.0.tgz/
+
+
+build() {
+    cd glew-${version};
+    make GLEW_PREFIX=/usr GLEW_DEST=/usr
+}
+
+stage() {
+    cd glew-${version};
+    make GLEW_PREFIX=/usr GLEW_DEST="$STAGE/usr" install.all
+}

@@ -1,0 +1,20 @@
+name=xss-lock
+version=master
+release=1
+summary="xss-lock"
+homepage=https://github.com/xdbob/xss-lock
+license="custom"
+
+sources=(https://github.com/xdbob/xss-lock/archive/refs/heads/${version}.tar.gz)
+# No watch: this builds master on purpose. The only release, 0.3.0 (2014),
+# predates fixes on master, so "upgrading" to it would go backwards.
+
+
+build() {
+    cmake -S xss-lock-master -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_DOC=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5;
+    cmake --build build -j8
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

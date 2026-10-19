@@ -1,0 +1,19 @@
+name=pixman
+version=0.46.4
+release=1
+summary="pixman"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://www.cairographics.org/releases/pixman-${version}.tar.gz)
+watch=index:https://www.cairographics.org/releases/
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

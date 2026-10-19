@@ -1,0 +1,19 @@
+name=inih
+version=r62
+release=1
+summary="inih"
+homepage=https://www.x.org/
+license="custom"
+
+sources=(https://github.com/benhoyt/inih/archive/refs/tags/${version}.tar.gz)
+watch=github:benhoyt/inih
+
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Ddistro_install=true -Dwith_INIReader=true;
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}
