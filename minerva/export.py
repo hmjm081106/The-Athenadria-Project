@@ -85,6 +85,31 @@ class ExportError(Exception):
     """Raised when a package cannot be exported honestly."""
 
 
+def _stage_parent(root):
+    """Where to build the staging tree: beside the source, not in /tmp.
+
+    _stage_one hardlinks each file into the stage and falls back to copying
+    only when the link fails, which it always does across filesystems. The
+    default temporary directory is /tmp, and on Athenadria /tmp is a tmpfs -
+    so exporting athenadria-base staged it by COPY and pulled 7.3 GiB of
+    installed files into RAM to produce a 2.8 GiB archive. Staging on the
+    same filesystem as the source makes every one of those 62750 files a
+    hardlink instead: no copy, no second tree, and the only space used is the
+    archive itself.
+
+    Returns None when there is no usable directory, which hands the choice
+    back to tempfile and preserves the old behaviour rather than failing.
+    """
+    candidate = os.path.join(root, "var/tmp") if root != "/" else "/var/tmp"
+    try:
+        if os.path.isdir(candidate) and os.access(candidate, os.W_OK) and \
+                os.stat(candidate).st_dev == os.stat(root).st_dev:
+            return candidate
+    except OSError:
+        pass
+    return None
+
+
 class Result:
     """What came of exporting one package."""
 
@@ -232,7 +257,8 @@ def export(name, outdir, root="/", database=None, verify=True,
     counters = {"inodes": 0, "links": 0}
     seen_inodes = {}
 
-    stage = tempfile.mkdtemp(prefix=f"minerva-export-{name}-")
+    stage = tempfile.mkdtemp(prefix=f"minerva-export-{name}-",
+                             dir=_stage_parent(root))
     try:
         # Directories first, so a file never precedes the directory holding it.
         records = sorted(entry.records,

@@ -445,5 +445,63 @@ check("and it is still called missing",
       any("missing" in why for _, why in r.problems), str(r.problems))
 f.close()
 
+# ------------------------------------------- where the staging tree is built --
+# _stage_one hardlinks each file into the stage and only copies when the link
+# fails, which it always does across filesystems. The staging tree went to
+# tempfile's default, /tmp - a tmpfs on Athenadria - so exporting
+# athenadria-base copied 7.3 GiB of installed files into RAM to produce a
+# 2.8 GiB archive, and nothing said why it was slow.
+print("\nthe staging tree is built beside the source, not in /tmp")
+
+f = Fixture()
+os.makedirs(os.path.join(f.root, "var/tmp"))
+check("a root with var/tmp on the same filesystem is used for staging",
+      export._stage_parent(f.root) == os.path.join(f.root, "var/tmp"),
+      str(export._stage_parent(f.root)))
+f.close()
+
+f = Fixture()
+check("a root with no var/tmp falls back to tempfile's choice",
+      export._stage_parent(f.root) is None, str(export._stage_parent(f.root)))
+f.close()
+
+check("a root that does not exist falls back too",
+      export._stage_parent("/nonexistent-root") is None)
+
+# The point of all of it: the staged file is the SAME INODE as the installed
+# one, not a copy of it.
+f = Fixture()
+os.makedirs(os.path.join(f.root, "var/tmp"))
+src = f.write("/usr/bin/tool", "y" * 8192, 0o755)
+f.record("tool", "1.0", "1", ["/usr", "/usr/bin", "/usr/bin/tool"])
+
+seen = {}
+_real_create = export.pkg.create
+
+
+def _spying_create(stage, meta, recipe_text, outdir):
+    staged = os.path.join(stage, "usr/bin/tool")
+    seen["stage"] = stage
+    seen["ino"] = os.stat(staged).st_ino
+    return _real_create(stage, meta, recipe_text, outdir)
+
+
+export.pkg.create = _spying_create
+try:
+    res = export.export("tool", f.out, root=f.root, database=f.database)
+finally:
+    export.pkg.create = _real_create
+
+check("the export still succeeds", res.ok, str(res.problems))
+check("the stage was built under the root's var/tmp",
+      seen.get("stage", "").startswith(os.path.join(f.root, "var/tmp")),
+      seen.get("stage", ""))
+check("the staged file is the same inode as the installed file - a link, "
+      "not a copy",
+      seen.get("ino") == os.stat(src).st_ino,
+      f"staged {seen.get('ino')} vs installed {os.stat(src).st_ino}")
+f.close()
+
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
