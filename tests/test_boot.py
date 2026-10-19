@@ -361,6 +361,30 @@ try:
           True)
 except B.BootError as exc:
     check(f"{B.KERNEL} is installable", False, str(exc))
+
+# The default used to be the literal string "7.2.8-pm3" while the system ran
+# pm5. Stage 4 would have installed a three-generation-old kernel onto a fresh
+# disk and it would have booted, because pm3's files are all still here - so
+# nothing would have looked wrong, and the install would just have been an
+# older system than the one that made it. The default is uname now, for the
+# same reason grub-rotate.py keys off uname: the running kernel is the only
+# one proven to boot.
+check("the default kernel is the RUNNING kernel, not a pinned string",
+      B.KERNEL == os.uname().release, f"{B.KERNEL} vs {os.uname().release}")
+# Not just "the value looks right now": the module must DERIVE it, or the
+# next kernel bump silently re-creates the bug.
+_bootsrc = open(os.path.join(HERE, "..", "lib", "athenadria_boot.py"),
+                encoding="utf-8").read()
+check("the module derives the kernel rather than pinning a string",
+      "KERNEL = os.uname().release" in _bootsrc,
+      "KERNEL is assigned something other than os.uname().release")
+try:
+    B.check_source("9.9.9-nope", "/")
+    check("a kernel with no files is refused", False)
+except B.BootError as exc:
+    check("a kernel with no files is refused", "not installable" in str(exc))
+    check("and the refusal names what is missing",
+          "does not exist" in str(exc), str(exc))
 check("the NVIDIA modules are in the tree that gets copied",
       os.path.exists(os.path.join(B.modules_dir(B.KERNEL),
                                   "kernel/drivers/video/nvidia.ko")))

@@ -7,8 +7,8 @@ or a bootloader in front of it.
 WHAT IS NOT IN ANY PACKAGE
 
     /boot/athenadria/vmlinuz-7.2.8-pm3.efi    the kernel
-    /boot/athenadria/initramfs-7.2.8-pm3.img  the initramfs
-    /usr/lib/modules/7.2.8-pm3                817 files, 299 MiB
+    /boot/athenadria/initramfs-<kernel>.img   the initramfs
+    /usr/lib/modules/<kernel>                 ~817 files, ~299 MiB
     /boot/grub/*                              GRUB's own tree
 
 The kernel is built by hand, so nothing owns it. The modules are checked
@@ -60,7 +60,19 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 TARGET = "/mnt/athenadria"
-KERNEL = "7.2.8-pm3"
+
+# The RUNNING kernel, not a pinned string. It was pinned to "7.2.8-pm3" and
+# the system moved to pm4 and then pm5 without this following, so stage 4
+# would have installed a three-generation-old kernel onto a fresh disk - and
+# it would have BOOTED, because pm3's image, initramfs and modules are all
+# still present, so nothing would have looked wrong. The install would simply
+# have been an older system than the one that built it.
+#
+# uname is the right default for the same reason grub-rotate.py keys off it:
+# the running kernel is the only one on the machine that is proven to boot.
+# check_source() still has to pass, so a source root that does not contain
+# the running kernel fails loudly instead of silently picking another.
+KERNEL = os.uname().release
 
 # Where the kernel and initramfs live on the ESP, relative to its root. The
 # ESP is mounted at <target>/boot, so these are <target>/boot/athenadria/...
