@@ -102,5 +102,46 @@ else
 fi
 
 echo
+# Added 2026-10-19 after an upgrade run failed twice on the same package.
+# minerva reads recipes from /var/lib/minerva/recipes, NOT from this repo, so
+# a recipe fix committed here has no effect until it is copied into the
+# store. Nothing reported that: the check above only compares minerva's own
+# modules, so the repo looked clean while the live recipe was unchanged.
+# Overridable so this check can be exercised against a known-good store as
+# well as a drifted one. The first attempt at testing it pointed a COPY of
+# this script at a fake store, which silently compared against the wrong repo
+# root and reported all 324 recipes as store-only - a broken harness reading
+# as a broken system. Run in place, with this variable, instead.
+STORE=${MINERVA_RECIPE_STORE:-/var/lib/minerva/recipes}
+echo "repo vs $STORE"
+if [ ! -d "$STORE" ]; then
+    echo "  (no recipe store here; nothing to compare)"
+else
+    rdrift=0
+    for d in recipes/*/; do
+        name=$(basename "$d")
+        [ -f "$d/recipe" ] || continue
+        if [ ! -f "$STORE/$name/recipe" ]; then
+            printf '  repo only   %s\n' "$name"; rdrift=$((rdrift + 1))
+        elif ! cmp -s "$d/recipe" "$STORE/$name/recipe"; then
+            printf '  DIFFERS     %s\n' "$name"; rdrift=$((rdrift + 1))
+        fi
+    done
+    for d in "$STORE"/*/; do
+        name=$(basename "$d")
+        [ -f "$d/recipe" ] || continue
+        [ -f "recipes/$name/recipe" ] || { printf '  store only  %s\n' "$name"; rdrift=$((rdrift + 1)); }
+    done
+    if [ "$rdrift" = 0 ]; then
+        echo "  in sync ($(find recipes -mindepth 2 -maxdepth 2 -name recipe | wc -l) recipes)"
+    else
+        echo
+        echo "  $rdrift recipe(s) differ. The STORE is what minerva builds from."
+        echo "  A recipe fixed here and not copied there does nothing at all -"
+        echo "  which is how the xorgproto header fix failed twice in a row."
+    fi
+fi
+
+echo
 [ "$fail" = 0 ] && echo "all suites passed" || echo "SUITES FAILED"
 exit $fail
