@@ -60,6 +60,11 @@ def main():
     ap.add_argument("--timezone", default="UTC")
     ap.add_argument("--keymap", default="us")
     ap.add_argument("--locale", default="en_US.UTF-8")
+    ap.add_argument("--gpu", metavar="VENDORS",
+                    help="comma-separated GPU vendors the target has "
+                         "(intel,amd,nvidia). Without it the NVIDIA config "
+                         "files travel, which is wrong on a target with no "
+                         "NVIDIA card; pass it to leave them behind.")
     ap.add_argument("--source-root", default="/",
                     help="the system to copy accounts and config from")
     ap.add_argument("--source-home",
@@ -100,13 +105,17 @@ def main():
         sys.exit("athenadria-system: need --disk, or --luks-uuid with "
                  "--root-uuid and --esp-uuid")
 
+    gpu_vendors = ([v.strip() for v in args.gpu.split(",") if v.strip()]
+                   if args.gpu else None)
+
     try:
         actions, excluded = S.plan(u["luks"], u["root"], u["esp"], u["swap"],
                                    source_root=args.source_root,
                                    source_home=source_home,
                                    vg=args.vg, luks_name=args.luks_name,
                                    timezone=args.timezone, keymap=args.keymap,
-                                   locale=args.locale)
+                                   locale=args.locale,
+                                   gpu_vendors=gpu_vendors)
     except S.SystemError_ as exc:
         sys.exit(f"athenadria-system: {exc}")
 

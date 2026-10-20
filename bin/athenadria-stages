@@ -75,7 +75,8 @@ def main():
         print(f"sudo athenadria-packages  --apply")
         print(f"sudo athenadria-extras    --apply        "
               f"# add --with-ollama for the 4.9 GiB model")
-        print(f"sudo athenadria-system    --apply --disk /dev/sdX")
+        print(f"sudo athenadria-system    --apply --disk /dev/sdX "
+              f"--gpu amd  # the TARGET's GPU, not this machine's")
         print(f"sudo athenadria-boot      --apply")
         print(f"sudo athenadria-accounts  --apply        "
               f"# prompts for the two passwords")

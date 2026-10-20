@@ -397,6 +397,74 @@ check("no ssh host key reached the target",
       not os.path.exists(f.target_path("/etc/ssh/ssh_host_rsa_key")))
 f.close()
 
+print("\nthe NVIDIA config travels only to a target with an NVIDIA GPU")
+f = Fixture()
+# All five shapes the real system has: modules-load, modprobe, a Vulkan ICD,
+# an OpenCL ICD, and a .wants symlink to a unit the target would not have.
+f.write_src("/etc/modules-load.d/nvidia.conf", "nvidia\nnvidia_drm\n")
+f.write_src("/etc/modprobe.d/nvidia.conf", "options nvidia ...\n")
+f.write_src("/etc/vulkan/icd.d/nvidia_icd.json", "{}\n")
+f.write_src("/etc/OpenCL/vendors/nvidia.icd", "libnvidia-opencl.so.1\n")
+f.write_src("/etc/systemd/system/systemd-suspend.service.wants/"
+            "nvidia-suspend.service", "[Unit]\n")
+# A neighbour in each directory, to prove the exclusion is not by directory.
+f.write_src("/etc/modules-load.d/other.conf", "loop\n")
+f.write_src("/etc/modprobe.d/snd-hda-power.conf", "options ...\n")
+
+NV = ("/etc/modules-load.d/nvidia.conf",
+      "/etc/modprobe.d/nvidia.conf",
+      "/etc/vulkan/icd.d/nvidia_icd.json",
+      "/etc/OpenCL/vendors/nvidia.icd",
+      "/etc/systemd/system/systemd-suspend.service.wants/"
+      "nvidia-suspend.service")
+
+# The control first: the gate must pass a target that DOES have the card.
+swept, excluded = S.etc_sweep(f.src, set(), gpu_vendors=["nvidia"])
+spaths = {a.path for a in swept}
+check("--gpu nvidia: all five NVIDIA files travel",
+      all(n in spaths for n in NV),
+      str(sorted(n for n in NV if n not in spaths)))
+
+swept, excluded = S.etc_sweep(f.src, set(), gpu_vendors=["amd"])
+spaths = {a.path for a in swept}
+expaths = {p for p, _ in excluded}
+check("--gpu amd: no NVIDIA file travels",
+      not any(n in spaths for n in NV),
+      str(sorted(n for n in NV if n in spaths)))
+check("--gpu amd: and each one is reported as excluded, not dropped quietly",
+      all(n in expaths for n in NV),
+      str(sorted(n for n in NV if n not in expaths)))
+check("--gpu amd: the reason names the GPU, not machine identity",
+      all("NVIDIA" in w for p, w in excluded if p in NV),
+      str([(p, w) for p, w in excluded if p in NV]))
+check("--gpu amd: the non-NVIDIA neighbours still travel",
+      "/etc/modules-load.d/other.conf" in spaths
+      and "/etc/modprobe.d/snd-hda-power.conf" in spaths,
+      str(sorted(spaths)))
+
+swept, _ = S.etc_sweep(f.src, set(), gpu_vendors=["amd", "nvidia"])
+check("a hybrid target counts as having NVIDIA",
+      all(n in {a.path for a in swept} for n in NV))
+
+swept, _ = S.etc_sweep(f.src, set(), gpu_vendors=["NVIDIA"])
+check("the vendor match is case-insensitive",
+      all(n in {a.path for a in swept} for n in NV))
+
+# The default must stay as it was: unknown hardware ships everything.
+swept, _ = S.etc_sweep(f.src, set())
+check("no --gpu at all: everything travels, as before",
+      all(n in {a.path for a in swept} for n in NV))
+
+actions, _ = S.plan("L", "R", "E", "S", source_root=f.src,
+                    source_home=f.home, gpu_vendors=["amd"])
+S.apply(actions, target=f.target, dry_run=False)
+check("end to end: no NVIDIA file reached an AMD target",
+      not any(os.path.exists(f.target_path(n)) for n in NV),
+      str([n for n in NV if os.path.exists(f.target_path(n))]))
+check("end to end: the AMD target still got its other config",
+      os.path.exists(f.target_path("/etc/modprobe.d/snd-hda-power.conf")))
+f.close()
+
 print("\na swept file keeps its own permissions")
 f = Fixture()
 src = f.write_src("/etc/opt/thing/private.conf", "sensitive\n")

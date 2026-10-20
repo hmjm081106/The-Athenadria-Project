@@ -109,6 +109,24 @@ ETC_NEVER = re.compile(
     r"|\.bak[^/]*$|\.pre-[^/]*$|\.orig$|~$"
     r"|/__pycache__/|\.pyc$)")
 
+# NVIDIA's unowned /etc files. The proprietary installer wrote them, not a
+# package, so the sweep above picks all twelve up - which is right for a
+# machine with an NVIDIA card and wrong for one without. On an AMD- or
+# Intel-only target they are not merely redundant, they break things:
+#
+#   /etc/modules-load.d/nvidia.conf    systemd-modules-load fails four times
+#                                      at every boot, for modules not on disk
+#   the five systemd-*.service.wants/  dangling symlinks to nvidia-suspend,
+#   nvidia-*.service symlinks          -resume and -hibernate units, which
+#                                      makes suspend and hibernate fail
+#   the ICD and layer JSON files       point Vulkan and OpenCL at
+#                                      libGLX_nvidia and friends
+#
+# So these travel only when the target is actually getting the NVIDIA driver.
+# Every path that carries the vendor's name is vendor-specific here; nothing
+# generic matches, which is why a plain name search is enough.
+ETC_NVIDIA = re.compile(r"nvidia", re.IGNORECASE)
+
 # Under the installing user's home. An allowlist, for the reason in the
 # docstring. These are the desktop and application configs that make the
 # system look and behave like Athenadria rather than like a bare i3.
@@ -376,12 +394,22 @@ def etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid=None,
     return out
 
 
-def etc_sweep(source_root="/", handled=(), never=ETC_NEVER):
+def etc_sweep(source_root="/", handled=(), never=ETC_NEVER,
+              gpu_vendors=None):
     """Every unowned file under /etc that the explicit actions do not cover.
 
     Returns (actions, excluded). Asks the database what it owns, so a file a
     package installs is never copied over itself.
+
+    gpu_vendors is the list of GPU vendors the target is being built for, as
+    athenadria-drivers names them. Given one that does not include "nvidia",
+    the NVIDIA files are left behind - see ETC_NVIDIA for why that matters.
+    None means the target's hardware is not known, and then everything
+    travels: shipping a redundant config is recoverable, and silently
+    dropping the file that makes Vulkan work on an NVIDIA box is not.
     """
+    skip_nvidia = gpu_vendors is not None and \
+        "nvidia" not in {v.strip().lower() for v in gpu_vendors}
     database = mdb.Database(source_root)
     owned = set()
     for name in database.names():
@@ -405,6 +433,10 @@ def etc_sweep(source_root="/", handled=(), never=ETC_NEVER):
             if never.search(shown):
                 excluded.append((shown, "machine identity, runtime state or "
                                         "regenerated"))
+                continue
+            if skip_nvidia and ETC_NVIDIA.search(shown):
+                excluded.append((shown, "NVIDIA-specific, and this target "
+                                        "has no NVIDIA GPU"))
                 continue
             actions.append(Action("copy", shown, source=full, mode=None,
                                   why="unowned /etc file, swept"))
@@ -491,7 +523,7 @@ def home_actions(source_home, target_home=None, names=HOME_SKELETON):
 
 
 def plan(luks_uuid, root_uuid, esp_uuid, swap_uuid=None, source_root="/",
-         source_home=None, **kw):
+         source_home=None, gpu_vendors=None, **kw):
     """Every action stage 3 would take, and what it refused to copy.
 
     Returns (actions, excluded). Reads only; writes nothing.
@@ -502,7 +534,8 @@ def plan(luks_uuid, root_uuid, esp_uuid, swap_uuid=None, source_root="/",
     # The sweep must not re-copy anything the explicit actions already write,
     # or a generated /etc/fstab would be overwritten by the source's own.
     handled = {a.path for a in actions}
-    swept, excluded = etc_sweep(source_root, handled)
+    swept, excluded = etc_sweep(source_root, handled,
+                                gpu_vendors=gpu_vendors)
     actions += swept
     actions += home_actions(source_home)
     return actions, excluded
