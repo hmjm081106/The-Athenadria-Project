@@ -16,4 +16,27 @@ build() {
 
 stage() {
     meson install -C build --destdir "$STAGE"
+
+    # xorgproto 2026.1 started shipping X11/extensions/XKBgeom.h, which
+    # libX11 has always installed and still installs in 1.8.14. Two packages
+    # cannot own one file, and libX11's copy is the one to keep:
+    #
+    #   xorgproto's has an #ifdef XKB_IN_SERVER block of Srv* renames, and
+    #   declares XkbAddGeomProperty, XkbAddGeomKeyAlias, XkbSetGeomOverlay
+    #   and friends with plain `char *`.
+    #
+    #   libX11's drops the server block and declares the same functions with
+    #   `_Xconst char *` - const-correct, and matching the library libX11
+    #   actually ships. It is also byte-identical to the header installed
+    #   today, so keeping it changes nothing for anything already built.
+    #
+    # Taking xorgproto's would REGRESS those prototypes for every consumer
+    # that includes the header. The server block is no loss: xorg-server
+    # 21.1.25 carries its own xkb/xkbgeom.h and its ChangeLog says it did
+    # that specifically "so we don't have to define XKB_IN_SERVER" - nothing
+    # in its tree includes the system header at all.
+    #
+    # Checked against the 2026.1 and libX11-1.8.14 tarballs, not assumed. If
+    # libX11 ever drops the header, delete this and let xorgproto own it.
+    rm -f "$STAGE/usr/include/X11/extensions/XKBgeom.h"
 }
