@@ -55,6 +55,8 @@ def main():
               f"rootflags=subvol=@,")
         print(f"  offers exactly one entry, and agrees with /etc/fstab about "
               f"root")
+        for note in B.advise(args.target, args.kernel):
+            print(f"\n  note: {note}")
         return 0
 
     if args.show_cfg:
@@ -116,6 +118,11 @@ def main():
     print("  ok   the kernel, initramfs, grub.cfg and BOOTX64.EFI are all "
           "present")
     print("  ok   grub.cfg agrees with /etc/fstab about root")
+    vendors = B.microcode_vendors(args.kernel)
+    if vendors:
+        print(f"  ok   early microcode for {', '.join(vendors)}")
+    for note in B.advise(args.target, args.kernel):
+        print(f"\n  note: {note}")
     print("\nThe target is bootable. Passwords are still locked - stage 5 "
           "sets them;\nuntil it runs, the installed system boots and no one "
           "can log in.")

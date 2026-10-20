@@ -196,6 +196,83 @@ def source_files(kernel=KERNEL, source_root="/"):
     }
 
 
+# x86 takes microcode from an UNCOMPRESSED cpio archive concatenated onto the
+# front of the initramfs, at the fixed path kernel/x86/microcode/<vendor>.bin.
+# CONFIG_MICROCODE=y and MICROCODE_LATE_LOADING is off, so that early archive
+# is the only way an update reaches the CPU: without it the processor runs
+# whatever the firmware loaded and there is no second chance after boot.
+#
+# Read by parsing the newc headers rather than by shelling out to lsinitrd:
+# the early archive is plain bytes at a known offset, so this needs no dracut
+# on the machine doing the asking and does not decompress 35 MB to answer. It
+# also means the check works on an image copied from somewhere else.
+#
+# A grep of the image would NOT answer this - see the module docstring, where
+# "cryptsetup" is present yet does not appear to grep.
+EARLY_CPIO_MAGIC = b"070701"
+MICROCODE_DIR = "kernel/x86/microcode"
+
+
+def early_cpio_names(path, limit=64 * 1024 * 1024):
+    """The names in the uncompressed cpio prepended to an initramfs.
+
+    Returns a list, empty if there is no early archive. None means the
+    question could not be answered - the file is unreadable or is not an
+    initramfs - which is deliberately different from "no microcode", because
+    only one of those two is a finding.
+    """
+    try:
+        with open(path, "rb") as fh:
+            blob = fh.read(limit)
+    except OSError:
+        return None
+    if not blob.startswith(EARLY_CPIO_MAGIC):
+        # No early archive. That is an answer, not a failure to answer: a
+        # dracut image with early_microcode off starts with its compression
+        # magic instead.
+        return []
+    names, at = [], 0
+    while at + 110 <= len(blob):
+        if blob[at:at + 6] != EARLY_CPIO_MAGIC:
+            break           # the compressed main image starts here
+        try:
+            size = int(blob[at + 54:at + 62], 16)
+            namesize = int(blob[at + 94:at + 102], 16)
+        except ValueError:
+            return None     # a header that is not hex is a corrupt image
+        name = blob[at + 110:at + 110 + namesize].split(b"\0")[0]
+        name = name.decode("utf-8", "replace")
+        if name == "TRAILER!!!":
+            at += 110 + namesize
+            at += -at % 4
+            continue        # archives are concatenated; another may follow
+        names.append(name)
+        at += 110 + namesize
+        at += -at % 4       # the header+name is padded before the data
+        at += size
+        at += -at % 4       # and so is the data
+    return names
+
+
+def microcode_vendors(kernel=KERNEL, source_root="/"):
+    """Which CPU vendors' microcode the initramfs carries.
+
+    Returns a sorted list of vendor ids ("AuthenticAMD", "GenuineIntel"), or
+    None if the image could not be read. The image is generic - hostonly="no"
+    - and one copy is installed on both machines, so BOTH vendors belong in
+    it regardless of which CPU built it.
+    """
+    names = early_cpio_names(source_files(kernel, source_root)["initramfs"])
+    if names is None:
+        return None
+    found = set()
+    for name in names:
+        head, _, tail = name.rpartition("/")
+        if head == MICROCODE_DIR and tail.endswith(".bin"):
+            found.add(tail[:-len(".bin")])
+    return sorted(found)
+
+
 def modules_dir(kernel=KERNEL, source_root="/"):
     """Where the kernel's modules are. /lib is a symlink to /usr/lib here."""
     base = os.path.join(source_root, "usr/lib/modules") \
@@ -330,6 +407,46 @@ def execute(steps, dry_run=True, say=None):
             raise BootError(f"unknown step kind: {step.kind}")
         done += 1
     return done
+
+
+def advise(target=TARGET, kernel=KERNEL):
+    """Things worth saying about the target that do not stop it booting.
+
+    Separate from verify() on purpose. verify() means "this target will reach
+    GRUB and stop", and the installer exits non-zero on it. An initramfs with
+    no microcode boots perfectly well - it just leaves the CPU on whatever
+    revision the firmware loaded - so it belongs here. Folding the two
+    together would either downgrade a real boot failure to a note or fail an
+    install over a performance and errata matter.
+    """
+    notes = []
+    installed = os.path.join(target, "boot", ESP_SUBDIR,
+                             f"initramfs-{kernel}.img")
+    names = early_cpio_names(installed)
+    if names is None:
+        return notes            # unreadable: verify() already says so
+    got = {n.rpartition("/")[2][:-len(".bin")] for n in names
+           if n.rpartition("/")[0] == MICROCODE_DIR and n.endswith(".bin")}
+    if not got:
+        notes.append("the installed initramfs carries no CPU microcode at "
+                     "all. CONFIG_MICROCODE_LATE_LOADING is off, so the early "
+                     "cpio is the only route: every CPU will run the revision "
+                     "its firmware loaded. Check early_microcode in "
+                     "/etc/dracut.conf.d/10-athenadria.conf and rebuild.")
+    else:
+        # The image is generic - hostonly="no" - and one copy serves the
+        # Intel laptop and the AMD desktop, so a vendor missing from it is a
+        # gap on the OTHER machine, which is exactly the one not around to
+        # notice.
+        for vendor in ("AuthenticAMD", "GenuineIntel"):
+            if vendor not in got:
+                notes.append(
+                    f"the installed initramfs has microcode for "
+                    f"{', '.join(sorted(got))} but not {vendor}, so a "
+                    f"{vendor} machine installed from it runs firmware "
+                    f"microcode. The image is generic and serves both "
+                    f"vendors; both belong in it.")
+    return notes
 
 
 def verify(target=TARGET, kernel=KERNEL):

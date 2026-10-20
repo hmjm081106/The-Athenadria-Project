@@ -11,6 +11,7 @@ reach GRUB and stop.
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -185,6 +186,122 @@ try:
 except B.BootError as exc:
     check("a module tree with no modules.dep is refused",
           "depmod" in str(exc), str(exc))
+f.close()
+
+# ----------------------------------------------------------- the microcode --
+print("\nthe microcode in the early cpio")
+
+HAVE_CPIO = shutil.which("cpio") is not None
+
+
+def early_image(paths, tail=b"\x28\xb5\x2f\xfd" + b"compressed" * 64):
+    """A real early cpio, built by GNU cpio, with a fake main image after it.
+
+    Built with cpio rather than by hand on purpose: the parser is being
+    checked against an independent encoder, not against my own idea of what
+    newc looks like. The tail stands in for the compressed main image, whose
+    first bytes are what tells the parser to stop.
+    """
+    d = tempfile.mkdtemp(prefix="athenadria-cpio-")
+    try:
+        for rel in paths:
+            full = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as fh:
+                fh.write(b"\xff" * 2048)      # stand-in for a microcode blob
+        done = subprocess.run(["cpio", "-o", "-H", "newc", "--quiet"],
+                              input="\n".join(paths).encode(),
+                              cwd=d, capture_output=True)
+        return done.stdout + tail
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+BOTH = ["kernel/x86/microcode/AuthenticAMD.bin",
+        "kernel/x86/microcode/GenuineIntel.bin"]
+
+
+def with_initramfs(blob, kernel=K):
+    """A fixture whose installed initramfs is exactly these bytes."""
+    f = Fixture(kernel)
+    for root in (os.path.join(f.src, "boot", B.ESP_SUBDIR),
+                 os.path.join(f.target, "boot", B.ESP_SUBDIR)):
+        os.makedirs(root, exist_ok=True)
+        with open(os.path.join(root, f"initramfs-{kernel}.img"), "wb") as fh:
+            fh.write(blob)
+    return f
+
+
+if not HAVE_CPIO:
+    print("  SKIP  cpio is not installed, so the encoder control cannot run")
+else:
+    f = with_initramfs(early_image(BOTH))
+    names = B.early_cpio_names(
+        B.source_files(K, f.src)["initramfs"])
+    check("the parser finds both blobs in an archive GNU cpio wrote",
+          set(BOTH) <= set(names), str(names))
+    check("and stops at the compressed image instead of reading into it",
+          not any("compressed" in n for n in names), str(names))
+    check("microcode_vendors names both vendors",
+          B.microcode_vendors(K, f.src) == ["AuthenticAMD", "GenuineIntel"],
+          str(B.microcode_vendors(K, f.src)))
+
+    # THE CONTROL. A gate that only ever complains would pass its own test by
+    # doing nothing, so the good image has to come back silent.
+    check("a GOOD image produces no advisory at all",
+          B.advise(f.target, K) == [], str(B.advise(f.target, K)))
+    check("and verify() stays silent about microcode too - it is not a "
+          "boot stopper",
+          not any("microcode" in p for p in B.verify(f.target, K)),
+          str(B.verify(f.target, K)))
+    f.close()
+
+    f = with_initramfs(early_image(["kernel/x86/microcode/GenuineIntel.bin"]))
+    notes = B.advise(f.target, K)
+    check("Intel-only: the advisory names the MISSING vendor",
+          len(notes) == 1 and "AuthenticAMD" in notes[0], str(notes))
+    check("Intel-only: and says what it has",
+          "GenuineIntel" in notes[0], str(notes))
+    f.close()
+
+    f = with_initramfs(early_image(["kernel/x86/microcode/AuthenticAMD.bin"]))
+    notes = B.advise(f.target, K)
+    check("AMD-only: the advisory names GenuineIntel as missing",
+          len(notes) == 1 and "GenuineIntel" in notes[0], str(notes))
+    f.close()
+
+    # An early cpio that carries firmware but no microcode at all. Different
+    # finding from "no early archive", and a different cause.
+    f = with_initramfs(early_image(["kernel/x86/other.bin"]))
+    notes = B.advise(f.target, K)
+    check("an early cpio with no microcode is reported as none at all",
+          len(notes) == 1 and "no CPU microcode at all" in notes[0],
+          str(notes))
+    check("and the advisory says where to look",
+          "early_microcode" in notes[0], str(notes))
+    f.close()
+
+# No early archive: the fixture's initramfs is plain text, which is what a
+# dracut image built with early_microcode off looks like to the parser.
+f = Fixture()
+check("an image with no early archive reads as zero names, not as an error",
+      B.early_cpio_names(B.source_files(K, f.src)["initramfs"]) == [])
+check("no microcode vendors either",
+      B.microcode_vendors(K, f.src) == [])
+f.close()
+
+check("a missing file is unknown (None), not an empty answer",
+      B.early_cpio_names("/nonexistent/initramfs.img") is None)
+
+f = Fixture()
+os.unlink(os.path.join(f.target, "boot", B.ESP_SUBDIR,
+                       f"initramfs-{K}.img")
+          if os.path.exists(os.path.join(f.target, "boot", B.ESP_SUBDIR,
+                                         f"initramfs-{K}.img"))
+          else os.path.join(f.src, f"boot/athenadria/initramfs-{K}.img"))
+check("an unreadable target initramfs invents no advisory: verify() is "
+      "already the thing that says it is missing",
+      B.advise(f.target, K) == [], str(B.advise(f.target, K)))
 f.close()
 
 # ---------------------------------------------------------------- the plan --
