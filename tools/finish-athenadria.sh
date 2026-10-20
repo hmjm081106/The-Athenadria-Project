@@ -143,12 +143,17 @@ step "7. verify"
 $MV verify 2>&1 | tail -3 | sed 's/^/   /'
 
 printf '\nDone. Still outstanding and NOT done here:\n'
-# The GRUB collapse to a single entry was DECLINED on 2026-10-15 - the user
-# wants the fallback menu. It was replaced by grub-rotate.py, which keeps the
-# running kernel as "Athenadria" plus 4 named backups. That only needs running
-# after you BUILD AND BOOT a new kernel, not after an ordinary reboot, so it
-# is not listed as outstanding here. Do not re-add grub-one.sh to this list.
+# 2026-10-19: the GRUB menu was collapsed to a SINGLE entry and the five
+# retired kernels were deleted. The 2026-10-15 decision to keep a fallback
+# rotation was reversed. Neither grub-rotate.py nor grub-one.sh is correct
+# any more: both rebuild a menu pointing at kernels that no longer exist on
+# disk. Adding a kernel is now a hand edit of /boot/grub/grub.cfg, which
+# carries the live cmdline to copy. Do not re-add either script to this list.
 printf '  - installer end-to-end rehearsal: needs ~25 GB, this USB has %s free\n' \
        "$(df -h / | awk 'NR==2{print $4}')"
-printf '\nAfter building and booting a NEW kernel (not needed otherwise):\n'
-printf '  sudo python3 -I /sources/pm5build/grub-rotate.py\n'
+printf '\nAfter building a NEW kernel (not needed otherwise):\n'
+printf '  install the image + initramfs under /boot/athenadria/, then edit the\n'
+printf '  single menuentry in /boot/grub/grub.cfg by hand - copy the kernel\n'
+printf '  cmdline from the entry already there.\n'
+printf '  Do NOT run grub-rotate.py or grub-one.sh: they rebuild a menu of\n'
+printf '  kernels that were deleted on 2026-10-19.\n'
