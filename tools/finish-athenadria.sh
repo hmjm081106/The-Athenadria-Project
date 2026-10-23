@@ -3,7 +3,7 @@
 #
 #     sudo bash ~/build-work/finish-athenadria.sh
 #
-#   1. select bfq on the USB root (runtime only, resets at boot)
+#   1. select bfq on the root disk (runtime only, resets at boot)
 #   2. deploy and build the athenadria-icon recipe, install it system wide
 #   3. minerva export the 2 packages the repo cannot supply at the installed
 #      version (linux-firmware-amd, mesa) - without this a fresh install comes
@@ -33,17 +33,32 @@ RECIPES=/var/lib/minerva/recipes
 step() { printf '\n=== %s ===\n' "$1"; }
 
 step "1. I/O scheduler"
-cur=$(sed -n 's/.*\[\([a-z-]*\)\].*/\1/p' /sys/block/sda/queue/scheduler)
-if [ "$cur" = bfq ]; then
-    echo "   already bfq"
+# The root disk is not always sda: a plain USB install sits straight on sda,
+# but an installed system can have LUKS+LVM between the root filesystem and
+# the physical disk (e.g. /dev/mapper/athenadria-root -> luks-... -> nvme0n1).
+# `lsblk -s` walks that whole dependency chain; its last line is always the
+# physical disk, on any of these layouts. findmnt's SOURCE for a btrfs
+# subvolume carries a trailing "[/@]" that is not part of the device path, so
+# strip it before resolving.
+root_src=$(findmnt -no SOURCE / | sed 's/\[.*//')
+root_src=$(readlink -f "$root_src")
+disk=$(lsblk -snro NAME "$root_src" 2>/dev/null | tail -1)
+sched="/sys/block/$disk/queue/scheduler"
+if [ -z "$disk" ] || [ ! -e "$sched" ]; then
+    echo "   could not resolve the root disk's scheduler path - skipped" >&2
 else
-    modprobe bfq 2>/dev/null || true
-    if grep -Fq bfq /sys/block/sda/queue/scheduler; then
-        echo bfq > /sys/block/sda/queue/scheduler
-        now=$(sed -n 's/.*\[\([a-z-]*\)\].*/\1/p' /sys/block/sda/queue/scheduler)
-        echo "   $cur -> $now   (runtime only; resets at boot, by design)"
+    cur=$(sed -n 's/.*\[\([a-z-]*\)\].*/\1/p' "$sched")
+    if [ "$cur" = bfq ]; then
+        echo "   already bfq ($disk)"
     else
-        echo "   bfq not offered by this kernel - skipped" >&2
+        modprobe bfq 2>/dev/null || true
+        if grep -Fq bfq "$sched"; then
+            echo bfq > "$sched"
+            now=$(sed -n 's/.*\[\([a-z-]*\)\].*/\1/p' "$sched")
+            echo "   $disk: $cur -> $now   (runtime only; resets at boot, by design)"
+        else
+            echo "   bfq not offered by this kernel - skipped" >&2
+        fi
     fi
 fi
 
@@ -149,7 +164,7 @@ printf '\nDone. Still outstanding and NOT done here:\n'
 # any more: both rebuild a menu pointing at kernels that no longer exist on
 # disk. Adding a kernel is now a hand edit of /boot/grub/grub.cfg, which
 # carries the live cmdline to copy. Do not re-add either script to this list.
-printf '  - installer end-to-end rehearsal: needs ~25 GB, this USB has %s free\n' \
+printf '  - installer end-to-end rehearsal: needs ~25 GB, root has %s free\n' \
        "$(df -h / | awk 'NR==2{print $4}')"
 printf '\nAfter building a NEW kernel (not needed otherwise):\n'
 printf '  install the image + initramfs under /boot/athenadria/, then edit the\n'
