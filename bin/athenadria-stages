@@ -70,13 +70,18 @@ def main():
     args = ap.parse_args()
 
     if args.commands:
-        print("# Each stage plans first. Look at the plan, then --apply.\n")
-        print(f"sudo athenadria-disk      --apply --disk /dev/sdX")
+        print("# Each stage plans first. Look at the plan, then --apply.")
+        print("# athenadria-disk takes the disk as an argument, not a flag.")
+        print("#")
+        print("# --vg must name a group that is NOT active here: installing")
+        print("# from a running Athenadria means athenadria_usb is taken, and")
+        print("# two groups cannot share a name. Stages 1 and 4 must agree.\n")
+        print(f"sudo athenadria-disk      --apply /dev/sdX --vg athenadria")
         print(f"sudo athenadria-packages  --apply")
         print(f"sudo athenadria-extras    --apply        "
               f"# add --with-ollama for the 4.9 GiB model")
         print(f"sudo athenadria-system    --apply --disk /dev/sdX "
-              f"--gpu amd  # the TARGET's GPU, not this machine's")
+              f"--vg athenadria --gpu amd   # the TARGET's GPU, not this one's")
         print(f"sudo athenadria-boot      --apply")
         print(f"sudo athenadria-accounts  --apply        "
               f"# prompts for the two passwords")
