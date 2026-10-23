@@ -1,0 +1,64 @@
+name=linux-firmware-intel-9260
+version=20261014
+release=1
+summary="Firmware for this box's onboard Intel Wi-Fi 5 / Bluetooth (AX200/9260 class)"
+homepage=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+license="See LICENSES/LICENCE.iwlwifi_firmware and LICENSES/LICENCE.ibt_firmware in linux-firmware"
+
+sources=(linux-firmware-intel-9260-20261014.tar.xz)
+sha256=(dc47ecd93c18fd88f62edc7360e7a1ad47e47c34bc2abb4cc50010537b0a5e68)
+
+# TWO SEPARATE PROBLEMS, found 2026-10-23 on the Ryzen desktop (which carries
+# a plug-in Intel Wi-Fi 5 Wireless-AC 9260 card - wifi over PCIe, Bluetooth
+# tunnelled over an internal USB endpoint on the same card).
+#
+# 1. WIFI: THE FIRMWARE WAS ALREADY INSTALLED, AT THE WRONG PATH
+#
+#    linux-firmware (the adopted, hand-picked base package) already ships
+#    intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-{34,38,46}.ucode - the bytes are
+#    on disk. But `modinfo iwlwifi` shows this kernel's driver requests the
+#    BARE name with no directory prefix, and request_firmware() does not
+#    search subdirectories - so every load attempt fails with -2 (ENOENT)
+#    even though the file exists one level down. Proved live: dmesg showed
+#    all 17 candidate versions failing in the same instant, at 23:38:41 AND
+#    again hours later at 09:10:04 with the real root long since mounted -
+#    ruling out an initramfs-timing theory - and then a TEMPORARY symlink at
+#    the bare path made it load immediately ("loaded firmware version
+#    46.7e3e4b69.0 9260-th-b0-jf-b0-46.ucode", wlp6s0 came up) before the
+#    test symlink was removed again. This package makes that symlink
+#    permanent and tracked rather than a loose manual fix.
+#
+#    Fixed in stage() with three symlinks, not copies - the real bytes stay
+#    singly-owned by linux-firmware; this package only owns three paths that
+#    point at them.
+#
+# 2. BLUETOOTH: THE FIRMWARE WAS GENUINELY MISSING
+#
+#    intel/ibt-18-16-1.sfi (+ its .ddc companion) does not exist anywhere
+#    under /usr/lib/firmware on this system - confirmed by `find
+#    /usr/lib/firmware -iname "ibt-*"` returning nothing at all. Unlike the
+#    wifi case, the Bluetooth driver's own request path (dmesg: "Failed to
+#    load Intel firmware file intel/ibt-18-16-1.sfi") already matches
+#    upstream's real top-level intel/ layout - there is no path mismatch
+#    here, the bytes are just absent. Vendored from the SAME upstream commit
+#    as linux-firmware-amd (d5455717ead0affc6116809d8c6e71f95c63e8e1,
+#    2026-10-14) for consistency; regenerate-source.sh beside this recipe
+#    rebuilds the tarball byte-identically, same pattern as that package.
+
+build() {
+    # Nothing to compile. The firmware bytes are the product.
+    :
+}
+
+stage() {
+    install -d "$STAGE"/usr/lib/firmware/intel
+    cp -a intel/ibt-18-16-1.sfi intel/ibt-18-16-1.ddc "$STAGE"/usr/lib/firmware/intel/
+
+    install -d "$STAGE"/usr/lib/firmware
+    for v in 34 38 46; do
+        ln -s "intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-$v.ucode" \
+              "$STAGE/usr/lib/firmware/iwlwifi-9260-th-b0-jf-b0-$v.ucode"
+    done
+    printf '    staged %s files (2 real, 3 symlinks)\n' \
+           "$(find "$STAGE"/usr/lib/firmware -type f -o -type l | wc -l)"
+}
