@@ -247,6 +247,24 @@ def disks_of_running_system():
     return out
 
 
+def vg_name_in_use(vg):
+    """True if a volume group called `vg` is already active on this machine.
+
+    An active group gets a /dev/<vg>/ directory of LV symlinks, named exactly
+    as typed - no device-mapper dash mangling to undo, and no root needed, so
+    --plan can answer this too.
+
+    Asked before an install because vgcreate on a name that is already active
+    either refuses outright or leaves two groups answering to one name, and
+    by the time it is reached the target disk has been wiped. loopback-test.py
+    sidesteps this by building athenadria_test; an install run from the USB
+    needs the same freedom, which is why --vg exists.
+    """
+    if not vg:
+        return False
+    return os.path.isdir(f"/dev/{vg}")
+
+
 def check_target(disk, allow_running_disk=False):
     """Everything that must be true before a disk may be destroyed.
 

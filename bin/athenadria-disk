@@ -8,6 +8,11 @@ easy to pass by accident and the mistake is not recoverable.
     athenadria-disk --plan /dev/sdb
     athenadria-disk --apply /dev/sdb
     athenadria-disk --show-configs /dev/sdb     # fstab/crypttab for a built disk
+
+The volume group and LUKS mapping are named with --vg and --luks-name. The
+defaults are the running system's own names, which is right when installing
+from rescue media and wrong when installing from a running Athenadria: two
+active groups cannot share a name.
 """
 
 import argparse
@@ -79,6 +84,12 @@ def main():
                     help="swap volume size in MiB; 0 for none (default 2048)")
     ap.add_argument("--target", default="/mnt/athenadria",
                     help="where to mount the new root (default /mnt/athenadria)")
+    ap.add_argument("--vg", default=D.VG_NAME,
+                    help=f"volume group to create (default {D.VG_NAME}); it "
+                         f"must not already be active on this machine")
+    ap.add_argument("--luks-name", default=D.LUKS_NAME,
+                    help=f"device-mapper name for the open container "
+                         f"(default {D.LUKS_NAME})")
     ap.add_argument("--allow-running-disk", action="store_true",
                     help=argparse.SUPPRESS)  # for the loopback harness only
     args = ap.parse_args()
@@ -93,10 +104,18 @@ def main():
     except D.DiskError as exc:
         print(f"\n{BAD}refusing:{R} {exc}")
         return 1
+    if D.vg_name_in_use(args.vg):
+        print(f"\n{BAD}refusing:{R} a volume group called {args.vg} is "
+              f"already active on this machine.")
+        print(f"{DIM}vgcreate would refuse, or leave two groups answering to "
+              f"one name - and the disk is wiped long before that step.{R}")
+        print(f"{DIM}Give the new system a name of its own:  --vg <name>{R}")
+        return 1
     print(f"        {GOOD}passes every safety check{R}")
 
     if not args.apply:
-        steps = D.plan(args.disk, swap_mib=args.swap_mib, target=args.target)
+        steps = D.plan(args.disk, swap_mib=args.swap_mib, target=args.target,
+                       vg=args.vg, luks_name=args.luks_name)
         print(f"\n{B}plan{R} {DIM}({len(steps)} steps, nothing will be run){R}")
         D.execute(steps, dry_run=True)
         print(f"\n{DIM}Re-run with --apply to build it.{R}")
@@ -119,7 +138,7 @@ def main():
 
     os.makedirs(args.target, exist_ok=True)
     steps = D.plan(args.disk, swap_mib=args.swap_mib, target=args.target,
-                   passphrase=phrase)
+                   vg=args.vg, luks_name=args.luks_name, passphrase=phrase)
     print()
     try:
         D.execute(steps, dry_run=False)
@@ -138,8 +157,8 @@ def show_configs(args):
     """Print the generated configs, reading the real UUIDs off the disk."""
     p1 = D.partition_path(args.disk, 1)
     p2 = D.partition_path(args.disk, 2)
-    lv_root = f"/dev/{D.VG_NAME}/{D.LV_ROOT}"
-    lv_swap = f"/dev/{D.VG_NAME}/{D.LV_SWAP}"
+    lv_root = f"/dev/{args.vg}/{D.LV_ROOT}"
+    lv_swap = f"/dev/{args.vg}/{D.LV_SWAP}"
     try:
         esp = D.uuid_of(p1)
         luks = D.uuid_of(p2)
@@ -153,9 +172,9 @@ def show_configs(args):
     print(f"\n{B}/etc/fstab{R}")
     print(D.fstab(root, esp, swap))
     print(f"{B}/etc/crypttab{R}")
-    print(D.crypttab(luks))
+    print(D.crypttab(luks, name=args.luks_name))
     print(f"{B}kernel command line{R}")
-    print(D.kernel_cmdline(luks, root))
+    print(D.kernel_cmdline(luks, root, vg=args.vg))
     return 0
 
 
