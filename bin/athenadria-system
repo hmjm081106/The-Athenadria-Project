@@ -22,19 +22,38 @@ import athenadria_system as S     # noqa: E402
 
 
 def uuids_from_disk(disk, vg, luks_name):
-    """Ask blkid for the four UUIDs the configs need."""
+    """Ask blkid for the four UUIDs the configs need.
+
+    Each device must sit on `disk` before its UUID is believed. Existence is
+    not enough: run from a live Athenadria, whose own group is called
+    athenadria_usb, a forgotten --vg makes /dev/athenadria_usb/root resolve to
+    the RUNNING system's root - and its UUID goes into the target's fstab.
+    The install then finishes clean and the new machine will not boot, with
+    nothing in the output pointing at why.
+    """
+    real = os.path.realpath(disk)
     esp = D.partition_path(disk, 1)
     luks = D.partition_path(disk, 2)
     root = f"/dev/{vg}/{D.LV_ROOT}"
     swap = f"/dev/{vg}/{D.LV_SWAP}"
+
+    def on_target(dev):
+        return real in {os.path.realpath(d) for d in D.backing_disks(dev)}
+
     out = {}
     for label, dev in (("esp", esp), ("luks", luks), ("root", root)):
         if not os.path.exists(dev):
             raise S.SystemError_(
                 f"{dev} does not exist; the earlier stages have not run, or "
                 f"the container is not open")
+        if not on_target(dev):
+            raise S.SystemError_(
+                f"{dev} is not on {disk} - it belongs to "
+                f"{' and '.join(sorted(D.backing_disks(dev))) or 'nothing'}. "
+                f"Give --vg and --luks-name the names stage 1 was given.")
         out[label] = D.uuid_of(dev)
-    out["swap"] = D.uuid_of(swap) if os.path.exists(swap) else None
+    out["swap"] = (D.uuid_of(swap)
+                   if os.path.exists(swap) and on_target(swap) else None)
     return out
 
 
