@@ -29,6 +29,25 @@ def show_plan(ordered, missing, unmeasured, cycles, skipped, args):
     print(f"packages    {len(ordered)} selected, {human(P.total_bytes(ordered))} "
           f"of archives to read")
     print()
+    skel = P.skeleton_plan(args.target)
+    todo = [s for s in skel if s[0] == "make"]
+    clash = [s for s in skel if s[0] == "conflict"]
+    print(f"skeleton    {len(todo)} of {len(skel)} FHS paths to create first "
+          f"({len(skel) - len(todo) - len(clash)} already right)")
+    if clash:
+        print(f"\n{len(clash)} skeleton path(s) are the WRONG KIND and --apply "
+              f"will refuse:")
+        for _, kind, path, detail in clash:
+            print(f"    {kind} /{path}: expected {detail}")
+        print("  packages were unpacked into a root with no skeleton. "
+              "Nothing here is\n  safe to delete automatically.")
+    print()
+    if todo:
+        print("the skeleton, created before the first archive is unpacked")
+        for _, kind, path, detail in todo:
+            arrow = f"-> {detail}" if kind == "link" else detail
+            print(f"    {kind:4} /{path:14} {arrow}")
+        print()
     print("install order (first 15)")
     for i, a in enumerate(ordered[:15], 1):
         print(f"  {i:3}  {a.name:28} {a.fullversion}")

@@ -440,5 +440,146 @@ check("there is one command per cache export leaves out",
 check("ldconfig is among them",
       any("ldconfig" in c for c in cmds), str(cmds))
 
+# ------------------------------------------------------------ skeleton --
+# The regression these cover: stage 2 unpacked 322 archives into a bare
+# subvolume and produced a target where nothing could execute, because
+# pulseaudio's archive carries a directory member for /lib and that shadowed
+# the symlink the ELF interpreter is reached through. Measured both ways -
+# a gate that only ever sees the broken input proves nothing.
+
+def skeleton_fixture():
+    """An empty target plus an archive shaped like pulseaudio's and glew's."""
+    f = Fixture()
+    target = os.path.join(f.tmp, "target")
+    os.makedirs(target)
+    stage = os.path.join(f.tmp, "stage", "shadow-1.0-1")
+    os.makedirs(os.path.join(stage, "lib/udev/rules.d"))
+    os.makedirs(os.path.join(stage, "usr/lib64"))
+    with open(os.path.join(stage, "lib/udev/rules.d/90-pulseaudio.rules"),
+              "w") as fh:
+        fh.write("# the real one is 12915 bytes\n")
+    with open(os.path.join(stage, "usr/lib64/libGLEW.a"), "w") as fh:
+        fh.write("GLEW\n")
+    os.symlink("libGLEW.so.2.2.0", os.path.join(stage, "usr/lib64/libGLEW.so"))
+    archive = pkg.create(stage, {"name": "shadow", "version": "1.0",
+                                 "release": "1"}, "", f.repo)
+    return f, target, archive
+
+
+print("\nthe skeleton is planned before it is built")
+f, target, _ = skeleton_fixture()
+steps = P.skeleton_plan(target)
+check("every skeleton path is accounted for", len(steps) == 20, str(len(steps)))
+check("all of them are missing from an empty target",
+      all(s[0] == "make" for s in steps),
+      str([s for s in steps if s[0] != "make"]))
+said = []
+check("a dry run creates nothing",
+      P.make_skeleton(target, dry_run=True, say=said.append)
+      and os.listdir(target) == [], str(os.listdir(target)))
+check("a dry run still says what it would do",
+      any("/bin" in s for s in said), str(said))
+
+print("\nand the live system is the control: it is already correct")
+live = P.skeleton_plan("/")
+check("no skeleton path on the running system needs making",
+      all(s[0] == "ok" for s in live),
+      str([s for s in live if s[0] != "ok"]))
+
+print("\nbuilding it")
+made = P.make_skeleton(target, dry_run=False)
+check("it creates every path", len(made) == 20, str(len(made)))
+for link, dest in P.SKELETON_LINKS:
+    p = os.path.join(target, link)
+    check(f"/{link} is a symlink to {dest}",
+          os.path.islink(p) and os.readlink(p) == dest,
+          os.readlink(p) if os.path.islink(p) else "not a symlink")
+check("/tmp keeps the sticky bit a bare makedirs would lose",
+      os.stat(os.path.join(target, "tmp")).st_mode & 0o7777 == 0o1777,
+      oct(os.stat(os.path.join(target, "tmp")).st_mode & 0o7777))
+check("/var/tmp too",
+      os.stat(os.path.join(target, "var/tmp")).st_mode & 0o7777 == 0o1777)
+check("a plain directory is 0755",
+      os.stat(os.path.join(target, "srv")).st_mode & 0o7777 == 0o755)
+check("re-running it changes nothing", P.make_skeleton(target,
+                                                      dry_run=False) == [])
+check("and the plan now says so",
+      all(s[0] == "ok" for s in P.skeleton_plan(target)))
+
+print("\nthe loader is reachable through it, which is the whole point")
+os.makedirs(os.path.join(target, "lib64"))
+open(os.path.join(target, "usr/lib/ld-linux-x86-64.so.2"), "w").close()
+os.symlink("../lib/ld-linux-x86-64.so.2",
+           os.path.join(target, "lib64/ld-linux-x86-64.so.2"))
+check("/lib64/ld-linux-x86-64.so.2 resolves to a real file",
+      os.path.isfile(os.path.join(target, "lib64/ld-linux-x86-64.so.2")))
+f.close()
+
+print("\nunpacking onto the skeleton keeps it, and lands the files in /usr/lib")
+f, target, archive = skeleton_fixture()
+P.make_skeleton(target, dry_run=False)
+pkg.Archive(archive).extract(target)
+check("/lib is still a symlink after a directory member landed on it",
+      os.path.islink(os.path.join(target, "lib")),
+      "real directory" if os.path.isdir(os.path.join(target, "lib")) else "?")
+check("/usr/lib64 is still a symlink too",
+      os.path.islink(os.path.join(target, "usr/lib64")))
+check("the udev rule went to /usr/lib/udev/rules.d",
+      os.path.isfile(os.path.join(target,
+                                  "usr/lib/udev/rules.d/90-pulseaudio.rules")))
+check("libGLEW.a went to /usr/lib",
+      os.path.isfile(os.path.join(target, "usr/lib/libGLEW.a")))
+check("and so did the GLEW symlink",
+      os.path.islink(os.path.join(target, "usr/lib/libGLEW.so")))
+f.close()
+
+print("\nunpacking WITHOUT it reproduces the bug, so the test has teeth")
+f, target, archive = skeleton_fixture()
+pkg.Archive(archive).extract(target)
+check("/lib arrives as a real directory",
+      os.path.isdir(os.path.join(target, "lib"))
+      and not os.path.islink(os.path.join(target, "lib")))
+check("/usr/lib64 arrives as a real directory",
+      os.path.isdir(os.path.join(target, "usr/lib64"))
+      and not os.path.islink(os.path.join(target, "usr/lib64")))
+check("nothing is in /usr/lib where it belongs",
+      not os.path.exists(os.path.join(target, "usr/lib/libGLEW.a")))
+
+print("\nand the skeleton then refuses to paper over it")
+steps = P.skeleton_plan(target)
+clash = [s for s in steps if s[0] == "conflict"]
+check("the two shadowed paths are reported as conflicts", len(clash) == 2,
+      str(clash))
+check("/lib is one of them", any(s[2] == "lib" for s in clash), str(clash))
+check("/usr/lib64 is the other",
+      any(s[2] == "usr/lib64" for s in clash), str(clash))
+try:
+    P.make_skeleton(target, dry_run=False)
+    check("make_skeleton refuses a shadowed target", False, "it did not raise")
+except P.PackageError as exc:
+    check("make_skeleton refuses a shadowed target", True)
+    check("and names both paths", "lib" in str(exc) and "usr/lib64" in str(exc),
+          str(exc))
+    check("and deletes nothing",
+          os.path.isfile(os.path.join(target, "usr/lib64/libGLEW.a")))
+f.close()
+
+print("\ninstall_all builds the skeleton before the first archive")
+f = Fixture()
+target = os.path.join(f.tmp, "t2")
+os.makedirs(target)
+f.installed("one")
+a = f.archive("one")
+done = P.install_all([P.Archive(a, "one", "1.0", "1")], target=target,
+                     dry_run=False)
+check("the package installed", len(done) == 1, str(done))
+check("and the skeleton is there", all(s[0] == "ok"
+                                       for s in P.skeleton_plan(target)),
+      str([s for s in P.skeleton_plan(target) if s[0] != "ok"]))
+check("/bin reaches the installed program",
+      os.path.isfile(os.path.join(target, "bin/one")))
+f.close()
+
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

@@ -83,6 +83,73 @@ EXCLUDE = ()
 # module docstring.
 FIRST = ("athenadria-base",)
 
+# ---------------------------------------------------------------------------
+# THE FHS SKELETON: THE SHAPE OF A ROOT THAT NO PACKAGE OWNS
+#
+# Stage 2 used to unpack 322 archives into a bare btrfs subvolume and leave a
+# target that could not execute a single binary. Every package carries file
+# CONTENTS; the shape of the root - which of /bin, /lib, /usr/lib64 are real
+# directories and which are symlinks into /usr - is made by the LFS build
+# itself, in section 7.5.1, and is recorded against no package at all. An
+# audit of the live system against all 265764 recorded paths found 20 paths
+# that nothing owns and that an installed system cannot do without.
+#
+# Nothing noticed because the failure is silent and total. The ELF interpreter
+# of every dynamically linked program on this system is
+# /lib64/ld-linux-x86-64.so.2, which athenadria-base installs as a symlink to
+# ../lib/ld-linux-x86-64.so.2. That resolves only if /lib is a symlink to
+# usr/lib. It was not: pulseaudio's archive carries a DIRECTORY member for
+# /lib (it ships /lib/udev/rules.d/90-pulseaudio.rules), so /lib arrived as a
+# real directory holding nothing but udev/, the loader was unreachable, and
+# the first thing to run in the target - stage 3's chroot - failed with
+# "No such file or directory" naming the program rather than the loader. The
+# same thing happened at /usr/lib64, which glew carries as a directory member
+# for its four GLEW files.
+#
+# So the skeleton has to exist BEFORE the first archive is unpacked, not
+# after. Built first, the links are what those directory members land on:
+# minerva's extractor writes each file beside its target and renames it into
+# place, and both operations follow a symlinked parent, so /lib/udev/... and
+# /usr/lib64/libGLEW.a resolve into /usr/lib where they belong, and tarfile's
+# attempt to mkdir over the link fails harmlessly and leaves it alone. That is
+# measured in tests/test_packages.py, both ways: with the skeleton the links
+# survive and the files land in /usr/lib; without it the stray real
+# directories come back.
+#
+# Deliberately NOT here: /boot and /home, which the disk stage creates and
+# mounts; /dev, /etc, /run, /usr, /var and the rest, which packages do own;
+# and /~, /build.log, /host-boot, /sources and /usr/var, which are debris of
+# the machine Athenadria was built on and must not travel to an install.
+
+# Real directories to make first, so no link below is ever left dangling.
+# os.makedirs refuses to build a path through a dangling symlink, so a
+# `lib -> usr/lib` made before usr/lib exists would break the very extraction
+# it is meant to fix.
+SKELETON_PARENTS = ("usr/bin", "usr/lib", "usr/sbin", "var")
+
+# (link, target) in the order LFS makes them. Relative, except var/lock,
+# which points into the tmpfs at /run and so cannot be.
+SKELETON_LINKS = (
+    ("bin", "usr/bin"),
+    ("sbin", "usr/sbin"),
+    ("lib", "usr/lib"),
+    ("usr/lib64", "lib"),
+    ("var/lock", "/run/lock"),
+)
+
+# (path, mode) for the directories nothing owns. The modes are the live
+# system's own, read off it rather than chosen: /tmp and /var/tmp are 1777
+# because the sticky bit is what stops users deleting each other's files.
+# /proc and /sys read as 555 live, but that is the mode of the mounted
+# filesystem's own root, not of the mount point underneath it, so they are
+# made 0755 like every other mount point.
+SKELETON_DIRS = (
+    ("proc", 0o755), ("sys", 0o755), ("tmp", 0o1777), ("root", 0o755),
+    ("mnt", 0o755), ("media", 0o755), ("srv", 0o755),
+    ("var/tmp", 0o1777), ("var/local", 0o755), ("var/mail", 0o755),
+    ("var/opt", 0o755),
+)
+
 
 class PackageError(Exception):
     """Raised for anything that should stop stage 2 before it writes."""
@@ -459,6 +526,104 @@ def check_target(target=TARGET):
     return True
 
 
+def skeleton_plan(target=TARGET):
+    """What the skeleton needs in `target`. Reads only, writes nothing.
+
+    Returns a list of (state, kind, path, detail). `state` is "ok" for what
+    is already right, "make" for what is missing, and "conflict" for a path
+    that exists as the wrong kind of thing - a real directory where a symlink
+    belongs, which is exactly the damage this function exists to prevent.
+    A conflict is reported, never repaired: by the time one appears, files
+    have been unpacked into the wrong tree and only an operator can say
+    whether they are duplicates or the only copy.
+    """
+    out = []
+
+    def rel(p):
+        return os.path.join(target, p)
+
+    for p in SKELETON_PARENTS:
+        full = rel(p)
+        if os.path.islink(full) or not os.path.isdir(full):
+            out.append(("make" if not os.path.lexists(full) else "conflict",
+                        "dir", p, "0755"))
+        else:
+            out.append(("ok", "dir", p, "0755"))
+
+    for link, dest in SKELETON_LINKS:
+        full = rel(link)
+        if os.path.islink(full):
+            got = os.readlink(full)
+            out.append(("ok" if got == dest else "conflict", "link", link,
+                        dest if got == dest else f"{dest}, but points to {got}"))
+        elif os.path.lexists(full):
+            what = "a directory" if os.path.isdir(full) else "a file"
+            out.append(("conflict", "link", link,
+                        f"{dest}, but {link} is already {what}"))
+        else:
+            out.append(("make", "link", link, dest))
+
+    for p, mode in SKELETON_DIRS:
+        full = rel(p)
+        if os.path.islink(full) or (os.path.lexists(full)
+                                    and not os.path.isdir(full)):
+            out.append(("conflict", "dir", p, f"{mode:04o}, but it is not a "
+                                              f"directory"))
+        elif os.path.isdir(full):
+            out.append(("ok", "dir", p, f"{mode:04o}"))
+        else:
+            out.append(("make", "dir", p, f"{mode:04o}"))
+
+    return out
+
+
+def make_skeleton(target=TARGET, dry_run=True, say=None):
+    """Build the FHS skeleton in `target`. Returns the paths it created.
+
+    Must run before the first archive is unpacked; see the module comment on
+    THE FHS SKELETON for what goes wrong when it does not. Idempotent, so a
+    re-run after a failed install is safe. Raises PackageError on a conflict
+    rather than deleting anything.
+    """
+    say = say or (lambda *_a: None)
+    steps = skeleton_plan(target)
+
+    bad = [s for s in steps if s[0] == "conflict"]
+    if bad:
+        lines = "\n".join(f"  {kind} {path}: expected {detail}"
+                          for _, kind, path, detail in bad)
+        raise PackageError(
+            f"{target} already has {len(bad)} skeleton path(s) of the wrong "
+            f"kind:\n{lines}\n"
+            f"Packages have been unpacked into a root without a skeleton. "
+            f"Nothing here is safe to delete automatically - a real directory "
+            f"where a link belongs may hold the only copy of a file.")
+
+    todo = [s for s in steps if s[0] == "make"]
+    if not todo:
+        say(f"  skeleton already correct ({len(steps)} paths)")
+        return []
+
+    made = []
+    for _, kind, path, detail in todo:
+        full = os.path.join(target, path)
+        if dry_run:
+            say(f"  would make  {kind:4} {path}  {detail}")
+            made.append(path)
+            continue
+        if kind == "link":
+            os.symlink(detail, full)
+        else:
+            mode = int(detail, 8)
+            os.makedirs(full, exist_ok=True)
+            # makedirs applies the umask; the sticky bit on /tmp survives
+            # only an explicit chmod.
+            os.chmod(full, mode)
+        say(f"  {kind:4} {path}  {detail}")
+        made.append(path)
+    return made
+
+
 def total_bytes(archives):
     """How much archive has to be read, for a progress figure that is real."""
     return sum(os.path.getsize(a.path) for a in archives)
@@ -476,6 +641,10 @@ def install_all(archives, target=TARGET, dry_run=True, say=None, force=False):
             say(f"  [{i}/{len(archives)}] would install {a.name} "
                 f"{a.fullversion}")
         return []
+
+    # Before anything is unpacked, not after: the archives carry directory
+    # members for /lib and /usr/lib64 that land ON these links.
+    make_skeleton(target, dry_run=False, say=say)
 
     database = db.Database(target)
     database.ensure()
