@@ -203,8 +203,22 @@ def upgrade(name, new_version=None, root="/", install=True, say=print):
         if not new_version:
             raise RecipeError(f"{name}: no upstream version known - run 'minerva check' first")
 
-    if not vers.newer(new_version, recipe.version):
-        say(f"  {name} {recipe.version} is already at or ahead of {new_version}")
+    # Whether to skip is a question about the SYSTEM, not about the recipe.
+    # The two can disagree: a failed cascade rolls the system back but leaves
+    # the recipe bumped, and on 2026-10-24 that drift turned this function
+    # into a silent false success. wxwidgets' recipe said 3.3.4 after a failed
+    # cascade, 3.3.3 was still installed, and `upgrade(name, "3.3.4")` found
+    # newer("3.3.4", "3.3.4") False, printed "already at or ahead", and
+    # returned None with exit status 0 - so the caller recorded an upgrade
+    # that had never happened and never retried it.
+    entry = db.Database(root).get(name)
+    inst = entry.version if entry else None
+    if inst and inst != "?" and vers.newer(recipe.version, inst):
+        say(f"  note: {name}'s recipe says {recipe.version} but {inst} is "
+            f"installed - the recipe has drifted ahead of the system")
+    reference = inst if inst and inst != "?" else recipe.version
+    if not vers.newer(new_version, reference):
+        say(f"  {name} {reference} is already at or ahead of {new_version}")
         return None
 
     # Auto-bumping only works when the recipe derives its source URL from
