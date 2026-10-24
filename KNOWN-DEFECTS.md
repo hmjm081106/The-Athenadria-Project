@@ -42,19 +42,77 @@ consumers, which costs nothing: `ldconfig -v` reports `/usr/lib: (from
 
 ---
 
+## A failed cascade left a recipe ahead of the system - FIXED 2026-10-24
+
+Two defects previously written off as cosmetic combined to record an upgrade
+that never happened.
+
+1. The cascade failure path restores the system but not the recipe, so after
+   the wxwidgets cascade failed on 2026-10-23 its recipe said 3.3.4 while
+   3.3.3 stayed installed.
+2. `update.upgrade()` decided whether there was anything to do by comparing
+   the target to the RECIPE's version. `newer("3.3.4", "3.3.4")` is False, so
+   it printed "already at or ahead of 3.3.4", returned None and **exited 0**.
+3. `update-20261023.sh` trusted that exit status, printed `ok: wxwidgets
+   3.3.4` and wrote wxwidgets into its state file - so it would never retry.
+
+`minerva verify` could not catch this and was never wrong: it compares
+installed files to the database record, and a package nobody touched verifies
+perfectly. What lied was the record of what had been done.
+
+Three fixes, because any one alone leaves the hole open:
+
+- **root cause** `upgrade()` now reads the installed version from the database
+  and compares against that, and says so when a recipe has drifted ahead of
+  the system.
+- **safety net** the update script confirms the installed version actually
+  moved before recording a package as done. Checked in both directions on
+  live data: it fires on wxwidgets (3.3.3 vs 3.3.4) and passes imagemagick,
+  cemu and firefox, including imagemagick's awkward `7.1.2-34-1`.
+- **prevention** the script snapshots the recipe before `--build-only` bumps
+  it and restores it if the cascade fails, so the drift cannot be created.
+
+Still **OPEN** in minerva itself: `cascade.run()` does not restore a recipe
+bumped by its caller, because it never bumped it. The script compensates, but
+any other caller of `--build-only` followed by `cascade` has the same hazard.
+
+---
+
+## That upgrade path builds the same package three times
+
+For a soname-changing upgrade, `update-20261023.sh` builds the target
+**three** times: once in `minerva upgrade`, which then refuses to install;
+once in `minerva upgrade --build-only`, whose artifact is thrown away since it
+runs only to bump the recipe so the cascade builds the right version; and once
+inside `minerva cascade`. Serially that was roughly 105 minutes of compiling
+for one package.
+
+**OPEN.** The `-j` fix takes most of the sting out of it, but the second build
+is pure waste. A `minerva upgrade --bump-only` that writes the recipe without
+building would remove it.
+
+---
+
 ## Builds used one core out of eight
 
 `minerva` set no `MAKEFLAGS`, and 112 of the recipes call a bare `make` while
 only 26 pass `-j` themselves. Measured, not assumed: wxwidgets 3.3.4
 compiling at load average 1.03 with a single `cc1plus` at 100%.
 
-- **OPEN** `MAKEFLAGS=-j$(os.cpu_count())` now set in `Recipe.run()`, the one
-  place that owns the build environment. Written, not yet deployed. A `-j` on
-  a recipe's own `make` line still wins, so the 26 are unaffected.
+- **FIXED** 2026-10-24. `MAKEFLAGS=-j$(os.cpu_count())` set in
+  `Recipe.run()`, the one place that owns the build environment, and
+  deployed. A `-j` on a recipe's own `make` line still wins, so the 26 are
+  unaffected.
 
-Deploying it costs a re-record of minerva's digests and a re-export of
-`athenadria-base` (2.9 GiB), because `/usr/lib/minerva/*.py` is owned by that
-package and the cache audit compares content.
+Proven functionally before deploying, rather than by reading the diff:
+
+    before   MAKEFLAGS seen by build() = [UNSET]   jobs make will run = 0
+    after    MAKEFLAGS seen by build() = [-j8]     jobs = 1 -j8 --jobserver-auth=fifo:...
+
+The jobserver is the part that matters: make is running parallel, not merely
+holding a string. Deploying cost a re-record of four digests (both modules and
+both bytecode files) and a 2.9 GiB re-export of `athenadria-base`, after which
+the audit read `324 match the installed system, 0 owing an export`.
 
 ---
 
