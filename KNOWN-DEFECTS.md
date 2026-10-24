@@ -144,7 +144,48 @@ the audit read `324 match the installed system, 0 owing an export`.
 
 ---
 
-## icu 79 would break BibleTime
+## icu 79 would break BibleTime - BLOCKER REMOVED 2026-10-24
+
+**Resolved.** `/usr/bin/bibletime` and its 113 companions were carved out of
+`athenadria-base` and now belong to a `bibletime` 3.2.0-1 package built from
+source. The source build drops the direct icu link entirely - BibleTime does
+not use ICU itself, it requires SWORD to have it, checked at runtime, and
+libsword does. Measured after the swap:
+
+    athenadria-base needs libicu*   NO - clear
+    bibletime needs libicu*         NO - clear
+    still on icu .so.78             alpaca-python-deps, boost, harfbuzz,
+                                    libical, libpsl, libspelling, libxml2,
+                                    sword, webkitgtk   <- all nine have recipes
+    verify                          325 package(s) checked, 0 with problems
+
+So icu 78 -> 79 is now an ordinary cascade. `harfbuzz` 15.0.0 and
+`imagemagick` were queued behind it; imagemagick has since landed on its own.
+
+The swap was gated rather than trusted: the artifact's 114 paths were
+re-derived and compared to base's, both ways, with a refusal if they
+differed; every other package was checked for a competing claim on those
+paths; only `f` records were removed, never the 6 directory records, because
+directories are legitimately co-owned (xorg-server and xorg-xwayland both
+record /usr/share/man/man1). One of those gates earned its place by catching
+this tool's own bug - MANIFEST, MINERVA and RECIPE are metadata at the
+archive root, not installed files, and a filter that stripped a "root" prefix
+without requiring it let them through as a false difference.
+
+**Still OPEN, and the reason a patch exists in bibletime's recipe:** Qt6 here
+is built without ICU (`icu` appears in Qt6Core's
+QT_DISABLED_PRIVATE_FEATURES, and libQt6Core.so.6 links no icu at all).
+BibleTime makes that a fatal configure error; the recipe downgrades it to a
+warning because satisfying it is impossible today - Qt6 comes from
+`athenadria-base`, which owns libQt6Core.so.6 and has no recipe. A `qtbase`
+recipe exists at the same 6.8.4 but is not the installed provider, so
+building a Qt6 WITH icu is its own large job, the same shape as this one.
+It changes no runtime behaviour: Qt's ICU use is internal, so the binary this
+replaced already ran against this icu-less Qt6.
+
+---
+
+## The old account of the icu blocker
 
 `icu` 79 drops the `.so.78` sonames that ten installed packages load. Nine of
 them have recipes and cascade normally. The tenth is `athenadria-base`, which
