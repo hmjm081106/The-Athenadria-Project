@@ -9,6 +9,51 @@ human choice first).
 
 ---
 
+## The cascade's rebuild list made some upgrades impossible - FIXED 2026-10-24
+
+`cascade.plan()` returned the full TRANSITIVE closure and used it as the
+rebuild list, with a comment saying "Transitive on purpose: if A links the
+upgraded library and B links A, then B's view of A can change too".
+
+Measured for icu:
+
+    direct dependents (load an icu soname)      9   all buildable
+    transitive closure                        283
+    unbuildable inside that closure             9   athenadria-base,
+                                                    libreoffice, blender,
+                                                    fakeroot, go, jdk21,
+                                                    jdk25, node, openssh
+
+None of those nine loads an icu soname; each is in the closure only because
+something it links links something that links icu. So `cascade icu` could
+never run - not because anything was wrong, but because the plan demanded the
+impossible. Carving bibletime out of athenadria-base removed base as a DIRECT
+icu dependent and was necessary, but not sufficient, because this list is
+built by a different rule than `minerva rdeps` reports.
+
+The fix narrows the ACTION and keeps the MEASUREMENT wide:
+
+- `rebuild` is now the direct dependents - the packages that actually load a
+  soname the upgraded package provides. Derived two independent ways (the
+  dependency graph, and scanning every package's recorded needs) and the two
+  agree exactly.
+- `affected` - the set checked for unresolved sonames afterwards - stays the
+  full transitive closure, so breakage outside the rebuild set still rolls
+  the entire transaction back and names the package.
+- `--transitive` restores the old behaviour for the case the original comment
+  was guarding against, and the failure message names that flag.
+
+The original rationale is real but is now measured rather than assumed:
+rebuilding A against a new icu does not change A's own soname, so B, which
+links A and not icu, gains nothing from being rebuilt - and if a rebuild ever
+does move A's soname, the end-of-run check sees B stranded and unwinds.
+
+Verified: `minerva cascade icu --dry-run` through the real CLI prints
+`icu -> 9 dependent(s) to rebuild, 283 checked afterwards`, verify 325/0,
+cache audit 325/325 after athenadria-base's re-export.
+
+---
+
 ## Deferred by the user, on purpose
 
 - **Alpaca does not open.** Reported 2026-10-24. The audit now exists

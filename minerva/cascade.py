@@ -42,13 +42,37 @@ def recipe_for(name):
     return path if os.path.isfile(path) else None
 
 
-def plan(name, root="/"):
-    """Packages needing a rebuild after `name` changes, nearest first.
+def plan(name, root="/", transitive=True):
+    """Packages affected when `name` changes, nearest first.
 
-    Transitive on purpose: if A links the upgraded library and B links A,
-    then B's view of A can change too, so B is included.
+    The transitive walk is the honest answer to "what could this possibly
+    touch", and it is what the verification baseline uses. It is NOT a good
+    rebuild list, which is why `run` asks for the direct set instead:
+
+      * It is enormous. icu has 9 direct dependents and 283 transitive ones -
+        nearly every package on the system.
+      * It reaches packages that cannot be rebuilt at all. athenadria-base and
+        libreoffice have no recipe, and neither loads an icu soname; they
+        appear only because something they link links something that links
+        icu. With the transitive list as the rebuild set, a `cascade icu`
+        could therefore never run - not because anything was wrong, but
+        because the plan asked for the impossible.
+      * Rebuilding A against a new icu does not change A's OWN soname, so B,
+        which links A and not icu, gains nothing from being rebuilt.
+
+    The original rationale for making the rebuild list transitive was "if A
+    links the upgraded library and B links A, then B's view of A can change
+    too". That case is real but it is not assumed here, it is MEASURED: the
+    rebuild set is narrow, while `affected` - what gets checked for
+    unresolved sonames afterwards - stays the full transitive closure. If a
+    rebuild does move A's soname and leaves B stranded, the end-of-run check
+    sees it and the whole transaction rolls back, naming B. Narrow the action,
+    keep the measurement wide; that is the same bargain the rest of minerva
+    makes.
     """
     database = db.Database(root)
+    if not transitive:
+        return sorted(database.dependents(name))
     order, seen, frontier = [], {name}, [name]
     while frontier:
         following = []
@@ -111,12 +135,22 @@ def _remeasure(affected, root, say):
         say(f"  re-measured {fixed} package(s) so the graph matches disk")
 
 
-def run(name, root="/", say=print, dry_run=False, keep_going=False):
-    """Upgrade `name` from its recipe and rebuild every real dependent."""
-    rebuild = plan(name, root=root)
-    affected = [name] + rebuild
+def run(name, root="/", say=print, dry_run=False, keep_going=False,
+        transitive=False):
+    """Upgrade `name` from its recipe and rebuild the dependents that need it.
 
-    say(f"cascade: {name} -> {len(rebuild)} dependent(s) to rebuild")
+    Rebuilds `name`'s DIRECT dependents - the packages that actually load a
+    soname it provides - and verifies the full transitive closure afterwards.
+    `transitive=True` rebuilds the whole closure instead, which is almost
+    never what you want; see plan().
+    """
+    rebuild = plan(name, root=root, transitive=transitive)
+    # Deliberately wider than what is rebuilt: breakage outside the rebuild
+    # set is exactly what this has to be able to catch.
+    affected = [name] + plan(name, root=root, transitive=True)
+
+    say(f"cascade: {name} -> {len(rebuild)} dependent(s) to rebuild, "
+        f"{len(affected) - 1} checked afterwards")
     for dependent in rebuild:
         marker = "" if recipe_for(dependent) else "   [NO RECIPE - cannot rebuild]"
         say(f"    {dependent}{marker}")
@@ -167,7 +201,11 @@ def run(name, root="/", say=print, dry_run=False, keep_going=False):
         broke = _regressions(before, after)
         if broke:
             listing = "\n".join(f"    {p}: {', '.join(s)}" for p, s in sorted(broke.items()))
-            raise CascadeError(f"upgrade leaves unresolved sonames:\n{listing}")
+            hint = ("" if transitive else
+                    "\n  these were checked but not rebuilt; --transitive "
+                    "rebuilds the whole closure")
+            raise CascadeError(
+                f"upgrade leaves unresolved sonames:\n{listing}{hint}")
 
     except Exception as exc:
         say(f"  FAILED: {exc}")

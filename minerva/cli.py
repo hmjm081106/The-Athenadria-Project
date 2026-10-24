@@ -575,7 +575,8 @@ def cmd_cascade(args):
     _need_root()
     try:
         return cascade.run(args.name, root=args.root,
-                           dry_run=args.dry_run, keep_going=args.keep_going)
+                           dry_run=args.dry_run, keep_going=args.keep_going,
+                           transitive=args.transitive)
     except (cascade.CascadeError, RecipeError, TransactionError, ValueError, OSError) as exc:
         # run() has already rolled the system back by the time we get here;
         # this only decides how the failure is reported.
@@ -649,6 +650,8 @@ def _add_build_commands(sub):
                     help="show the rebuild set and the verification baseline, change nothing")
     ca.add_argument("--keep-going", action="store_true",
                     help="proceed even if some dependents have no recipe to rebuild from")
+    ca.add_argument("--transitive", action="store_true",
+                    help="rebuild the whole transitive closure, not just the packages that directly load a soname this provides. Almost never wanted: icu's closure is 283 packages against 9 direct, and includes two with no recipe. The closure is verified either way.")
     ca.set_defaults(func=cmd_cascade)
 
     u = sub.add_parser("upgrade", help="rebuild at the newest upstream version")
