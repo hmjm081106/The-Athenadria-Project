@@ -81,9 +81,26 @@ bibletime is open source and buildable, so it is fixable.
 
 ---
 
-## cemu blocks every library upgrade - the root cause behind two of them
+## cemu blocks every library upgrade - FIXED 2026-10-24
 
-`cemu`'s recipe does not build Cemu. The patched source tree it was once
+**Resolved.** `cemu` 2.6-5 is built from upstream source; `minerva verify` is
+324/0 and the binary reports its real version (2.6) for the first time. The
+account below is kept because it explains what the recipe's patches are for.
+
+Porting Cemu 2.6 (Feb 2025) to wxWidgets 3.3 took 14 fixes in 8 files, all
+genuine defects, now carried as four guarded patches in the recipe. Each gate
+was tested in BOTH directions - APPLIED against a fresh download, STALE
+against an already-fixed tree - so a patch cannot rot in place after upstream
+fixes it.
+
+Two things only the fresh-tree test caught: the rewrite count was 9, not the
+10 claimed (the figure came from adding a regex's 7 hits to 3 compiler errors,
+but only 2 of those 3 were that defect), and the progress line had the count
+hardcoded as text rather than read from the variable.
+
+The old account:
+
+`cemu`'s recipe did not build Cemu. The patched source tree it was once
 built from is gone, so release 3 onwards **repacks the already-installed
 binary verbatim** (`cp -a /opt/cemu/Cemu_release`). Rebuilding therefore
 reproduces a binary with the *old* `NEEDED` entries, and any cascade that
@@ -103,7 +120,7 @@ SDL2, pugixml, hidapi, libusb, speexdsp, gtk3, ...). Every future soname bump
 in any of them hits the same wall. Shipping a compatibility package per
 soname would mean doing it 46 more times.
 
-- **DECIDE** The permanent fix is to build Cemu from upstream source as a
+- **DONE** The permanent fix was to build Cemu from upstream source as a
   real recipe. Upstream's latest release *is* v2.6 (2025-02-06), the version
   installed, so this is not a version chase - it produces a binary that links
   the libraries this system actually has. All 46 runtime dependencies are
@@ -216,8 +233,8 @@ would be compiled and installed without complaint.
 
 ## Deferred packages, each needing a human
 
-- **DECIDE** `fmt` 12 - blocked by cemu; see "cemu blocks every library
-  upgrade" above, which is now the single place that case is written down.
+- **OPEN, now unblocked** `fmt` 12 - cemu was the only thing linking fmt and
+  it now builds from source, so the cascade can converge. Not yet attempted.
 - **DECIDE** `visual-studio-code` - source is a `latest` redirect on purpose;
   Microsoft's real URL embeds a commit hash and timestamp not derivable from
   `${version}`. Needs `version=` and `sha256` by hand, every time.

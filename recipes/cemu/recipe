@@ -1,31 +1,215 @@
 name=cemu
 version=2.6
-release=4
-summary="Wii U emulator (built from local patched source tree)"
+release=5
+summary="Wii U emulator, built from upstream source"
 homepage=https://cemu.info
 license="MPL2"
 
-# The original patched source tree this was built from is no longer on disk, so
-# release 3 onwards repacks the already-installed payload verbatim and adds the
-# desktop entry that release 2 never shipped (Cemu was invisible in the app
-# menu). Release 4 adds the real upstream icon: release 3 pointed the entry at
-# the generic "applications-games", which does not exist in this system's
-# Adwaita (only "applications-games-symbolic" does), so it rendered blank.
-_installed=/opt/cemu
-sources=(https://raw.githubusercontent.com/cemu-project/Cemu/v${version}/dist/linux/info.cemu.Cemu.png)
+# release 5 BUILDS CEMU. Releases 3 and 4 repacked the already-installed
+# /opt/cemu/Cemu_release verbatim, because the patched source tree the original
+# build came from had been deleted. That made cemu unable to absorb ANY library
+# soname change: rebuilding reproduced a binary with the old NEEDED entries, so
+# a cascade could never converge. It blocked fmt 11 -> 12 (2026-10-20) and
+# wxwidgets 3.3.3 -> 3.3.4 (2026-10-23), and that binary links 46 system
+# libraries, so every future soname bump anywhere would have hit the same wall.
+# Building from source removes the whole class of problem.
+#
+# Cemu keeps four of its dependencies as git submodules, which a release
+# tarball does not carry - GitHub puts the directory entries in and leaves them
+# empty. Each is pinned here at the exact commit `dependencies/` names at the
+# v2.6 tag, read from the tree rather than taken from a branch tip.
+_zarchive=d2c717730092c7bf8cbb033b12fd4001b7c4d932
+_cubeb=2071354a69aca7ed6df3b4222e305746c2113f60
+_imgui=f65bcf481ab34cd07d3909aab1479f409fa79f2f
+_vkheaders=9b9fd871b08110cd8f0b74e721b03213d9cc3081
+
+sources=(
+    https://github.com/cemu-project/Cemu/archive/refs/tags/v${version}.tar.gz
+    https://github.com/Exzap/ZArchive/archive/${_zarchive}.tar.gz
+    https://github.com/mozilla/cubeb/archive/${_cubeb}.tar.gz
+    https://github.com/ocornut/imgui/archive/${_imgui}.tar.gz
+    https://github.com/KhronosGroup/Vulkan-Headers/archive/${_vkheaders}.tar.gz
+)
+sha256=(
+    f6bff300899389eee7e37c13d6c26d42f0578117c12c59fc99e92ca9fc381cd5
+    96a1be457dd289c24e33a76a1020d0a974d992f771dd3cb7a6dac9c8427e6f8e
+    4d33e013518ece94a74bee8c5ead7c257cc2050a3dce4cd83192a81f39b2c892
+    fc2f2f72e18a680b9ba141194ff5b35c940a11e58784d5d22aac7c8d7224592b
+    f7cc2ae5a0497f98cc2ed0ae3e89df2ee24bc6ea4abccd312809164f24b859f4
+)
+
+# Five sources, so `minerva upgrade` will refuse to auto-bump this - correctly,
+# since the four submodule commits must be re-read from the new tag's
+# dependencies/ listing and nothing can derive them from ${version}. Same
+# situation as ollama's _llamacpp. The watch is still worth having so
+# `minerva check` can at least report that a new release exists; before this
+# release the recipe had none at all and upstream.json recorded
+# "error: no watch= in recipe".
+watch=github:cemu-project/Cemu
+
+prepare() {
+    # The submodule directories are present but empty. Put each extracted
+    # archive where .gitmodules would have placed it.
+    for pair in "ZArchive-${_zarchive}:ZArchive" \
+                "cubeb-${_cubeb}:cubeb" \
+                "imgui-${_imgui}:imgui" \
+                "Vulkan-Headers-${_vkheaders}:Vulkan-Headers"; do
+        src=${pair%%:*}; dest=${pair##*:}
+        [ -d "$src" ] || { echo "missing extracted source: $src" >&2; exit 1; }
+        rm -rf "Cemu-${version}/dependencies/$dest"
+        mv "$src" "Cemu-${version}/dependencies/$dest"
+    done
+
+    cd "Cemu-${version}"
+
+    # --- Cemu 2.6 (Feb 2025) predates wxWidgets 3.3 -------------------------
+    #
+    # Three independent incompatibilities, all found by building with
+    # `ninja -k 0` so the complete list came out in one pass rather than one
+    # error per compile. Compiling normally reported 3 of the 11 msgid sites;
+    # the rest were in files the build had not reached yet.
+
+    # 1. _() must be given a string LITERAL. wx 3.3 enforces this with a
+    #    static_assert; see the LITERALS-MSGID comment in wx/translation.h.
+    #    Cemu passes strings built at runtime, which means those messages were
+    #    never extracted by xgettext and so were never translatable at all -
+    #    the _() around them did nothing. Rewriting them into wx's own
+    #    documented form makes them translatable for the first time.
+    if needs_patch "_() is handed runtime-built strings (11 sites, wx 3.3 static_assert)" \
+                   'grep -rqE "_\(wxString::Format|_\(\"[^\"]*\" \+|_\(event.GetText\(\)\)" src/'; then
+        python3 - <<'PYEOF'
+import re, pathlib
+
+# _(wxString::Format("literal", args))  ->  wxString::Format(_("literal"), args)
+pat = re.compile(r'_\(wxString::Format\((("(?:[^"\\]|\\.)*")\s*,\s*[^()]+?)\)\)')
+n_fmt = 0
+for p in sorted(pathlib.Path("src").rglob("*.cpp")):
+    s = p.read_text(encoding="utf-8")
+    out, n = pat.subn(
+        lambda m: f'wxString::Format(_({m.group(2)}), '
+                  + m.group(1).split(",", 1)[1].strip() + ')', s)
+    if n:
+        p.write_text(out, encoding="utf-8")
+        n_fmt += n
+# 9 _(wxString::Format(...)) sites: 2 in the debugger's DumpCtrl and
+# DisasmCtrl, 1 more in DisasmCtrl, 3 in RegisterCtrl, 3 in
+# RegisterWindow. With the two hand-edits below that is 11 in all.
+assert n_fmt == 9, f"expected 9 wxString::Format sites, rewrote {n_fmt}"
+
+def edit(path, old, new, expect=1):
+    s = open(path, encoding="utf-8").read()
+    assert s.count(old) == expect, (path, s.count(old), expect)
+    open(path, "w", encoding="utf-8").write(s.replace(old, new))
+
+# the concatenation happened INSIDE _(), so the whole argument was a
+# std::string built at runtime
+edit("src/gui/components/wxTitleManagerList.cpp",
+     'progressDialog.Update(0, _("Collecting list of files..." + fmt::format(" ({})", writerContext.totalFileCount.load())));',
+     'progressDialog.Update(0, _("Collecting list of files...") + wxString::FromUTF8(fmt::format(" ({})", writerContext.totalFileCount.load()).c_str()));')
+
+# the text arrives on an event at runtime. wxGetTranslation returns its input
+# unchanged when there is no catalogue entry, and there never was one, so
+# dropping _() is behaviour-identical and honest about what happens.
+edit("src/gui/TitleManager.cpp",
+     "m_status_bar->SetStatusText(_(event.GetText()), event.GetNumber());",
+     "m_status_bar->SetStatusText(event.GetText(), event.GetNumber());")
+
+print(f"    rewrote {n_fmt} wxString::Format sites + 2 by hand")
+PYEOF
+    fi
+
+    # 2. wx 3.3 constrains wxColour's comparison operators, so a raw integer no
+    #    longer converts silently. COLOR_BLACK is a plain #define in
+    #    src/gui/components/TextList.h. wxColour::Set(unsigned long) reads the
+    #    low three bytes as R, G, B and ignores the top one, so 0xFF000000 is
+    #    black with or without the explicit construction - meaning unchanged.
+    if needs_patch "raw int compared to wxColour (4 sites, wx 3.3)" \
+                   'grep -q "GetForegroundColour() != COLOR_BLACK" src/gui/debugger/RegisterWindow.cpp'; then
+        sed -i 's/value->GetForegroundColour() != COLOR_BLACK/value->GetForegroundColour() != wxColour(COLOR_BLACK)/g' \
+            src/gui/debugger/RegisterWindow.cpp
+    fi
+
+    # 3. wx 3.2 leaked button.h in through its other headers; 3.3 trimmed them.
+    if needs_patch "GettingStartedDialog.cpp uses wxButton without including it" \
+                   '! grep -q "wx/button.h" src/gui/GettingStartedDialog.cpp'; then
+        # one occurrence in this file, so a plain substitution is right; a
+        # 0,/addr/ range would need \| for a non-slash delimiter and buys
+        # nothing here.
+        sed -i 's|#include <wx/sizer.h>|#include <wx/button.h>\n#include <wx/sizer.h>|' \
+            src/gui/GettingStartedDialog.cpp
+    fi
+
+    # 4. path is already a wxString, so .c_str() turned a working
+    #    const char* + wxString into const char[21] + wxCStrData, which has no
+    #    operator+. The .c_str() was pointless even when it compiled.
+    if needs_patch "needless .c_str() breaks string concatenation" \
+                   'grep -q "\"Error Opening File: \" + path.c_str()" src/gui/EmulatedUSBDevices/EmulatedUSBDeviceFrame.cpp'; then
+        sed -i 's/"Error Opening File: " + path.c_str()/"Error Opening File: " + path/' \
+            src/gui/EmulatedUSBDevices/EmulatedUSBDeviceFrame.cpp
+    fi
+}
 
 build() {
+    cd "Cemu-${version}"
+
+    # ENABLE_VCPKG=OFF: build against the system's own libraries rather than
+    # letting vcpkg fetch and compile private copies of things already
+    # packaged here. Every one of Cemu's 46 runtime dependencies is installed.
+    #
+    # CMAKE_POLICY_VERSION_MINIMUM=3.5: the vendored dependencies/discord-rpc
+    # declares cmake_minimum_required below 3.5 and CMake 4 removed that
+    # compatibility. This is CMake's own documented escape for exactly that.
+    #
+    # USE_SANITIZERS=OFF: cubeb wants a sanitizers-cmake submodule, but only
+    # when sanitizers are on. They have no business in a release build, and
+    # turning them off means one fewer submodule to pin.
+    #
+    # ENABLE_WAYLAND=OFF: this system's gtk3 is X11-only by its own recipe's
+    # choice (-Dwayland_backend=false), and gdk/gdkwayland.h exists here only
+    # under gtk-4.0. The binary this replaces links no wayland library either,
+    # so nothing is lost. Revisit if gtk3 ever gains the wayland backend.
+    #
+    # EMULATOR_VERSION_*: Cemu takes its version from git metadata, which a
+    # release tarball has none of, so it defaults to 0.0 - `cemu --version`
+    # printed "0.0" on the binary this replaces too. These are plain cache
+    # variables, so passing the real numbers makes it tell the truth.
+    cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DENABLE_VCPKG=OFF \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DUSE_SANITIZERS=OFF \
+        -DBUILD_TESTS=OFF \
+        -DENABLE_WAYLAND=OFF \
+        -DEMULATOR_VERSION_MAJOR=2 \
+        -DEMULATOR_VERSION_MINOR=6 \
+        -DEMULATOR_VERSION_PATCH=0
+    cmake --build build
+
+    # Upstream has no install() rules at all; the product is bin/, which the
+    # build populates alongside the gameProfiles and resources already there.
+    [ -x bin/Cemu_release ] || { echo "bin/Cemu_release was not produced" >&2; exit 1; }
+
+    # The reason this package exists in buildable form. If the binary ever
+    # comes out with a build-tree RUNPATH, minerva's lint would refuse it
+    # anyway - fail here instead, where the message says why.
+    if readelf -d bin/Cemu_release | grep -qE 'RUNPATH|RPATH'; then
+        echo "Cemu_release carries an RPATH; expected none" >&2
+        exit 1
+    fi
+
     # upstream ships one 128x128 PNG; fill in the sizes an icon theme expects
     for sz in 16 22 24 32 48 64 96; do
-        magick info.cemu.Cemu.png -resize ${sz}x${sz} cemu-${sz}.png
+        magick dist/linux/info.cemu.Cemu.png -resize ${sz}x${sz} "cemu-${sz}.png"
     done
 }
 
 stage() {
+    cd "Cemu-${version}"
+
     install -d "${STAGE}/opt/cemu"
-    cp -a "${_installed}/Cemu_release" "${STAGE}/opt/cemu/"
-    cp -a "${_installed}/gameProfiles" "${STAGE}/opt/cemu/"
-    cp -a "${_installed}/resources" "${STAGE}/opt/cemu/"
+    cp -a bin/Cemu_release  "${STAGE}/opt/cemu/"
+    cp -a bin/gameProfiles  "${STAGE}/opt/cemu/"
+    cp -a bin/resources     "${STAGE}/opt/cemu/"
 
     install -d "${STAGE}/usr/bin"
     printf '%s\n' \
@@ -35,11 +219,18 @@ stage() {
         > "${STAGE}/usr/bin/cemu"
     chmod 755 "${STAGE}/usr/bin/cemu"
 
-    install -Dm644 info.cemu.Cemu.png "${STAGE}/usr/share/icons/hicolor/128x128/apps/cemu.png"
+    install -Dm644 dist/linux/info.cemu.Cemu.png \
+        "${STAGE}/usr/share/icons/hicolor/128x128/apps/cemu.png"
     for sz in 16 22 24 32 48 64 96; do
-        install -Dm644 "cemu-${sz}.png" "${STAGE}/usr/share/icons/hicolor/${sz}x${sz}/apps/cemu.png"
+        install -Dm644 "cemu-${sz}.png" \
+            "${STAGE}/usr/share/icons/hicolor/${sz}x${sz}/apps/cemu.png"
     done
 
+    # Kept rather than using upstream's dist/linux/info.cemu.Cemu.desktop: this
+    # one names Icon=cemu, matching the icons installed above, and carries the
+    # StartupWMClass that makes i3 associate the window with the launcher.
+    # Release 3 added the entry because Cemu was invisible in the app menu and
+    # release 4 fixed its icon; do not regress either.
     install -d "${STAGE}/usr/share/applications"
     printf '%s\n' \
         '[Desktop Entry]' \
