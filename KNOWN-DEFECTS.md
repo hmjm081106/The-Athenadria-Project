@@ -9,6 +9,29 @@ human choice first).
 
 ---
 
+## Deferred by the user, on purpose
+
+- **Alpaca does not open.** Reported 2026-10-24. The user deferred it to a
+  planned full application audit rather than chasing it now, so **nothing has
+  been investigated** - no commands were run against it and the cause is
+  unknown. Three leads worth knowing before that audit starts, none of them
+  checked:
+    - `pygobject` was upgraded to 3.58.1 in this same update run, and Alpaca
+      is a GTK4 Python application that goes through PyGObject.
+    - `alpaca-python-deps` is one of the ten packages loading icu's old
+      `.so.78` sonames, so it is already entangled with the icu work below.
+    - `webkitgtk` is in Alpaca's chain and is currently outdated
+      (2.54.1 -> 2.54.2).
+
+  The *icons* added for Alpaca on 2026-10-23 touch no code and are an unlikely
+  cause, but they are the most recent Alpaca-adjacent change.
+
+  **The scope of the "full app audit" is not recorded anywhere** - not in this
+  repo and not in my notes. Ask the user what it covers rather than inventing
+  one.
+
+---
+
 ## Leaked RUNPATHs - the same bug in three packages
 
 A compiled program can carry a note inside it, the RUNPATH, saying "look for
