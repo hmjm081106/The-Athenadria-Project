@@ -42,6 +42,59 @@ def recipe_for(name):
     return path if os.path.isfile(path) else None
 
 
+def _build_order(names, root="/"):
+    """Order a rebuild set so nothing is built before what it depends on.
+
+    Alphabetical order is wrong here and it fails in a way that looks like a
+    broken package. During icu's cascade the set was
+
+        alpaca-python-deps boost harfbuzz libical libpsl libspelling
+        libxml2 sword webkitgtk
+
+    and libspelling was built sixth, libxml2 seventh. The cascade installs
+    each rebuild as it goes, so by then icu 79 was in place and the still-old
+    libxml2 on disk needed a libicuuc.so.78 that no longer existed. libspelling
+    does not link libxml2 itself - it links gtksourceview, and the linker
+    follows that DT_NEEDED into libxml2 - so the ld failure read as a pile of
+    undefined ucnv_*_78 references in a library nobody had asked for:
+
+        warning: libicuuc.so.78, needed by /usr/lib/libxml2.so.16, not found
+        /usr/lib/libxml2.so.16: undefined reference to `ucnv_close_78'
+
+    The dependency that matters is therefore TRANSITIVE, which is why this
+    uses the full closure to order rather than edges within the set. `plan`'s
+    transitive walk already answers "everything that depends on q", so q is
+    placed before any member of the set that appears in it.
+
+    A cycle cannot be ordered; the remainder goes out alphabetically rather
+    than looping forever, and the build will fail honestly if that order is
+    wrong.
+    """
+    names = sorted(names)
+    inset = set(names)
+    after = {n: set() for n in names}
+    for q in names:
+        for dependent in plan(q, root=root, transitive=True):
+            if dependent in inset:
+                after[dependent].add(q)
+    # A package dependency graph genuinely contains cycles - harfbuzz's
+    # transitive dependents include libxml2 and libxml2's include harfbuzz,
+    # through long paths via pango, gtk and gtksourceview. So a plain
+    # topological sort finds nothing it can start with and gives up. Cycles
+    # are broken by emitting whichever remaining package the most others
+    # depend on, which is the one most likely to unblock the rest.
+    weight = {n: sum(1 for m in names if n in after[m]) for n in names}
+    ordered, remaining = [], set(names)
+    while remaining:
+        ready = [n for n in remaining if not (after[n] & remaining)]
+        if not ready:
+            ready = [max(sorted(remaining), key=lambda n: weight[n])]
+        ready.sort(key=lambda n: (-weight[n], n))
+        ordered.extend(ready)
+        remaining.difference_update(ready)
+    return ordered
+
+
 def plan(name, root="/", transitive=True):
     """Packages affected when `name` changes, nearest first.
 
@@ -72,7 +125,7 @@ def plan(name, root="/", transitive=True):
     """
     database = db.Database(root)
     if not transitive:
-        return sorted(database.dependents(name))
+        return _build_order(database.dependents(name), root=root)
     order, seen, frontier = [], {name}, [name]
     while frontier:
         following = []
