@@ -1,0 +1,68 @@
+name=alpaca-snapshot-icon-sizes
+version=20261023
+release=1
+summary="Fixed-size app icons for Alpaca and GNOME Snapshot, missing from both packages"
+homepage=
+license="Same as each upstream project's own icon (Alpaca, GNOME Snapshot)"
+
+sources=(alpaca-snapshot-icon-sizes-20261023.tar.xz)
+sha256=(dad8a28fc229a3560c6a36875a87a9232e17e2ca6765af0e0ef155d0eabc790c)
+
+# WHY THIS PACKAGE EXISTS
+#
+# rofi's app menu (drun) showed blank icons for Alpaca and Camera (GNOME
+# Snapshot). Reproduced directly, not guessed: launching rofi logged
+#
+#   Helpers.IconFetcher-WARNING: Failed to load image: |com.jeffser.Alpaca|
+#   22 22 Failed to open file "com.jeffser.Alpaca": No such file or directory
+#
+# for both. Every OTHER app's icon loaded fine, including ones (like gimp)
+# that fall back through AthenadriaGold -> Adwaita -> hicolor the same way -
+# so this was never an icon-theme inheritance problem. The actual difference,
+# checked file by file: every working app has a FIXED-size PNG at the exact
+# requested dimension (e.g. hicolor/22x22/apps/gimp.png). Alpaca shipped only
+# a 512x512 PNG and a scalable SVG; Snapshot shipped ONLY a scalable SVG. The
+# icon fetcher rofi uses does not rasterize SVG on demand at arbitrary sizes
+# despite the gdk-pixbuf SVG loader being correctly registered on this
+# system (checked - it is) - it only resolves fixed raster sizes, falling
+# back to trying the bare icon name as a literal file path (hence "No such
+# file or directory" rather than a theme-lookup failure).
+#
+# THE FIX
+#
+# Rendered the missing fixed sizes (16 through 256) from each app's own
+# existing scalable SVG with `magick -resize`, the same tool and the same
+# size set this project's other icon work uses (see athenadria-icon,
+# cemu). Not a copy of either upstream project's rasterized assets - these
+# bitmaps are generated from the vendored SVG sources, same as if magick had
+# been run by hand, which is exactly what this recipe's regenerate command
+# (below) does.
+#
+# WHY A SEPARATE PACKAGE RATHER THAN EDITING alpaca OR snapshot
+#
+# Both existing icon files stay exactly as they are, owned by their own
+# packages (alpaca, snapshot) - this only ADDS the sizes neither package
+# shipped. Minerva refuses a file another package already owns; these paths
+# never existed before, so there is nothing to refuse. Same pattern as
+# [[project]] linux-firmware-intel-9260's bluetooth firmware addition.
+#
+# TO REGENERATE (reproducible - these are source-derived, not hand-edited):
+#
+#   magick /usr/share/icons/hicolor/scalable/apps/com.jeffser.Alpaca.svg \
+#       -resize <N>x<N> hicolor/<N>x<N>/apps/com.jeffser.Alpaca.png
+#   magick /usr/share/icons/hicolor/scalable/apps/org.gnome.Snapshot.svg \
+#       -resize <N>x<N> hicolor/<N>x<N>/apps/org.gnome.Snapshot.png
+#
+# for N in 16 22 24 32 36 48 64 72 96 128 192 256, then tar --sort=name
+# --mtime='2026-10-23 00:00:00Z' --owner=0 --group=0 --numeric-owner, xz -2.
+
+build() {
+    # Nothing to compile. The rendered PNGs are the product.
+    :
+}
+
+stage() {
+    install -d "$STAGE"/usr/share/icons
+    cp -a hicolor "$STAGE"/usr/share/icons/
+    printf '    staged %s icon files\n' "$(find "$STAGE"/usr/share/icons -type f | wc -l)"
+}
