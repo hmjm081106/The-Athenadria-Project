@@ -21,4 +21,16 @@ stage() {
     # setuid root: built with -Dsuid_wrapper=false; the desktop starts Xorg as the user. Set explicitly rather than trusting the
     # upstream install to do it.
     chmod 4755 "$STAGE/usr/bin/Xorg"
+
+    # 21.1.24 installed its man pages gzipped and 21.1.25 does not, which
+    # exposed a collision the .gz suffix had been hiding: Xserver.1 documents
+    # the options common to every X server in the xserver tree, so
+    # xorg-xwayland installs it too, at the identical path. Two packages
+    # cannot own one file. xorg-xwayland's copy is the one already installed
+    # and it stays - yielding there instead would mean rebuilding a package
+    # that is not part of this upgrade at all. The pages differ only in the
+    # .TH version string and a handful of option paragraphs, and `man Xserver`
+    # resolves to xorg-xwayland's either way. Same call as xorgproto yielding
+    # XKBgeom.h to libX11.
+    rm -f "$STAGE/usr/share/man/man1/Xserver.1"
 }
