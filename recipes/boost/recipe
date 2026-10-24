@@ -8,6 +8,26 @@ license="BSL"
 sources=(https://github.com/boostorg/boost/releases/download/boost-${version}/boost-${version}-b2-nodocs.tar.xz)
 watch=github:boostorg/boost
 
+# build() referenced ${_libs} and NOTHING EVER DEFINED IT. Nobody noticed
+# because boost came from the Arch adopt (origin=pacman in its db meta) and
+# this recipe had never once been run; minerva runs every phase under
+# `set -euo pipefail`, so the first real invocation died immediately with
+#
+#     recipe: line 14: _libs: unbound variable
+#
+# during icu's cascade on 2026-10-24, which is the first thing that ever
+# needed boost rebuilt.
+#
+# The value is MEASURED from the installed set, not chosen: /usr/lib holds
+# exactly these ten libboost_*.so, and they match boost's file records. Only
+# four of them are loaded by anything today - container, filesystem, nowide
+# and program_options, all by cemu - but trimming to those four would shrink
+# what boost provides as a side effect of an icu rebuild, and would turn some
+# later build that wants boost_regex into a confusing failure. Narrowing this
+# is a deliberate decision for its own day, not a thing to do in passing
+# during a soname cascade.
+_libs=atomic,chrono,container,date_time,filesystem,nowide,program_options,random,regex,thread
+
 
 build() {
     cd "boost-${version}";

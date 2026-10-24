@@ -54,6 +54,78 @@ cache audit 325/325 after athenadria-base's re-export.
 
 ---
 
+## Two recipes had NEVER been built - FIXED 2026-10-24
+
+Both came from the original Arch adopt (`origin=pacman` in their db meta), so
+nothing had ever asked them to work. icu's cascade was the first thing in this
+system's life that needed either rebuilt, and both failed instantly.
+
+- **FIXED** `boost` - `build()` used `${_libs}` and **nothing ever defined
+  it**. minerva runs every phase under `set -euo pipefail`, so the first real
+  invocation died with `recipe: line 14: _libs: unbound variable`. The value
+  is measured from the installed set, not chosen: /usr/lib holds exactly ten
+  `libboost_*.so` and they match boost's records. Only four are loaded by
+  anything (container, filesystem, nowide, program_options, all by cemu), but
+  trimming to four would shrink what boost provides as a side effect of an icu
+  rebuild.
+- **FIXED** `sword` - `sources=(sword.tar.gz)`, a bare local filename with no
+  URL, and no such tarball existed anywhere. Given the real upstream source,
+  plus two things found while writing it:
+    - Every sword dependency is an optional `QUIET`, non-`REQUIRED`
+      find_package. `cmake/muxsources.cmake` defines `-D_ICU_` only when
+      `ICU_FOUND`, and without that define `SWMgr::isICU` is false - so
+      BibleTime calls `qFatal("SWORD library is required to be built against
+      ICU!")` the moment it starts, after a build that succeeded, installed
+      cleanly and passed verify. The recipe now MEASURES the built library for
+      all nine sonames the installed one carried and refuses to package a
+      sword that is quieter.
+    - minerva's lint caught `/usr/etc/sword.conf` (the lint exists because six
+      packages did this and "edits to /etc are silently ignored by bluez, cups
+      and others"). Fixed with `-DSYSCONF_INSTALL_DIR=/etc`, which also feeds
+      the compiled-in `GLOBCONFPATH`, so setting only one of the two would have
+      been worse than leaving it. Checked first: the file held only a default
+      `DataPath=/usr/share/sword` stub, nothing user-authored, and
+      /etc/sword.conf did not exist.
+
+  Verified: 293 files against the installed 293, and an identical NEEDED set.
+
+A sweep of all 326 recipes for the same class of defect - a lower-case
+variable used but never assigned - found only these two as real. The other two
+hits were the checker's own fault: `cemu`'s `dest` IS assigned, just after a
+semicolon rather than at line start, and `xcb-util-xrm`'s `${includedir}` is
+inside single quotes as literal autoconf text.
+
+---
+
+## pacman debris inside athenadria-base
+
+pacman holds nothing and cannot: no `pacman`/`pacman-key`/`pacman-conf`/
+`makepkg`/`repo-add` binary, no `libalpm`, no `/var/lib/pacman` database, no
+`/var/cache/pacman`, no `/etc/pacman.conf`. Minerva is the only package
+manager and the only thing that can own a file. The `origin=pacman` field in
+some records is Minerva's note of provenance, not a second manager.
+
+What remains is 130 records still shipped by `athenadria-base`:
+
+    127  translation catalogues (pacman.mo, libalpm.mo, pacman-scripts.mo)
+      1  /usr/bin/pacman-db-upgrade - a bash script on PATH; inert, it dies on
+         line 33 for a missing /usr/share/makepkg/util/message.sh
+      1  /usr/share/bash-completion/completions/pacman-key -> pacman, a symlink
+         whose target does not exist: ALREADY DANGLING
+      1  /usr/share/makepkg-template, an empty directory
+
+**OPEN, and the user has asked for it to be done.**
+`~/build-work/remove-pacman-debris.sh` is written and its refusal gate is
+tested: it declines while a build is in flight. Checked already - no other
+package owns any of the 129 file/link paths. It backs up both the records and
+the files themselves before removing anything, and its re-export also clears
+the export athenadria-base has owed since the cascade-order deploy.
+
+vim's `/usr/share/vim/vim92/syntax/pacmanlog.vim` is NOT part of this: it is a
+syntax file for reading pacman logs and legitimately belongs to vim.
+
+---
+
 ## Deferred by the user, on purpose
 
 - **Alpaca does not open.** Reported 2026-10-24. The audit now exists

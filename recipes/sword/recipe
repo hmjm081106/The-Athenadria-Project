@@ -1,16 +1,86 @@
 name=sword
 version=1.9.0
-release=1
-summary="sword"
+release=2
+summary="The SWORD Project library for Bible software"
 homepage=https://crosswire.org/sword
-license="custom"
+license="GPL-2.0-only"
 
-sources=(sword.tar.gz)
-
+# release 2 GIVES THIS RECIPE A SOURCE. Release 1 said
+#
+#     sources=(sword.tar.gz)
+#
+# a bare local filename with no URL, and no such tarball was ever vendored
+# beside the recipe. It had never been built: sword came from the Arch adopt
+# (origin=pacman in its db meta), so nothing ever asked it to. icu's cascade
+# on 2026-10-24 was the first thing that did, and it failed instantly with
+# "source not found: sword.tar.gz". Same shape as boost's undefined ${_libs},
+# found in the same cascade.
+#
+# The directory is v1.9 while the tarball is sword-1.9.0, so the path uses
+# ${version%.*} - minerva's bump only requires that ${version} appear in the
+# sources line, which it does, and the expansion gives v1.9 for any 1.9.x and
+# v1.10 for a 1.10.0.
+sources=(https://crosswire.org/ftpmirror/pub/sword/source/v${version%.*}/sword-${version}.tar.gz)
+sha256=(42409cf3de2faf1108523e2c5ac0745d21f9ed2a5c78ed878ee9dcc303426b8a)
+watch=index:https://crosswire.org/ftpmirror/pub/sword/source/v1.9/
+watch_pattern='sword-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz'
 
 build() {
-    cmake -S sword-${version} -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DSWORD_BUILD_TESTS=OFF;
-    cmake --build build -j4
+    cmake -S sword-${version} -B build \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DSWORD_BUILD_TESTS=OFF \
+        -DSYSCONF_INSTALL_DIR=/etc
+    # -DSYSCONF_INSTALL_DIR=/etc: it defaults to ${CMAKE_INSTALL_PREFIX}/etc,
+    # which is /usr/etc, and minerva's lint refuses that - its comment says six
+    # packages on this system already did it, "so edits to /etc are silently
+    # ignored by bluez, cups and others". The sword installed before this
+    # shipped /usr/etc/sword.conf for exactly that reason.
+    #
+    # Safe to move, checked rather than assumed: that file held only the
+    # default stub
+    #
+    #     [Install]
+    #     DataPath=/usr/share/sword
+    #
+    # with nothing user-authored in it, /etc/sword.conf did not exist, and the
+    # modules it points at stay where they are. The same variable also feeds
+    # GLOBCONFPATH (CMakeLists.txt:115), so the library looks where the file
+    # now is instead of where it used to be - setting only one of the two
+    # would have been worse than leaving it alone.
+
+    # was -j4, hardcoded. MAKEFLAGS now carries -j<ncores>, but cmake --build
+    # takes its own, so say it here rather than silently using four of eight.
+    cmake --build build -j"$(nproc)"
+
+    # EVERY library sword uses is an optional, QUIET, non-REQUIRED
+    # find_package. Miss one and the build still succeeds, installs cleanly
+    # and passes verify - it just quietly does less. ICU is the dangerous one:
+    # cmake/muxsources.cmake defines -D_ICU_ only when ICU_FOUND, and without
+    # that define SWMgr::isICU is false, so BibleTime calls
+    #
+    #     qFatal("SWORD library is required to be built against ICU!")
+    #
+    # the moment it starts. A silent build-time omission turning into a
+    # refusing application is exactly the failure this project does not ship.
+    #
+    # So the artifact is measured, not the log: these are the sonames the
+    # installed 1.9.0 linked, and all of them have to come back.
+    lib=$(find build -name 'libsword.so*' -type f | head -1)
+    [ -n "$lib" ] || { echo "no libsword.so was produced" >&2; exit 1; }
+    for want in libicuuc libicui18n libicudata libicuio \
+                libclucene-core libcurl libbz2 liblzma libz; do
+        if ! readelf -d "$lib" | grep -q "$want"; then
+            echo "built libsword does not link $want." >&2
+            echo "Every sword dependency is an optional QUIET find_package, so" >&2
+            echo "this was silently built without it. Refusing to package a" >&2
+            echo "sword that is quieter than the one it replaces." >&2
+            exit 1
+        fi
+    done
+    echo "  linked: icu (data,i18n,io,uc), clucene, curl, bz2, lzma, z"
 }
 
 stage() {
