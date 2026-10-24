@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""athenadria-appcheck - is every installed application actually launchable?
+
+WHY THIS CHECKS FIVE LAYERS AND NOT ONE
+
+"The apps work" is several independent claims, and on a from-source system
+they fail separately. `minerva verify` cannot answer any of them: it compares
+installed files to their recorded digests, so an application whose every byte
+is intact still fails to start if the library it loads was upgraded out from
+under it. Nothing was modified; something it needs simply is not there any
+more. That is the gap this tool fills.
+
+  1. the launcher is real      - a .desktop entry of Type=Application with
+                                 an Exec line. Type=Service and Hidden=true
+                                 entries are not launchers. Neither is one
+                                 whose TryExec is absent: that field exists
+                                 precisely so an entry can disable itself
+                                 when its program was not built, which is
+                                 correct behaviour and not a fault.
+  2. the command resolves      - Exec's first word is on PATH, or is an
+                                 absolute path, and is an executable file
+  3. interpreters exist        - a script's #! interpreter must be present.
+                                 A wrapper script is followed to the program
+                                 it execs, because that is what really runs.
+  4. libraries resolve         - every NEEDED library of the real ELF is
+                                 found. This is the one that catches an app
+                                 broken by a soname bump elsewhere.
+  5. a Python app's imports
+     and data files            - top-level imports are extracted statically
+                                 and each is tried in a clean interpreter,
+                                 with the script's own sys.path.insert()
+                                 directories applied; literal /usr, /opt and
+                                 /etc paths it names are checked to exist.
+
+WHY LAYER 5 IS STATIC AND NOT "JUST RUN IT"
+
+Running a GUI application to see whether it starts opens windows on the
+user's desktop, needs a display, and for anything with a splash screen or a
+first-run wizard tells you very little. Worse, importing an app's own main
+module executes its code. So imports are read out of the source with `ast`
+and tried one at a time in a separate interpreter, which is safe and still
+catches the real failure mode: a Python dependency that no longer imports
+after its library moved.
+
+WHAT THIS WILL NOT DO
+
+It will not claim an application *works*. It checks the mechanical
+preconditions for starting, which is a different and much smaller claim. An
+app can pass every layer here and still crash on a bad config file, a missing
+runtime service, or its own bugs. What a pass means is: nothing is missing
+that the system itself is responsible for providing.
+
+It also does not launch anything. `--launch` exists for the handful of
+commands that are safe to ask for `--version`, and it is opt-in for the
+reasons above.
+
+RUN IT ON A QUIET SYSTEM
+
+Layer 4 reads the libraries present at this instant, so running it in the
+middle of a `minerva cascade` gives a true but transient answer. During the
+fmt 11 -> 12 cascade on 2026-10-24 this tool correctly reported that Cemu
+needed a libfmt.so.11 that no longer existed - which was the honest state
+between the library being replaced and Cemu being rebuilt against it, inside
+an operation that is atomic as a whole. If a library failure appears,
+check whether a build is in flight before treating it as a defect.
+
+    athenadria-appcheck                 every launcher, failures only
+    athenadria-appcheck --verbose       every launcher, pass or fail
+    athenadria-appcheck --app alpaca    one of them, in full detail
+
+Exits non-zero if any application fails a layer.
+"""
+
+import argparse
+import ast
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+DESKTOP_DIRS = [
+    "/usr/share/applications",
+    "/usr/local/share/applications",
+    "/var/lib/flatpak/exports/share/applications",
+    os.path.expanduser("~/.local/share/applications"),
+]
+
+# Exec field codes are placeholders the launcher substitutes, not arguments.
+FIELD_CODES = re.compile(r"%[fFuUdDnNickvm]")
+
+
+class Result:
+    """One application and everything found wrong with it."""
+
+    def __init__(self, name, path):
+        self.name = name
+        self.path = path
+        self.problems = []          # (layer, message)
+        self.notes = []             # things worth printing that are not faults
+        self.skipped = None         # why this entry is not a launcher at all
+
+    @property
+    def ok(self):
+        return not self.problems
+
+    def fail(self, layer, message):
+        self.problems.append((layer, message))
+
+
+def parse_desktop(path):
+    """The [Desktop Entry] group as a dict. Later groups are actions, not the
+    app, and reading them would pick up an Exec that is not the main one."""
+    entry, in_group = {}, False
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if line.startswith("["):
+                in_group = line == "[Desktop Entry]"
+                continue
+            if in_group and "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                entry.setdefault(k, v)
+    return entry
+
+
+def exec_command(exec_line):
+    """The program Exec actually runs, as an argv list with field codes gone.
+
+    Exec may be quoted per the spec. shlex would be right but chokes on some
+    real-world entries, so fall back to a plain split rather than refusing.
+    """
+    cleaned = FIELD_CODES.sub("", exec_line).strip()
+    try:
+        import shlex
+        parts = shlex.split(cleaned)
+    except ValueError:
+        parts = cleaned.split()
+    # env VAR=x prog ... : the program is the first token that is not an
+    # assignment, which is how several real entries are written.
+    while parts and (parts[0] == "env" or "=" in parts[0].split("/")[0]):
+        parts.pop(0)
+    return parts
+
+
+def shebang(path):
+    """The interpreter a script asks for, or None if it is not a script."""
+    try:
+        with open(path, "rb") as f:
+            first = f.readline(256)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    bits = first[2:].decode("utf-8", "replace").strip().split()
+    if not bits:
+        return None
+    # #!/usr/bin/env python3 -> python3
+    if os.path.basename(bits[0]) == "env" and len(bits) > 1:
+        return shutil.which(bits[1])
+    return bits[0]
+
+
+def real_program(path, depth=0):
+    """Follow a wrapper script to the program it execs.
+
+    /usr/bin/cemu is three lines that cd and exec /opt/cemu/Cemu_release. The
+    libraries that matter belong to the target, not to bash, so a check that
+    stopped at the script would pass an app whose real binary is unloadable.
+    """
+    if depth > 3 or not os.path.isfile(path):
+        return path
+    if shebang(path) is None:
+        return path                     # an ELF: this is the program
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            body = f.read(8192)
+    except OSError:
+        return path
+    for line in body.splitlines():
+        line = line.strip()
+        if not line.startswith("exec "):
+            continue
+        for tok in line.split()[1:]:
+            if tok.startswith("/") and os.path.isfile(tok):
+                return real_program(tok, depth + 1)
+    return path
+
+
+def missing_libraries(path):
+    """NEEDED libraries the loader cannot find, via ldd."""
+    try:
+        p = subprocess.run(["ldd", path], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if "not a dynamic executable" in (p.stdout + p.stderr):
+        return []
+    missing = []
+    for line in p.stdout.splitlines():
+        if "not found" in line:
+            missing.append(line.strip().split()[0])
+    return sorted(set(missing))
+
+
+def _fold_constants(tree):
+    """Module-level `name = "literal"` assignments, for folding os.path.join.
+
+    Enough to resolve the common shape of a GNOME-style launcher, which sets
+    pkgdatadir to a literal and then joins a filename onto it.
+    """
+    consts = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            t = node.targets[0]
+            if isinstance(t, ast.Name) and isinstance(node.value, ast.Constant) \
+                    and isinstance(node.value.value, str):
+                consts[t.id] = node.value.value
+    return consts
+
+
+def python_checks(script, result):
+    """Layer 5: a Python entry point's imports and the data files it names."""
+    try:
+        with open(script, encoding="utf-8", errors="replace") as f:
+            src = f.read()
+        tree = ast.parse(src)
+    except (OSError, SyntaxError) as exc:
+        result.fail("imports", f"cannot parse as Python: {exc}")
+        return
+
+    consts = _fold_constants(tree)
+
+    # Directories the script adds to sys.path before importing its own code.
+    extra_path = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if not (isinstance(f, ast.Attribute) and f.attr in ("insert", "append")):
+            continue
+        if not (isinstance(f.value, ast.Attribute) and f.value.attr == "path"):
+            continue
+        for arg in node.args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                extra_path.append(arg.value)
+            elif isinstance(arg, ast.Name) and arg.id in consts:
+                extra_path.append(consts[arg.id])
+    for d in extra_path:
+        if not os.path.isdir(d):
+            result.fail("data", f"sys.path directory does not exist: {d}")
+
+    # Top-level import names, including those inside `if __name__`, because
+    # that is where a launcher does its real importing.
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                names.add(a.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module:
+                names.add(node.module.split(".")[0])
+
+    interp = shebang(script) or sys.executable
+    if not os.path.exists(interp):
+        return                              # layer 3 already reported this
+
+    env = dict(os.environ)
+    env.pop("DISPLAY", None)                # nothing here should open a window
+    env.pop("WAYLAND_DISPLAY", None)
+    pre = "".join(f"import sys; sys.path.insert(1, {d!r})\n" for d in extra_path)
+    for mod in sorted(names):
+        code = pre + f"import {mod}"
+        try:
+            p = subprocess.run([interp, "-c", code], capture_output=True,
+                               text=True, timeout=60, env=env)
+        except (OSError, subprocess.TimeoutExpired):
+            result.fail("imports", f"import {mod}: timed out")
+            continue
+        if p.returncode != 0:
+            last = (p.stderr.strip().splitlines() or ["no output"])[-1]
+            result.fail("imports", f"import {mod}: {last[:160]}")
+
+    # Literal data files the script names. A missing gresource is exactly the
+    # kind of thing that makes an app exit before it draws anything.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "join":
+            parts, ok = [], True
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    parts.append(arg.value)
+                elif isinstance(arg, ast.Name) and arg.id in consts:
+                    parts.append(consts[arg.id])
+                else:
+                    ok = False
+                    break
+            if ok and parts and parts[0].startswith("/"):
+                target = os.path.join(*parts)
+                if not os.path.exists(target):
+                    result.fail("data", f"file it loads does not exist: {target}")
+
+
+def check_one(path, launch=False):
+    entry = parse_desktop(path)
+    name = entry.get("Name", os.path.basename(path))
+    r = Result(name, path)
+
+    # --- layer 1: is this a launcher at all -------------------------------
+    if entry.get("Type", "Application") != "Application":
+        r.skipped = f"Type={entry.get('Type')}, not an application"
+        return r
+    if entry.get("Hidden", "").lower() == "true":
+        r.skipped = "Hidden=true"
+        return r
+
+    # TryExec names a binary whose ABSENCE is meant to hide the entry. Per the
+    # desktop entry spec, a launcher must not display an entry whose TryExec
+    # cannot be found - so such an entry is working as designed, not broken.
+    # vim ships gvim.desktop with TryExec=gvim and NoDisplay=true, and vim
+    # here is built without a GUI; reporting that as a failed application was
+    # this tool's own first false positive.
+    tryexec = entry.get("TryExec")
+    if tryexec:
+        found = tryexec if tryexec.startswith("/") else shutil.which(tryexec)
+        if not found or not os.path.exists(found):
+            r.skipped = (f"TryExec={tryexec} is absent, so the entry disables "
+                         f"itself by design")
+            return r
+
+    if "Exec" not in entry:
+        r.fail("launcher", "Type=Application with no Exec line")
+        return r
+
+    argv = exec_command(entry["Exec"])
+    if not argv:
+        r.fail("launcher", f"Exec is empty after parsing: {entry['Exec']!r}")
+        return r
+    cmd = argv[0]
+
+    # --- flatpak entries run through flatpak, not a binary of their own ---
+    if os.path.basename(cmd) == "flatpak":
+        if not shutil.which("flatpak"):
+            r.fail("command", "flatpak is not installed but this entry needs it")
+            return r
+        # Pick the application ID, not the subcommand. Exec reads
+        #   flatpak run --branch=stable ... --command=/app/bin/steam \
+        #       --file-forwarding com.valvesoftware.Steam @@u @@
+        # so "the first argument that is not a flag" is `run`, and asking
+        # `flatpak info run` reported Steam as not installed when it is. An
+        # application ID is reverse-DNS, which the subcommand and the
+        # file-forwarding markers (@@, @@u) are not.
+        appid = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)+$")
+        ref = next((a for a in argv[1:] if appid.match(a)), None)
+        if ref:
+            p = subprocess.run(["flatpak", "info", ref],
+                               capture_output=True, text=True, timeout=60)
+            if p.returncode != 0:
+                r.fail("command", f"flatpak ref not installed: {ref}")
+        r.notes.append("flatpak application")
+        return r
+
+    # --- layer 2: does the command resolve --------------------------------
+    resolved = cmd if cmd.startswith("/") else shutil.which(cmd)
+    if not resolved or not os.path.exists(resolved):
+        r.fail("command", f"not found on PATH: {cmd}")
+        return r
+    if not os.access(resolved, os.X_OK):
+        r.fail("command", f"not executable: {resolved}")
+        return r
+    r.notes.append(f"command {resolved}")
+
+    # --- layer 3: interpreters, and the real program behind a wrapper -----
+    interp = shebang(resolved)
+    if interp is not None:
+        if not interp or not os.path.exists(interp):
+            r.fail("interpreter", f"#! interpreter missing: {interp or '(unreadable)'}")
+            return r
+        if not os.access(interp, os.X_OK):
+            r.fail("interpreter", f"#! interpreter not executable: {interp}")
+            return r
+
+    program = real_program(resolved)
+    if program != resolved:
+        r.notes.append(f"wrapper for {program}")
+
+    # --- layer 4: libraries ------------------------------------------------
+    for target in {resolved, program}:
+        if shebang(target) is None:
+            for lib in missing_libraries(target):
+                r.fail("libraries", f"{os.path.basename(target)} needs {lib}, not found")
+
+    # --- layer 5: python ---------------------------------------------------
+    for target in {resolved, program}:
+        it = shebang(target)
+        if it and os.path.basename(it).startswith("python"):
+            python_checks(target, r)
+
+    if launch:
+        try:
+            p = subprocess.run([resolved, "--version"], capture_output=True,
+                               text=True, timeout=25)
+            if p.returncode == 0:
+                first = (p.stdout or p.stderr).strip().splitlines()
+                r.notes.append(f"--version: {first[0][:70] if first else '(no output)'}")
+            else:
+                r.notes.append(f"--version exited {p.returncode} (not every app has one)")
+        except (OSError, subprocess.TimeoutExpired):
+            r.notes.append("--version did not return (not every app has one)")
+
+    return r
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="Check that every installed application can actually start.")
+    ap.add_argument("--verbose", "-v", action="store_true",
+                    help="print every application, not only the failures")
+    ap.add_argument("--app", metavar="NAME",
+                    help="only entries whose Name or filename contains NAME")
+    ap.add_argument("--launch", action="store_true",
+                    help="also ask each command for --version (opt-in)")
+    args = ap.parse_args(argv)
+
+    files = []
+    for d in DESKTOP_DIRS:
+        if os.path.isdir(d):
+            files += [os.path.join(d, f) for f in sorted(os.listdir(d))
+                      if f.endswith(".desktop")]
+    if args.app:
+        needle = args.app.lower()
+        files = [f for f in files
+                 if needle in os.path.basename(f).lower()
+                 or needle in parse_desktop(f).get("Name", "").lower()]
+        if not files:
+            print(f"no desktop entry matches {args.app!r}")
+            return 2
+
+    results = [check_one(f, launch=args.launch) for f in files]
+    apps = [r for r in results if not r.skipped]
+    skipped = [r for r in results if r.skipped]
+    failed = [r for r in apps if not r.ok]
+
+    for r in apps:
+        if r.ok and not args.verbose:
+            continue
+        mark = "ok  " if r.ok else "FAIL"
+        print(f"{mark}  {r.name}")
+        print(f"        {r.path}")
+        for layer, msg in r.problems:
+            print(f"        [{layer}] {msg}")
+        if args.verbose or args.app:
+            for note in r.notes:
+                print(f"        - {note}")
+
+    print()
+    print(f"{len(apps)} application(s) checked, {len(failed)} with problems")
+    if skipped and (args.verbose or args.app):
+        print(f"{len(skipped)} entry/entries are not launchers:")
+        for r in skipped:
+            print(f"    {os.path.basename(r.path)}: {r.skipped}")
+    elif skipped:
+        print(f"{len(skipped)} entry/entries skipped (not launchers; -v to list)")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

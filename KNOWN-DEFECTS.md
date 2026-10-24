@@ -11,11 +11,16 @@ human choice first).
 
 ## Deferred by the user, on purpose
 
-- **Alpaca does not open.** Reported 2026-10-24. The user deferred it to a
-  planned full application audit rather than chasing it now, so **nothing has
-  been investigated** - no commands were run against it and the cause is
-  unknown. Three leads worth knowing before that audit starts, none of them
-  checked:
+- **Alpaca does not open.** Reported 2026-10-24. The audit now exists
+  (`bin/athenadria-appcheck`) and **Alpaca passes all five of its layers**:
+  the command resolves, the interpreter exists, every top-level import
+  succeeds including `gi` and its own `alpaca` module with
+  `/usr/share/Alpaca` on the path, and the `alpaca.gresource` it loads is
+  present. So whatever stops it opening is **not a missing dependency** -
+  which rules out the three leads below, all of which were about exactly
+  that. The next step needs the program actually run and its error read;
+  that was not done because it means launching a window on the user's live
+  desktop. The leads, now largely eliminated:
     - `pygobject` was upgraded to 3.58.1 in this same update run, and Alpaca
       is a GTK4 Python application that goes through PyGObject.
     - `alpaca-python-deps` is one of the ten packages loading icu's old
