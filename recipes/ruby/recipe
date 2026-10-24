@@ -33,10 +33,26 @@ sha256=(f79c6e789ce4f30f77c88a40b23b93e2547c512a843dc17db27ab1f5cc66f4e4)
 
 build() {
     cd $name-$version
+    # --disable-rpath: ruby's configure says of --enable-rpath "embed run
+    # path into extension libraries. enabled by default", and what it embeds
+    # is the BUILD directory - every one of the 61 extension .so files comes
+    # out with RUNPATH /var/tmp/minerva/ruby-<ver>-<rel>/ruby-<ver>, a path
+    # that is deleted the moment the build finishes.
+    #
+    # The ruby 3.4.11-2 installed before this change has the same defect: its
+    # enc/*.so still point at /var/tmp/minerva/ruby-3.4.11-2/ruby-3.4.11. It
+    # was never caught because it was installed on 2026-10-08 and the lint
+    # that catches leaked RUNPATHs only landed on 2026-10-10 (b3eb752). So
+    # this upgrade FIXES a latent defect rather than introducing one.
+    #
+    # Nothing needs the rpath: the extensions load libruby.so.3.4 from
+    # /usr/lib, which is a builtin default search directory of the dynamic
+    # loader (`ldconfig -v` prints it as "from <builtin>:0").
     ./configure --prefix=/usr \
         --enable-shared \
         --disable-install-doc \
         --disable-install-rdoc \
+        --disable-rpath \
         --with-out-ext=tk,tcl
     make -j"$(nproc)"
 
