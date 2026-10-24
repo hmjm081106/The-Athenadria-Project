@@ -1,0 +1,226 @@
+# Known defects
+
+One place for everything known to be wrong, so nothing is lost between
+sessions. A line leaves this file only when the fix is built, installed and
+verified - not when it is written.
+
+Status key: **OPEN** / **FIXED** (done and verified) / **DECIDE** (needs a
+human choice first).
+
+---
+
+## Leaked RUNPATHs - the same bug in three packages
+
+A compiled program can carry a note inside it, the RUNPATH, saying "look for
+my libraries here first". Three packages had that note pointing at the
+temporary directory they were built in - a directory deleted the moment the
+build finished. Harmless today only because the loader falls through to
+`/usr/lib` and finds everything anyway; wrong in principle, and dangerous the
+day a directory with that name exists again.
+
+`minerva`'s lint catches this (`_leaked_runpaths`, added 2026-10-10 in
+b3eb752). It did not exist when two of the three were installed, which is why
+they were never caught.
+
+- **FIXED (recipe) / OPEN (install)** `wxwidgets` 3.3.4 - `--disable-rpath`
+  added to the recipe; it now builds and lints clean. Upstream configure sets
+  `DYLIB_RPATH_FLAG="-Wl,-rpath,$(wx_top_builddir)/lib"` by default. The
+  *installed* 3.3.3 has the same defect frozen at Arch's own builder path,
+  `/home/builder/pkgbuilds/wxwidgets/src/wxWidgets-3.3.3/lib`: it came from
+  pacman (`origin=pacman` in its db meta) and was never built here, so the
+  upgrade repairs it. **Installing it is blocked by cemu** - see below.
+- **OPEN** `ruby` 3.4.12 - `--disable-rpath` added to the recipe, not yet
+  built. Ruby's configure documents `--enable-rpath` as "embed run path into
+  extension libraries. enabled by default", and all 61 extension `.so` files
+  pick up the build tree. The installed 3.4.11-2 has it too, pointing at
+  `/var/tmp/minerva/ruby-3.4.11-2/ruby-3.4.11`; it was installed 2026-10-08,
+  two days before the lint existed.
+
+Both switches also stop the build handing an rpath of `/usr/lib` to
+consumers, which costs nothing: `ldconfig -v` reports `/usr/lib: (from
+<builtin>:0)`, a default search directory of the dynamic loader.
+
+---
+
+## Builds used one core out of eight
+
+`minerva` set no `MAKEFLAGS`, and 112 of the recipes call a bare `make` while
+only 26 pass `-j` themselves. Measured, not assumed: wxwidgets 3.3.4
+compiling at load average 1.03 with a single `cc1plus` at 100%.
+
+- **OPEN** `MAKEFLAGS=-j$(os.cpu_count())` now set in `Recipe.run()`, the one
+  place that owns the build environment. Written, not yet deployed. A `-j` on
+  a recipe's own `make` line still wins, so the 26 are unaffected.
+
+Deploying it costs a re-record of minerva's digests and a re-export of
+`athenadria-base` (2.9 GiB), because `/usr/lib/minerva/*.py` is owned by that
+package and the cache audit compares content.
+
+---
+
+## icu 79 would break BibleTime
+
+`icu` 79 drops the `.so.78` sonames that ten installed packages load. Nine of
+them have recipes and cascade normally. The tenth is `athenadria-base`, which
+has **no recipe at all** and cannot be rebuilt by minerva - so the update
+script's guard was right to stop, though its stated reason ("would also
+rebuild athenadria-base") is not quite the real one.
+
+Its entire exposure is **one file out of 62,752**: `/usr/bin/bibletime`, found
+by scanning every file in the package for the literal soname rather than
+trusting the package-level dependency record.
+
+- **DECIDE/OPEN** The user uses BibleTime, so the order is: package
+  `bibletime` from source as its own recipe first (it is currently trapped
+  inside the 2.9 GiB base blob, which is why it cannot absorb a soname
+  change), then upgrade icu and cascade. `harfbuzz` and `imagemagick` are
+  queued behind icu and move with it.
+
+This is the same trap as `cemu`/`fmt` below, with one crucial difference:
+bibletime is open source and buildable, so it is fixable.
+
+---
+
+## cemu blocks every library upgrade - the root cause behind two of them
+
+`cemu`'s recipe does not build Cemu. The patched source tree it was once
+built from is gone, so release 3 onwards **repacks the already-installed
+binary verbatim** (`cp -a /opt/cemu/Cemu_release`). Rebuilding therefore
+reproduces a binary with the *old* `NEEDED` entries, and any cascade that
+tries to move a library it links can never converge.
+
+This has now bitten twice:
+
+- `fmt` 11 -> 12, on 2026-10-20.
+- `wxwidgets` 3.3.3 -> 3.3.4, on 2026-10-23. Fourteen sonames move
+  `.so.3 -> .so.4`; cemu is the only dependent; the cascade built both,
+  checked the result, found cemu still demanding five `.so.3` names, and
+  rolled the whole set back. Verify stayed 324/0.
+
+**It is not two isolated cases.** That binary links **46 libraries**, all of
+them system packages (boost 1.92, glslang 16, libzip 5, harfbuzz, openssl,
+SDL2, pugixml, hidapi, libusb, speexdsp, gtk3, ...). Every future soname bump
+in any of them hits the same wall. Shipping a compatibility package per
+soname would mean doing it 46 more times.
+
+- **DECIDE** The permanent fix is to build Cemu from upstream source as a
+  real recipe. Upstream's latest release *is* v2.6 (2025-02-06), the version
+  installed, so this is not a version chase - it produces a binary that links
+  the libraries this system actually has. All 46 runtime dependencies are
+  already installed, which is strong evidence the source build will work: the
+  current binary was linked against them here.
+- The cheaper alternative is a libs-only compat package built from wxwidgets
+  3.3.3 staging only the `.so.3` files (plus `options=(nodev)`, since it
+  would ship shared libraries with no headers), and the same for
+  `libfmt.so.11`. No file collides, because the versioned filenames differ.
+  It unblocks immediately and must then be repeated as other libraries move.
+- **OPEN** `cemu`'s recipe has no `watch=`, so minerva cannot even check it
+  for updates (`upstream.json` records `error: no watch= in recipe`).
+
+---
+
+## fmt's recipe disagrees with what is installed
+
+A consequence of the cascade-rollback defect below, and live right now:
+
+    /var/lib/minerva/recipes/fmt/recipe    version 12.2.0  release 1
+    /var/lib/minerva/db/fmt/meta           version 11.2.0  release 1
+
+So `minerva outdated` sees fmt as current when the system has 11.2.0. **OPEN**
+- the recipe should be restored to 11.2.0 so it describes reality, which also
+makes the real upgrade visible again.
+
+---
+
+## Packages loading libraries nothing provides
+
+Reported by every `minerva measure`. Six packages, each a real dangling
+reference, none yet investigated one by one:
+
+- `athenadria-base`: `libOpenImageIO.so.3.1`, `libOpenImageIO_Util.so.3.1`,
+  `libcrypto.so.1.1`, `libcrypto.so.3`, `libgdk-x11-2.0.so.0`,
+  `libgtk-x11-2.0.so.0`, `liboslcomp.so.1.15`, `liboslexec.so.1.15`,
+  `libtbb.so.12`
+- `blender`: `libamdhip64.so.7`, `libtinfo.so.6`, `libze_loader.so.1`
+- `libreoffice`: eleven KF5/Qt5 libraries plus `libjawt.so`
+- `libsoup`, `webkitgtk`: `/usr/lib/libsqlite3.so`
+- `visual-studio-code`: `libcrypto.so.3`, `libwebkit2gtk-4.1.so.0`
+
+**OPEN.** Each needs the same treatment icu's just got: find which *file*
+carries the reference, then decide whether the package is broken, or the
+reference is dead weight in a binary nobody runs. The `libsqlite3.so` two are
+already understood - sqlite ships with no SONAME (see below).
+
+---
+
+## athenadria-base packaging defects
+
+Carried forward from earlier sessions, each verified then.
+
+- **OPEN** sqlite ships with **no SONAME**, which is why `libsoup` and
+  `webkitgtk` appear to load an unprovided `/usr/lib/libsqlite3.so`.
+- **OPEN** Codec libraries ship with no headers and no `.pc` files: vorbis,
+  FLAC, theora, lame, mpg123, lcms2, dav1d, v4l2. Fix is dev-files-only
+  companion packages. **Never `--force`.**
+- **OPEN** `curl` is not an installed package: `/usr/bin/curl` and
+  `/usr/lib/libcurl.so` belong to `athenadria-base`, so it is excluded from
+  every update run. Same fix: a dev-files-only package.
+
+---
+
+## minerva's own defects
+
+- **OPEN** A failed cascade restores the system and the database but leaves
+  the **build artifact** it produced in `/var/cache/minerva/packages`. The
+  cache then describes a system that was rolled back. This is how
+  `cemu-2.6-4.mnv.zst` came to exist on 2026-10-20, and it is how
+  `xorg-server-21.1.25-1.mnv.zst` sat in the cache tonight holding the
+  pre-fix file list.
+- **OPEN** The non-cascade failure path logs "recipe restored to its previous
+  version"; the **cascade** path restores the system but **not the recipe**.
+  After the failed fmt cascade, fmt is installed at 11.2.0 while its store
+  recipe says 12.2.0.
+
+---
+
+## Deferred packages, each needing a human
+
+- **DECIDE** `fmt` 12 - blocked by cemu; see "cemu blocks every library
+  upgrade" above, which is now the single place that case is written down.
+- **DECIDE** `visual-studio-code` - source is a `latest` redirect on purpose;
+  Microsoft's real URL embeds a commit hash and timestamp not derivable from
+  `${version}`. Needs `version=` and `sha256` by hand, every time.
+- **DECIDE** `ollama` - 15 sources, so minerva refuses to auto-bump, correctly:
+  `_llamacpp=b11232` must match the new ollama's `LLAMA_CPP_VERSION` and
+  nothing checks that for you. Separately, the installed build is CUDA and
+  **this box has no NVIDIA card at all**, so its GPU backend is dead weight
+  here.
+
+---
+
+## Repo / store drift
+
+- **OPEN** `minerva` reads recipes from `/var/lib/minerva/recipes` and bumps
+  versions there in place as it upgrades, so the **store leads and the repo
+  lags** for roughly twenty packages (store mesa 26.2.5 vs repo 26.2.4,
+  nettle 4.0 vs 3.10.2, xorgproto 2026.1 vs 2025.1, and more). The repo needs
+  catching up **from** the store, then committing.
+- **Do NOT run `tools/sync-recipe-store.sh`** to fix this: it copies
+  repo -> store and would revert every one of those bumps.
+
+---
+
+## Hardware / kernel
+
+- **OPEN** The `7.2.8-pm5` kernel is built
+  `CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE=y`, and the `userspace` governor only
+  moves when something tells it to. On this box nothing did, so every core sat
+  at 3.2-3.8 GHz at idle. `athenadria-cpu-governor.service` is a complete
+  runtime workaround; the source fix is
+  `CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y` next time a kernel is built for
+  any other reason.
+- **OPEN** `athenadria-profile-cpu` reads
+  `/sys/firmware/acpi/platform_profile`, which exists on the Legion and not on
+  this AMD desktop, so the service runs every boot and silently does nothing
+  here. Harmless now that the governor service exists, but it is a no-op
+  pretending to be a mechanism.
