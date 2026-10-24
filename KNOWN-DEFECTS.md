@@ -126,9 +126,11 @@ A consequence of the cascade-rollback defect below, and live right now:
     /var/lib/minerva/recipes/fmt/recipe    version 12.2.0  release 1
     /var/lib/minerva/db/fmt/meta           version 11.2.0  release 1
 
-So `minerva outdated` sees fmt as current when the system has 11.2.0. **OPEN**
-- the recipe should be restored to 11.2.0 so it describes reality, which also
-makes the real upgrade visible again.
+So `minerva outdated` saw fmt as current when the system had 11.2.0.
+
+**FIXED** 2026-10-24 - the store recipe was restored from the repo's
+committed copy (11.2.0, and no `sha256` line, which is how it was written).
+`minerva outdated` now reports `fmt 11.2.0 -> 12.2.0` again.
 
 ---
 
@@ -165,6 +167,35 @@ Carried forward from earlier sessions, each verified then.
 - **OPEN** `curl` is not an installed package: `/usr/bin/curl` and
   `/usr/lib/libcurl.so` belong to `athenadria-base`, so it is excluded from
   every update run. Same fix: a dev-files-only package.
+
+---
+
+## More than half the recipes do not verify what they download
+
+`build.fetch()` only checks a digest when the recipe carries one:
+
+    sums = recipe.sha256 if verify else []
+    want = sums[i] if i < len(sums) else None
+    ...
+    if want:
+        got = pkg.hash_file(dest)
+
+With no `sha256=` line there is no `want`, so the download is accepted
+**unverified and silently** - no warning, no refusal. Counted, not estimated:
+
+    recipes: 326   with sha256: 142   without: 184
+
+A recipe gains its digest the first time `minerva upgrade` bumps it, because
+`bump()` records what arrived. Recipes that have never been upgraded therefore
+have never had one. The consequence is that a build fetches a tarball over the
+network and trusts whatever comes back - a corrupted or substituted mirror
+would be compiled and installed without complaint.
+
+- **OPEN** Two halves to a fix: make minerva say something when a recipe has
+  sources and no digest (a loud warning at least; a refusal is the stronger
+  position), and record digests for the 184. Only 14 source tarballs are still
+  in `/var/cache/minerva/sources`, so most would have to be re-fetched to be
+  pinned - which is worth doing deliberately rather than quietly.
 
 ---
 
