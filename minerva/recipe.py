@@ -213,6 +213,21 @@ class Recipe:
             "version": self.version,
             "release": self.release,
             "LC_ALL": "C",
+            # A bare `make` builds on ONE core. 112 of the recipes call one;
+            # only 26 pass -j themselves, so most source builds on an 8-thread
+            # machine used one thread and left seven idle (measured: wxwidgets
+            # 3.3.4 compiling at load average 1.03, a single cc1plus at 100%).
+            # Setting it here - the one place that owns the build environment
+            # - means no recipe has to remember. A -j on a recipe's own make
+            # command line still wins over MAKEFLAGS, so the 26 that already
+            # pass one are unchanged.
+            #
+            # If a package ever turns out to have a Makefile that is not
+            # parallel-safe, the symptom is a build failure, not a bad
+            # package: minerva refuses the build and restores the recipe. The
+            # fix in that case is `make -j1` in that one recipe, not removing
+            # this.
+            "MAKEFLAGS": f"-j{os.cpu_count() or 1}",
         })
         if patch_log:
             env["MINERVA_PATCH_LOG"] = patch_log
