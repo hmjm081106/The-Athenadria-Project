@@ -1,0 +1,35 @@
+                    Minerva - All Rights Reserved
+
+              Copyright (C) 2026 The Athenadria Project
+
+
+Minerva is NOT covered by the GNU General Public License in the root of this
+repository. That licence applies to Athenadria's other components; this
+directory is explicitly excluded from it.
+
+No permission is granted to copy, modify, distribute, sublicense or create
+derivative works of the files in this directory or of minerva-entrypoint.py.
+All rights are reserved by The Athenadria Project.
+
+Minerva is original work. It is not derived from any other package manager
+and does not link any GPL-licensed library, so nothing obliges it to be
+released, and it is not released.
+
+
+A NOTE ON WHAT THIS DOES AND DOES NOT ACHIEVE
+
+Minerva is Python. It has no compiled form, so on any system where it is
+installed its source sits in /usr/lib/minerva as 21 readable text files.
+This notice cannot make it unreadable and does not try to.
+
+What it does is withhold permission. Reading is not licensing - the same way
+a published book can be read but not reprinted. Anyone who receives Minerva
+may run it and read it; they may not copy it, publish it, fork it or ship it
+in anything of their own.
+
+If secrecy rather than control is the goal, the only reliable form of that is
+not distributing it, which is a separate decision from this file.
+
+
+Minerva™ is a mark of The Athenadria Project. See TRADEMARK at the
+repository root.

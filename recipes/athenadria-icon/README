@@ -1,5 +1,11 @@
 athenadria-icon - the project mark.
 
+Copyright (C) 2026 The Athenadria Project. The medallion is an artistic work
+owned by the project, rendered from a photograph the project owns, and is also
+one of its trademarks - see TRADEMARK at the repository root. Reusing it as
+the mark of another distribution or product needs permission; everything else
+about this package is under the repository's GPL-3.0-or-later LICENSE.
+
 Regenerate the artwork from the photograph:
 
     python3 -I /usr/share/athenadria/icon/make-icon.py --outdir <somewhere>

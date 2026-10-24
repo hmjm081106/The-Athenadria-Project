@@ -1,0 +1,90 @@
+                        Athenadria Trademark Policy
+
+                    Copyright (C) 2026 The Athenadria Project
+                              Version 1, 2026-10-24
+
+
+WHY THIS FILE EXISTS, AND WHY IT IS SEPARATE FROM THE LICENSE
+
+The LICENSE in this directory governs the CODE. It is the GNU General Public
+License version 3, and it is deliberately generous: anyone may use, study,
+modify and redistribute Athenadria's source, provided their version stays
+open on the same terms.
+
+This file governs the NAME. Those are different things on purpose, and the
+distinction is the whole point:
+
+    the code is free            - take it, change it, build on it
+    the name is not             - only this project's work is Athenadria
+
+That split is how every distribution does it. The code being free is what
+makes it worth having; the name being held is what makes it mean something.
+
+
+THE MARKS
+
+The Athenadria Project claims the following as its marks:
+
+  Athenadria        the operating system
+  Minerva           its package manager
+  Leaena            its release codename
+  the medallion     the lapis-and-gold profile mark in
+                    recipes/athenadria-icon, rendered from a photograph
+                    owned by the project
+
+The medallion is also an artistic work in its own right, and its copyright
+belongs to The Athenadria Project independently of any trademark claim.
+
+First public use, as recorded by this repository's own history:
+
+  Athenadria 1.0    2026-09-30
+  the medallion     2026-10-15
+
+
+WHAT YOU MAY DO, WITHOUT ASKING
+
+  * Use Athenadria, for anything, including commercially.
+  * Fork the source, modify it, and distribute your version under the GPL.
+  * Say truthfully what your work is. "Based on Athenadria", "built from
+    Athenadria's sources", "compatible with Athenadria", "a fork of
+    Athenadria" are all accurate statements of fact and this policy does not
+    restrict them.
+  * Write about Athenadria, review it, teach it, screenshot it, package
+    software for it, or refer to it by name in any discussion.
+  * Redistribute unmodified Athenadria releases under their own name.
+
+
+WHAT NEEDS PERMISSION
+
+  * Calling YOUR distribution Athenadria, or a name close enough to be
+    mistaken for it.
+  * Using the medallion, or something confusingly like it, as the mark of
+    your own distribution or product.
+  * Anything that would lead a reasonable person to think your work is this
+    project's work, or that this project stands behind it.
+
+The test is not whether the name appears. It is whether someone would be
+misled about who made the thing.
+
+
+MODIFIED VERSIONS
+
+GPL-3.0 section 7(b) permits a licence to require that modified versions
+remove the author's trademarks, and this project exercises that permission.
+If you distribute a modified Athenadria, remove the marks listed above from
+it. Replace them with your own; the code is yours to build on, the identity
+is not yours to inherit.
+
+This is not an obstacle to forking. It is the thing that makes a fork
+honest - yours gets the credit and the blame for what you changed, and this
+project gets neither.
+
+
+ON ENFORCEMENT
+
+This policy exists to prevent confusion about origin, not to control
+conversation. It will not be used against accurate description, criticism,
+comparison, teaching, or any other truthful reference to Athenadria by name.
+
+If you are unsure whether something is permitted, the question is welcome and
+the answer is usually yes.
