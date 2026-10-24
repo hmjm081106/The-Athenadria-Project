@@ -2,7 +2,7 @@ name=wxwidgets
 version=3.3.3
 release=1
 summary="wxwidgets"
-homepage=https://www.x.org/
+homepage=https://www.wxwidgets.org/
 license="custom"
 
 sources=(https://github.com/wxWidgets/wxWidgets/releases/download/v${version}/wxWidgets-${version}.tar.bz2)
@@ -11,7 +11,19 @@ watch=github:wxWidgets/wxWidgets
 
 build() {
     cd wxWidgets-${version};
-    ./configure --prefix=/usr --with-gtk=3 --with-opengl --with-libpng=sys --with-libjpeg=sys --with-libtiff=sys --with-zlib=sys --with-expat=sys --without-gtkprint --disable-webview;
+    # --disable-rpath: without it configure sets
+    #   DYLIB_RPATH_FLAG="-Wl,-rpath,$(wx_top_builddir)/lib"
+    # and every library and tool it links carries a RUNPATH into the build
+    # tree, which minerva's lint refuses (correctly - the path will not exist
+    # on any other machine). The pacman-era 3.3.3 that was installed here has
+    # exactly that defect, frozen at Arch's own builder path
+    # /home/builder/pkgbuilds/wxwidgets/src/wxWidgets-3.3.3/lib.
+    # The same switch also blanks WXCONFIG_RPATH ("-Wl,-rpath,$libdir"), so
+    # `wx-config --libs` stops handing consumers an rpath to /usr/lib. That
+    # costs nothing: /usr/lib is a builtin default search directory of the
+    # dynamic loader (`ldconfig -v` reports it "from <builtin>:0"), so it is
+    # found with or without the flag.
+    ./configure --prefix=/usr --with-gtk=3 --with-opengl --with-libpng=sys --with-libjpeg=sys --with-libtiff=sys --with-zlib=sys --with-expat=sys --without-gtkprint --disable-webview --disable-rpath;
     make
 }
 
