@@ -74,8 +74,10 @@ PF="$WORK/pseudo-files"
 step() { printf '\n=== %s ===\n' "$1"; }
 die()  { echo "make-iso: $*" >&2; exit 1; }
 
-[ "$(id -u)" = 0 ] || die "needs root: sudo bash $0"
-
+# The root check deliberately comes AFTER --dry-run exits. Measuring what an
+# ISO would contain needs no privilege, and requiring sudo to answer "how big
+# would it be, and is anything missing" meant the preflight could never be
+# exercised except on a real build.
 step "0. preflight"
 for t in mksquashfs dracut grub-mkrescue xorriso mformat; do
     command -v "$t" >/dev/null || die "missing tool: $t"
@@ -119,19 +121,47 @@ echo "  free     ${avail}G where the work directory goes"
 [ "${avail:-0}" -ge 25 ] || die "need at least 25G free, have ${avail}G"
 
 step "1. what goes in"
-used=$(du -sxh / 2>/dev/null | cut -f1 || echo '?')
-echo "  root filesystem        $used (before compression, /home excluded)"
-echo "  package cache          $(du -sh /var/cache/minerva/packages 2>/dev/null | cut -f1)"
-echo "  recipe store           $(du -sh /var/lib/minerva/recipes 2>/dev/null | cut -f1)"
+# `du` exits non-zero on any unreadable directory, and under `set -o pipefail`
+# that makes the whole pipeline fail - so a plain `du ... || echo '?'` appends
+# a stray "?" to a perfectly good number. Measure first, then report.
+measure() {                     # $1 = path -> size in KiB, 0 if unreadable
+    # `|| true` on the ASSIGNMENT, not inside the pipeline. du exits non-zero
+    # whenever it meets a directory it cannot read, and under `set -o pipefail`
+    # that fails the substitution and `set -e` then kills the script - which is
+    # exactly what happened here, silently, after the first attempt only
+    # papered over the stray output it produced.
+    local out=""
+    out=$(du -sxk "$1" 2>/dev/null | head -1) || true
+    out=${out%%[!0-9]*}
+    printf '%s' "${out:-0}"
+}
+human() { numfmt --to=iec --suffix=B --format='%.1f' $(( $1 * 1024 )); }
+
+root_kb=$(measure /)
+cache_kb=$(measure /var/cache/minerva/packages)
+recipes_kb=$(measure /var/lib/minerva/recipes)
+# Everything that is not the package cache is ordinary files and compresses
+# well; the cache is 325 .mnv.zst archives that are ALREADY compressed and
+# will not shrink again. Estimating them together is what made the first
+# guess at this ISO's size wrong by half.
+rest_kb=$(( root_kb - cache_kb ))
+est_kb=$(( cache_kb + rest_kb / 3 ))
+
+echo "  root filesystem        $(human $root_kb) (/home excluded)"
+echo "    of which cache       $(human $cache_kb)  already compressed, will not shrink"
+echo "    of which the rest    $(human $rest_kb)  compresses roughly 3:1"
+echo "  recipe store           $(human $recipes_kb)"
+echo "  ESTIMATED ISO          ~$(human $est_kb)   (a rough figure, not a promise)"
 echo "  home skeleton          $(find "$REPO/rice/home" -type f | wc -l) files from rice/home"
 echo "  installer              $(find "$REPO/live/staging-root" -type f -o -type l | wc -l) files from live/staging-root"
 
 if [ "$DRY" = 1 ]; then
     echo
-    echo "dry run: nothing was built. Drop --dry-run to build."
+    echo "dry run: nothing was built. Drop --dry-run to build (needs root)."
     exit 0
 fi
 
+[ "$(id -u)" = 0 ] || die "needs root to build: sudo bash $0"
 mkdir -p "$ISODIR/LiveOS" "$ISODIR/boot/grub" "$WORK"
 
 step "2. the live initramfs"
