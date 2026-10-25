@@ -115,7 +115,7 @@ What remains is 130 records still shipped by `athenadria-base`:
       1  /usr/share/makepkg-template, an empty directory
 
 **OPEN, and the user has asked for it to be done.**
-`~/build-work/remove-pacman-debris.sh` is written and its refusal gate is
+`tools/remove-pacman-debris.sh` is written and its refusal gate is
 tested: it declines while a build is in flight. Checked already - no other
 package owns any of the 129 file/link paths. It backs up both the records and
 the files themselves before removing anything, and its re-export also clears
