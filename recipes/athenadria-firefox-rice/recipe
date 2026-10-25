@@ -1,6 +1,6 @@
 name=athenadria-firefox-rice
 version=1.0
-release=1
+release=2
 summary="Firefox in gold and lapis: the chrome stylesheet and its profile seeder"
 homepage=https://athenadria.local
 license="MIT"

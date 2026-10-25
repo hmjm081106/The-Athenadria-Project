@@ -10,7 +10,16 @@
  * Keep them in step by hand: Firefox cannot read the generators' output.
  */
 
-@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+/* NO @namespace HERE, DELIBERATELY. Declaring the XUL namespace as the
+ * default stops :root from matching - Firefox's chrome document root is an
+ * XHTML <html>, not a XUL <window>, since the chrome was ported to XHTML.
+ * With :root unmatched every custom property below is undefined, every
+ * var() is invalid at computed-value time, and the whole sheet silently
+ * does nothing. Measured on Firefox 158: with the namespace the rice had
+ * no effect at all; without it, it applies. The type selectors used below
+ * (menupopup, panel, findbar, menu, menuitem) match by local name in any
+ * namespace, so none of them needs the declaration.
+ */
 
 :root {
   --ath-bg-dark:     #081022;
