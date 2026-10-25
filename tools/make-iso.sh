@@ -177,7 +177,19 @@ else
     # cannot find as a module, so listing them costs nothing and keeps the
     # list correct for a kernel built with them as modules. Only overlay and
     # nvme are actually =m and actually get copied in.
+    # Athenadria's initramfs is deliberately systemd-free: 10-athenadria.conf
+    # omits "systemd". But dracut ships a growing family of systemd-* modules,
+    # and any one of them that is NOT omitted still declares a dependency on
+    # "systemd", at which point dracut refuses to build - and still exits 0.
+    # systemd-battery-check did exactly that. Omitting the whole family by
+    # enumerating it keeps this correct as dracut adds more of them.
+    sd_omit=$(find /usr/lib/dracut/modules.d -maxdepth 1 -mindepth 1 -type d \
+                -printf '%f\n' 2>/dev/null \
+              | sed 's/^[0-9]*//' \
+              | grep -E '^(systemd|dracut-systemd)' | sort -u | tr '\n' ' ')
+    echo "  omitting systemd modules: ${sd_omit:-(none found)}"
     dracut --force --no-hostonly --no-hostonly-cmdline \
+           --omit "$sd_omit" \
            --add "dmsquash-live" \
            --add-drivers "squashfs overlay loop iso9660 usb_storage uas nvme sd_mod ahci" \
            "$WORK/initramfs.img" "$KVER" 2>&1 | sed 's/^/  /'
