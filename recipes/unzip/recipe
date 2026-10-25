@@ -1,0 +1,80 @@
+name=unzip
+version=3.8.9
+release=1
+summary="The unzip command, served by libarchive's bsdunzip"
+homepage=https://www.libarchive.org
+license="BSD-2-Clause"
+
+# WHY THIS PACKAGE SHIPS A NAME AND NOT A PROGRAM
+#
+# Athenadria had no `unzip`. It was noticed the obvious way: five DOS game
+# archives arrived in ~/Downloads and there was nothing to open them with.
+#
+# The obvious answer is Info-ZIP UnZip, which is what `unzip` means almost
+# everywhere. Its last release was 6.0, in 2009. Every distribution that
+# ships it carries a patch series of about thirty patches closing roughly ten
+# CVEs - CVE-2019-13232 (the zip bomb), CVE-2018-1000035, CVE-2022-0529 and
+# -0530, CVE-2014-8139/8140/8141 and others. Unpatched, it is a known-
+# vulnerable program whose entire job is opening untrusted files off the
+# internet, which is the worst possible combination. Packaging it properly
+# means vendoring that series and keeping it current forever.
+#
+# libarchive's bsdunzip does the same job, is part of a library that is
+# actively maintained, and is ALREADY ON THE SYSTEM - athenadria-base ships
+# it at /usr/bin/bsdunzip, built from libarchive 3.8.9. Nothing was missing
+# except the name, so this package supplies the name.
+#
+# The version above is libarchive's, because libarchive is what does the
+# work; a version of this package's own would mean nothing.
+#
+# WHAT YOU GET AND WHAT YOU DO NOT
+#
+#   -l -Z -t -o -n -j -p -q -v -d -x -P -C -a -f -u -y -1 -I -O
+#
+# which is the whole set anyone reaches for, zipinfo mode included (-Z needs
+# a listing option with it, as `-Z1`). What is absent is Info-ZIP's two extra
+# programs, zipgrep and funzip. Neither is shipped and neither is pretended
+# to exist. If something ever needs them, that is the moment to package
+# patched Info-ZIP alongside this, not before.
+#
+# THE DEPENDENCY MINERVA CANNOT SEE
+#
+# A symlink has no DT_NEEDED, so the ELF measurement that underpins
+# `minerva deps` cannot know this package is useless without athenadria-base.
+# Nothing here can make it visible to that machinery, so stage() checks for
+# the target instead and refuses to build a link to a file that is not there.
+# That turns a silently broken `unzip` into a failed build, which is the
+# right place for it to go wrong.
+
+_target=/usr/bin/bsdunzip
+_man=/usr/share/man/man1/bsdunzip.1
+
+build() {
+    # Nothing to compile. libarchive already did it.
+    :
+}
+
+stage() {
+    # Checked against the LIVE system, not the stage: the symlink resolves
+    # at run time against whatever is installed then, and a link to a path
+    # nothing provides is worse than no package at all.
+    [ -x "$_target" ] || {
+        printf 'unzip: %s is not on this system.\n' "$_target" >&2
+        printf '  It comes from libarchive, shipped by athenadria-base.\n' >&2
+        printf '  Without it this package would install a dangling symlink.\n' >&2
+        return 1
+    }
+
+    # Relative, so the link stays correct wherever the root is mounted -
+    # during an install to /mnt/athenadria it must not point at the
+    # INSTALLING system's /usr/bin.
+    install -d "$STAGE/usr/bin"
+    ln -s "$(basename "$_target")" "$STAGE/usr/bin/unzip"
+
+    if [ -f "$_man" ]; then
+        install -d "$STAGE/usr/share/man/man1"
+        ln -s "$(basename "$_man")" "$STAGE/usr/share/man/man1/unzip.1"
+    fi
+
+    printf '    unzip -> %s\n' "$(basename "$_target")"
+}
