@@ -70,6 +70,40 @@ if [ -d "$ICON_SRC/scalable" ]; then
         cp "$catdir"*.svg ~/.local/share/icons/hicolor/scalable/"$cat"/ 2>/dev/null
     done
 fi
+# A theme directory with a cache but NO index.theme is not a theme at all:
+# GTK reports "the hicolor theme was not found", and because
+# ~/.local/share/icons shadows /usr/share/icons, that breaks fallback for
+# EVERY icon this directory does not itself contain. It is how Firefox lost
+# the Athenadria mark - the mark is in the system hicolor, and the lookup
+# never got there. /usr/share/icons/hicolor has no index.theme either, which
+# is the deeper gap; this makes the user's copy a valid theme so the chain
+# works regardless.
+if [ ! -f ~/.local/share/icons/hicolor/index.theme ]; then
+    python3 - <<'PYTHON'
+import os
+user = os.path.expanduser("~/.local/share/icons/hicolor")
+system = "/usr/share/icons/hicolor"
+ctxs = ["apps", "devices", "places", "mimetypes", "status", "actions",
+        "categories", "emblems"]
+dirs, blocks = [], []
+for s in [16, 22, 24, 32, 48, 64, 128, 256, 512]:
+    for c in ctxs:
+        rel = f"{s}x{s}/{c}"
+        if os.path.isdir(os.path.join(user, rel)) or os.path.isdir(os.path.join(system, rel)):
+            dirs.append(rel)
+            blocks.append(f"[{rel}]\nSize={s}\nContext={c.capitalize()}\nType=Threshold\n")
+for c in ctxs:
+    rel = f"scalable/{c}"
+    if os.path.isdir(os.path.join(user, rel)) or os.path.isdir(os.path.join(system, rel)):
+        dirs.append(rel)
+        blocks.append(f"[{rel}]\nSize=128\nMinSize=8\nMaxSize=512\nContext={c.capitalize()}\nType=Scalable\n")
+os.makedirs(user, exist_ok=True)
+open(os.path.join(user, "index.theme"), "w").write(
+    "[Icon Theme]\nName=Hicolor\nComment=Fallback icon theme\nHidden=true\n"
+    f"Directories={','.join(dirs)}\n\n" + "\n".join(blocks))
+PYTHON
+fi
+
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor >/dev/null 2>&1
 rm -f ~/.cache/rofi3.druncache
 
