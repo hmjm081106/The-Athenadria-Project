@@ -25,63 +25,15 @@ options=(local)
 # device" with nothing that can fail halfway.
 _src=/var/lib/minerva/recipes/athenadria-sounds/src
 
-# Convert one source file into one canonical WAV.
-#   $1 the source path, $2 the destination path
-_make_sound() {
-    local found="$1" dest="$2"
-    local dur cut fade peak gain work
-
-    # TRIM TRAILING SILENCE. The supplied files are ~12s of audio followed by
-    # ~36s of digital silence, padding from whatever produced them. Shipping
-    # that tail would hold the audio device open for three quarters of a
-    # minute doing nothing - and at shutdown, systemd would wait for it.
-    # A file with no trailing silence is left alone.
-    dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$found")
-    cut=$(ffmpeg -nostdin -hide_banner -i "$found" \
-                 -af silencedetect=noise=-45dB:d=0.5 -f null /dev/null 2>&1 \
-          | sed -n 's/.*silence_start: \([0-9.]*\).*/\1/p' | tail -1)
-    work="${dest}.trim.wav"
-    if [ -n "$cut" ] && awk -v c="$cut" -v d="$dur" 'BEGIN{exit !(d-c > 1.0)}'; then
-        fade=$(awk -v c="$cut" 'BEGIN{ printf "%.3f", (c > 0.3 ? c - 0.3 : c) }')
-        echo "  $(basename "$dest"): trimming ${dur}s -> ${cut}s"
-        ffmpeg -nostdin -loglevel error -y -i "$found" -t "$cut" \
-               -af "afade=t=out:st=${fade}:d=0.3" "$work"
-        found="$work"
-    fi
-
-    # PEAK NORMALISE TO -3 dBFS, in two passes: measure, then apply exactly
-    # the gain that lands it there. A login sound is not something the user
-    # consents to each time it plays, so it must not be the loudest thing on
-    # the machine, and the level must not depend on how the source happened
-    # to be mastered.
-    #
-    # dynaudnorm was tried here first and is the wrong tool - a dynamics
-    # processor is not a normaliser; a -40 dBFS source came out at -32.
-    # alimiter needs level=disabled too: its auto-level is ON by default and
-    # pushes the result back to full scale, undoing the gain just computed.
-    # Both were caught by measuring the output, not by reading the docs.
-    peak=$(ffmpeg -nostdin -hide_banner -i "$found" -af volumedetect \
-                  -f null /dev/null 2>&1 \
-           | sed -n 's/.*max_volume: \(-\?[0-9.]*\) dB.*/\1/p' | tail -1)
-    if [ -z "$peak" ]; then
-        echo "could not measure the peak level of $found" >&2
-        return 1
-    fi
-    gain=$(awk -v p="$peak" 'BEGIN { printf "%.2f", -3.0 - p }')
-    echo "  $(basename "$dest"): peak ${peak} dBFS, applying ${gain} dB"
-
-    ffmpeg -nostdin -loglevel error -y -i "$found" \
-           -ac 2 -ar 48000 -sample_fmt s16 \
-           -af "volume=${gain}dB,alimiter=limit=0.708:level=disabled" \
-           "$dest"
-    rm -f "$work"
-    chmod 644 "$dest"
-}
-
 stage() {
-    local which src found count
+    local which found count dur cut fade peak gain work dest
     install -d "$STAGE/usr/share/athenadria/sounds"
 
+    # Both sounds go through the same conversion. It is written out once, in
+    # a loop, rather than in a helper: Minerva runs prepare(), build() and
+    # stage() and nothing else, and a recipe that defines its own functions
+    # is rejected - correctly, since a reader would have to guess whether
+    # they ever run.
     for which in startup shutdown; do
         # Exactly one source per sound, whatever the extension. Being strict
         # beats a glob that silently picks the first of two.
@@ -91,7 +43,54 @@ stage() {
             echo "expected exactly one src/${which}-source.*, found $count" >&2
             return 1
         fi
-        _make_sound "$found" "$STAGE/usr/share/athenadria/sounds/${which}.wav"
+        dest="$STAGE/usr/share/athenadria/sounds/${which}.wav"
+
+        # TRIM TRAILING SILENCE. The supplied files are ~12s of audio
+        # followed by ~36s of digital silence, padding from whatever produced
+        # them. Shipping that tail would hold the audio device open for three
+        # quarters of a minute doing nothing - and at shutdown, systemd would
+        # wait for it. A file with no trailing silence is left alone.
+        dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$found")
+        cut=$(ffmpeg -nostdin -hide_banner -i "$found" \
+                     -af silencedetect=noise=-45dB:d=0.5 -f null /dev/null 2>&1 \
+              | sed -n 's/.*silence_start: \([0-9.]*\).*/\1/p' | tail -1)
+        work="${dest}.trim.wav"
+        if [ -n "$cut" ] && awk -v c="$cut" -v d="$dur" 'BEGIN{exit !(d-c > 1.0)}'; then
+            fade=$(awk -v c="$cut" 'BEGIN{ printf "%.3f", (c > 0.3 ? c - 0.3 : c) }')
+            echo "  ${which}: trimming ${dur}s -> ${cut}s"
+            ffmpeg -nostdin -loglevel error -y -i "$found" -t "$cut" \
+                   -af "afade=t=out:st=${fade}:d=0.3" "$work"
+            found="$work"
+        fi
+
+        # PEAK NORMALISE TO -3 dBFS, in two passes: measure, then apply
+        # exactly the gain that lands it there. A login sound is not
+        # something the user consents to each time it plays, so it must not
+        # be the loudest thing on the machine, and the level must not depend
+        # on how the source happened to be mastered.
+        #
+        # dynaudnorm was tried here first and is the wrong tool - a dynamics
+        # processor is not a normaliser; a -40 dBFS source came out at -32.
+        # alimiter needs level=disabled too: its auto-level is ON by default
+        # and pushes the result back to full scale, undoing the gain just
+        # computed. Both were caught by measuring the output, not by reading
+        # the documentation.
+        peak=$(ffmpeg -nostdin -hide_banner -i "$found" -af volumedetect \
+                      -f null /dev/null 2>&1 \
+               | sed -n 's/.*max_volume: \(-\?[0-9.]*\) dB.*/\1/p' | tail -1)
+        if [ -z "$peak" ]; then
+            echo "could not measure the peak level of $found" >&2
+            return 1
+        fi
+        gain=$(awk -v p="$peak" 'BEGIN { printf "%.2f", -3.0 - p }')
+        echo "  ${which}: peak ${peak} dBFS, applying ${gain} dB"
+
+        ffmpeg -nostdin -loglevel error -y -i "$found" \
+               -ac 2 -ar 48000 -sample_fmt s16 \
+               -af "volume=${gain}dB,alimiter=limit=0.708:level=disabled" \
+               "$dest"
+        rm -f "$work"
+        chmod 644 "$dest"
     done
 
     install -Dm755 "$_src/athenadria-startup-sound" \
@@ -105,8 +104,8 @@ stage() {
 
     # Ship it already enabled. The unit does nothing at boot but exist; being
     # started is what makes systemd stop it - and run ExecStop - on the way
-    # down. A unit that has to be enabled by hand after install is a unit that
-    # silently does not work.
+    # down. A unit that has to be enabled by hand after install is a unit
+    # that silently does not work.
     install -d "$STAGE/usr/lib/systemd/system/multi-user.target.wants"
     ln -sf ../athenadria-shutdown-sound.service \
         "$STAGE/usr/lib/systemd/system/multi-user.target.wants/athenadria-shutdown-sound.service"
