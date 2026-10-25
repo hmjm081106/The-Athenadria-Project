@@ -1,0 +1,28 @@
+{
+    "name": "Athenadria",
+    "widgets": "fusion",
+    "qssFilePath": "themes.qss",
+    "colors": {
+        "Window": "#F0D28C",
+        "WindowText": "#0E1E3D",
+        "Base": "#F7E7C1",
+        "AlternateBase": "#F0D28C",
+        "ToolTipBase": "#1B3A6B",
+        "ToolTipText": "#F7E7C1",
+        "Text": "#0E1E3D",
+        "Button": "#D9AF5C",
+        "ButtonText": "#0E1E3D",
+        "BrightText": "#8B3226",
+        "Link": "#2E6FBF",
+        "Highlight": "#1B3A6B",
+        "HighlightedText": "#F7E7C1",
+        "Light": "#F7E7C1",
+        "Midlight": "#F0D28C",
+        "Dark": "#1B3A6B",
+        "Mid": "#D9AF5C",
+        "Shadow": "#0E1E3D",
+        "PlaceholderText": "#5C6E8A"
+    },
+    "fadeAmount": 0.5,
+    "fadeColor": "#5C6E8A"
+}
