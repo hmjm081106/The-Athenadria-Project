@@ -1,0 +1,163 @@
+#!/usr/bin/python3
+"""Boot a disk image or ISO in QEMU, picked from a rofi menu.
+
+WHY THIS EXISTS
+
+QEMU has no launcher of its own. It is a command that needs a disk, an
+accelerator, a display backend and a memory size before it does anything, so
+a .desktop entry running plain `qemu-system-x86_64` would open a window
+showing a BIOS that cannot find a boot device. That is worse than no menu
+entry at all.
+
+So the menu entry runs this instead: it finds the images you actually have,
+asks which one in the same rofi menu everything else in Athenadria is picked
+from, and boots it with defaults that suit this machine - KVM, virtio disks,
+the GTK display, half the RAM.
+
+Given arguments, it gets out of the way and execs qemu-system-x86_64 with
+them, so this is also usable as a plain front end.
+
+    athenadria-qemu                 pick an image and boot it
+    athenadria-qemu disk.qcow2      boot that image
+    athenadria-qemu -- -snapshot    extra qemu arguments
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+
+QEMU = "qemu-system-x86_64"
+
+# Where images are looked for. ~/vms first because that is where this script
+# puts anything it creates; Downloads because that is where an ISO lands.
+SEARCH = ["~/vms", "~/VMs", "~/Downloads", "."]
+
+DISK_EXT = (".qcow2", ".img", ".raw", ".vmdk", ".vdi", ".qed")
+ISO_EXT = (".iso",)
+
+
+def find_images():
+    """Every image under the search paths, newest first, de-duplicated."""
+    seen, out = set(), []
+    for root in SEARCH:
+        full = os.path.abspath(os.path.expanduser(root))
+        if not os.path.isdir(full):
+            continue
+        try:
+            entries = os.listdir(full)
+        except OSError:
+            continue
+        for name in entries:
+            if not name.lower().endswith(DISK_EXT + ISO_EXT):
+                continue
+            path = os.path.join(full, name)
+            if not os.path.isfile(path) or path in seen:
+                continue
+            seen.add(path)
+            out.append(path)
+    out.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return out
+
+
+def pick(images):
+    """Ask rofi which image to boot. Returns a path, or None if cancelled."""
+    # Shown as "name  (directory)" so two images with the same basename in
+    # different directories can still be told apart.
+    labels = [f"{os.path.basename(p)}  ({os.path.dirname(p)})" for p in images]
+    try:
+        proc = subprocess.run(
+            ["rofi", "-dmenu", "-i", "-p", "boot", "-no-custom"],
+            input="\n".join(labels), capture_output=True, text=True)
+    except FileNotFoundError:
+        # No rofi: fall back to asking on the terminal rather than failing.
+        for i, label in enumerate(labels, 1):
+            print(f"  {i:2}. {label}")
+        try:
+            n = int(input("number: "))
+        except (ValueError, EOFError, KeyboardInterrupt):
+            return None
+        return images[n - 1] if 1 <= n <= len(images) else None
+    choice = proc.stdout.strip()
+    if not choice:
+        return None
+    return images[labels.index(choice)] if choice in labels else None
+
+
+def complain(message):
+    """Say something where the user will see it, menu or terminal."""
+    if shutil.which("rofi") and os.environ.get("DISPLAY"):
+        subprocess.run(["rofi", "-e", message])
+    print(message, file=sys.stderr)
+
+
+def memory_mb():
+    """Half of RAM, clamped. A VM given everything takes the host down."""
+    try:
+        with open("/proc/meminfo") as fh:
+            total_kb = int(fh.readline().split()[1])
+    except (OSError, ValueError, IndexError):
+        return 4096
+    return max(1024, min(16384, total_kb // 1024 // 2))
+
+
+def main():
+    args = sys.argv[1:]
+    if not shutil.which(QEMU):
+        complain(f"{QEMU} is not installed")
+        return 1
+
+    # Anything on the command line means the caller knows what they want.
+    if args:
+        if args[0] == "--":
+            args = args[1:]
+        os.execvp(QEMU, [QEMU] + args)
+
+    images = find_images()
+    if not images:
+        complain("No disk images or ISOs found in "
+                 + ", ".join(SEARCH)
+                 + ".\nPut one there, or run: athenadria-qemu <image>")
+        return 1
+
+    image = pick(images)
+    if not image:
+        return 0
+
+    # KVM needs /dev/kvm to be readable. Being refused here with a bare
+    # "Permission denied" from qemu is baffling; saying which group is
+    # missing is not.
+    accel = []
+    if os.access("/dev/kvm", os.R_OK | os.W_OK):
+        accel = ["-enable-kvm", "-cpu", "host"]
+    else:
+        complain("/dev/kvm is not usable by you, so this VM will run without\n"
+                 "KVM and be very slow. Fix with:\n"
+                 "    sudo usermod -aG kvm $USER\n"
+                 "then log out and back in.")
+
+    cmd = [QEMU, *accel,
+           "-m", str(memory_mb()),
+           "-smp", str(min(4, os.cpu_count() or 2)),
+           "-display", "gtk",
+           # virtio for the network card too; the default e1000 is slower and
+           # every guest Athenadria cares about has virtio drivers.
+           "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+           "-audiodev", "pa,id=snd0", "-device", "intel-hda",
+           "-device", "hda-output,audiodev=snd0",
+           "-name", os.path.basename(image)]
+
+    if image.lower().endswith(ISO_EXT):
+        # An ISO is boot media, not a disk: give it a CD drive and boot from
+        # it. Without -boot d a blank machine may try the empty hard disk.
+        cmd += ["-cdrom", image, "-boot", "d"]
+    else:
+        cmd += ["-drive", f"file={image},if=virtio,format="
+                          + ("qcow2" if image.lower().endswith(".qcow2") else "raw")]
+
+    print(" ".join(cmd))
+    os.execvp(QEMU, cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

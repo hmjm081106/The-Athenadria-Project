@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=QEMU
+GenericName=Virtual Machine
+Comment=Boot a disk image or ISO in a virtual machine
+# NOT plain qemu-system-x86_64. QEMU with no disk, no accelerator and no
+# display backend opens a window showing a BIOS that cannot find anything to
+# boot, which looks exactly like a broken application. athenadria-qemu picks
+# an image from the same rofi menu this entry is launched from, then supplies
+# the arguments a working VM needs.
+Exec=athenadria-qemu
+Icon=qemu
+Terminal=false
+Categories=System;Emulator;
+Keywords=vm;virtual machine;virtualisation;emulator;kvm;iso;

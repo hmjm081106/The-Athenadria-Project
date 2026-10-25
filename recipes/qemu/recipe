@@ -1,0 +1,65 @@
+name=qemu
+version=11.1.2
+release=1
+summary="QEMU: machine emulator and virtualiser, with a rofi launcher"
+homepage=https://www.qemu.org/
+license="GPL-2.0-only"
+
+sources=(https://download.qemu.org/qemu-${version}.tar.xz)
+sha256=(731b5681e4bb18be313231579b8efd0296c5b015fa36dc533874b639ba838016)
+watch=https://download.qemu.org/
+
+# THE DIGEST. qemu.org publishes a detached GPG signature (.sig) but no
+# checksum file, so the sha256 above is of the tarball as served by
+# download.qemu.org over TLS - it pins what was built and tested here, and
+# makes a later silent change visible. It is NOT an independently published
+# digest, and anyone wanting a stronger guarantee should verify
+# qemu-11.1.2.tar.xz.sig against QEMU's release key.
+#
+# TARGETS. Building every target takes hours and produces emulators for
+# machines nobody here has. x86_64 is what Athenadria's own images are, and
+# aarch64 is the one other architecture worth being able to test against.
+# Add to --target-list if that changes; it is the main build-time cost.
+#
+# --disable-docs is required, not a preference: the manuals need sphinx and
+# Athenadria does not package it. Without this, configure fails outright.
+#
+# gtk+vte give a usable window with a proper console tab, sdl is the fallback
+# when GTK cannot start, and pa routes audio through the pipewire-pulse shim
+# already on the system. spice and virglrenderer are NOT built - neither is
+# packaged, and configure silently leaves them out rather than failing, which
+# is exactly the kind of "auto option quietly resolved off" that cost a day
+# over GObject introspection.
+#
+# KVM NEEDS GROUP MEMBERSHIP, which no package can grant: /dev/kvm is
+# root:kvm, and a user not in the kvm group gets a permission error from
+# qemu. athenadria-qemu detects that and says which command fixes it rather
+# than letting qemu fail with "Permission denied".
+_src=/var/lib/minerva/recipes/qemu/src
+
+build() {
+    # Out-of-tree build: qemu's configure refuses to run in its own source
+    # directory.
+    mkdir -p build
+    cd build
+    ../qemu-${version}/configure \
+        --prefix=/usr \
+        --target-list=x86_64-softmmu,aarch64-softmmu \
+        --enable-kvm \
+        --enable-gtk \
+        --enable-vte \
+        --enable-sdl \
+        --audio-drv-list=pa \
+        --enable-vhost-net \
+        --disable-docs \
+        --disable-werror
+    ninja -j$(nproc)
+}
+
+stage() {
+    cd build
+    DESTDIR="${STAGE}" ninja install
+
+    install -Dm755 "$_src/athenadria-qemu" "${STAGE}/usr/local/bin/athenadria-qemu"
+    install -Dm644 "$_src/qemu.desktop" "${STAGE}/usr/share/applications/qemu.desktop"
+}

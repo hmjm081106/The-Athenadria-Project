@@ -2,6 +2,13 @@
 
 configuration {
     show-icons: true;
+    /* Terminal=true launchers (htop, btop, vim) go through this.
+       Without it rofi falls back to rofi-sensible-terminal, which
+       tries x-terminal-emulator FIRST - a shim over st - so a
+       console app would open in an unriced terminal. alacritty is
+       the one whose ANSI palette IS the gold-and-lapis rice, which
+       is what htop draws its colours from. */
+    terminal: "alacritty";
     icon-theme: "AthenadriaGold";
 }
 
