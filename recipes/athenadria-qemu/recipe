@@ -1,0 +1,37 @@
+name=athenadria-qemu
+version=1.0
+release=1
+summary="Rofi launcher for QEMU, and its menu entry"
+homepage=https://athenadria.local
+license="MIT"
+options=(local)
+
+# Split out of the qemu recipe, because minerva's lint refused a /usr/local
+# file in a package without options=(local) - and it was right to. That flag
+# declares "this is Athenadria's own software", which is true of this
+# launcher and false of QEMU itself, built upstream with --prefix=/usr.
+# Setting it on qemu to quiet the check would have hollowed the check out:
+# an accident cannot declare itself, so only the declaration is believed.
+#
+# The same shape as firefox and athenadria-firefox-rice: upstream software in
+# one package, the Athenadria-specific part that adapts it in another.
+#
+# The menu entry lives HERE rather than with qemu so that the launcher and
+# the .desktop that calls it cannot be installed apart from one another.
+#
+# It is called athenadria-qemu.desktop, NOT qemu.desktop: QEMU ships its own
+# /usr/share/applications/qemu.desktop and two packages cannot own one path.
+# Upstream's carries no Exec and is NoDisplay=true - it exists only to hang
+# the icon and the MIME keywords on - so it never appears in a menu and this
+# entry does not duplicate it. `Icon=qemu` then resolves against the icons
+# that same qemu package installs into hicolor.
+#
+# Needs qemu installed to do anything; athenadria-qemu says so plainly rather
+# than failing obscurely if it is not.
+_src=/var/lib/minerva/recipes/athenadria-qemu/src
+
+stage() {
+    install -Dm755 "$_src/athenadria-qemu" "$STAGE/usr/local/bin/athenadria-qemu"
+    install -Dm644 "$_src/athenadria-qemu.desktop" \
+        "$STAGE/usr/share/applications/athenadria-qemu.desktop"
+}

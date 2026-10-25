@@ -31,11 +31,15 @@ watch=https://download.qemu.org/
 # is exactly the kind of "auto option quietly resolved off" that cost a day
 # over GObject introspection.
 #
-# KVM NEEDS GROUP MEMBERSHIP, which no package can grant: /dev/kvm is
-# root:kvm, and a user not in the kvm group gets a permission error from
-# qemu. athenadria-qemu detects that and says which command fixes it rather
-# than letting qemu fail with "Permission denied".
-_src=/var/lib/minerva/recipes/qemu/src
+# THE LAUNCHER IS A SEPARATE PACKAGE, athenadria-qemu. It used to be here,
+# and minerva's lint refused the result: a file under /usr/local without
+# options=(local). The lint was right. That flag means "this is Athenadria's
+# own software, which belongs in /usr/local" - true of the launcher, false of
+# QEMU, which is upstream software built with --prefix=/usr. Declaring it
+# here to silence the check would have made the declaration meaningless,
+# since an accident cannot declare itself and only the declaration is
+# believed. So qemu stays pure upstream and ships nothing outside /usr, the
+# same way firefox and athenadria-firefox-rice are two packages.
 
 build() {
     # Out-of-tree build: qemu's configure refuses to run in its own source
@@ -59,7 +63,4 @@ build() {
 stage() {
     cd build
     DESTDIR="${STAGE}" ninja install
-
-    install -Dm755 "$_src/athenadria-qemu" "${STAGE}/usr/local/bin/athenadria-qemu"
-    install -Dm644 "$_src/qemu.desktop" "${STAGE}/usr/share/applications/qemu.desktop"
 }
