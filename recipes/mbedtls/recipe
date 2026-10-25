@@ -11,6 +11,13 @@ watch=github:Mbed-TLS/mbedtls
 # Pinned to the 3.x line ON PURPOSE: OpenRGB does not build against
 # mbedtls 4.x (its OpenRGB.pro says so outright). Without this pattern
 # `minerva outdated` offers 4.x and taking it breaks openrgb.
+#
+# 2026-10-25: openrgb is gone - removed from minerva and its recipe deleted -
+# and `minerva rdeps mbedtls` now says nothing installed links against this.
+# The pin is kept rather than relaxed because the reason to be on 3.x was
+# openrgb and there is now no reason to be on either line; whoever gives
+# mbedtls a consumer again should decide the version then. This package is an
+# orphan and a candidate for removal.
 watch_pattern='mbedtls-(3\.[0-9.]+)'
 
 build() {
