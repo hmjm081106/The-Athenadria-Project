@@ -1,6 +1,6 @@
 name=athenadria-qemu
 version=1.0
-release=1
+release=2
 summary="Rofi launcher for QEMU, and its menu entry"
 homepage=https://athenadria.local
 license="MIT"

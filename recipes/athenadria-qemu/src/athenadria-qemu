@@ -29,9 +29,20 @@ import sys
 
 QEMU = "qemu-system-x86_64"
 
-# Where images are looked for. ~/vms first because that is where this script
-# puts anything it creates; Downloads because that is where an ISO lands.
-SEARCH = ["~/vms", "~/VMs", "~/Downloads", "."]
+# Where images are looked for, in order. ~/vms first because that is where
+# this script puts anything it creates, then its two subfolders, because an
+# ISO and a disk image are different enough to keep apart:
+#
+#     ~/vms/iso      installer and live media
+#     ~/vms/disks    the disks VMs actually run on
+#
+# This list is searched, not walked: each entry is read with listdir and
+# nothing below it, so adding a folder here is how a new one becomes visible.
+#
+# ~/Downloads stays last. It is not where an ISO belongs, but it is where one
+# arrives, and a browser download that cannot be booted until it has been
+# filed away is an annoyance with no upside.
+SEARCH = ["~/vms", "~/vms/iso", "~/vms/disks", "~/VMs", "~/Downloads", "."]
 
 DISK_EXT = (".qcow2", ".img", ".raw", ".vmdk", ".vdi", ".qed")
 ISO_EXT = (".iso",)
@@ -60,17 +71,27 @@ def find_images():
     return out
 
 
+def gui_available():
+    """Whether a rofi menu can actually be drawn.
+
+    Asked up front, because rofi being INSTALLED is not the same as rofi
+    being able to open a display. Run from a TTY it is found, it fails, and
+    it prints nothing to stdout - which reads exactly like "the user pressed
+    Escape", so the command exited silently having done nothing at all.
+    Deciding here keeps an empty answer from rofi meaning cancelled, and
+    only cancelled.
+    """
+    if not shutil.which("rofi"):
+        return False
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def pick(images):
     """Ask rofi which image to boot. Returns a path, or None if cancelled."""
     # Shown as "name  (directory)" so two images with the same basename in
     # different directories can still be told apart.
     labels = [f"{os.path.basename(p)}  ({os.path.dirname(p)})" for p in images]
-    try:
-        proc = subprocess.run(
-            ["rofi", "-dmenu", "-i", "-p", "boot", "-no-custom"],
-            input="\n".join(labels), capture_output=True, text=True)
-    except FileNotFoundError:
-        # No rofi: fall back to asking on the terminal rather than failing.
+    if not gui_available():
         for i, label in enumerate(labels, 1):
             print(f"  {i:2}. {label}")
         try:
@@ -78,6 +99,9 @@ def pick(images):
         except (ValueError, EOFError, KeyboardInterrupt):
             return None
         return images[n - 1] if 1 <= n <= len(images) else None
+    proc = subprocess.run(
+        ["rofi", "-dmenu", "-i", "-p", "boot", "-no-custom"],
+        input="\n".join(labels), capture_output=True, text=True)
     choice = proc.stdout.strip()
     if not choice:
         return None
@@ -86,7 +110,7 @@ def pick(images):
 
 def complain(message):
     """Say something where the user will see it, menu or terminal."""
-    if shutil.which("rofi") and os.environ.get("DISPLAY"):
+    if gui_available():
         subprocess.run(["rofi", "-e", message])
     print(message, file=sys.stderr)
 
