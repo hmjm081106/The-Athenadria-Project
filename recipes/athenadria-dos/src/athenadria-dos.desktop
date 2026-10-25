@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Application
+Name=DOS Games
+GenericName=DOS Game Launcher
+Comment=Pick a DOS game from ~/games/dos and run it in DOSBox
+# NOT plain dosbox. DOSBox with nothing mounted opens a Z:\ prompt and no
+# games, which reads as a broken application to anyone who has not learned
+# the MOUNT command. athenadria-dos finds the games in ~/games/dos, asks
+# which one in the same rofi menu this entry was launched from, and starts it.
+#
+# DOSBox Staging's own entry stays in the menu beside this one on purpose:
+# that one is the emulator with nothing loaded, which is what you want for
+# poking at DOS itself, and this one is the game picker.
+Exec=athenadria-dos
+# Resolves against the icon dosbox-staging installs into hicolor, which the
+# rice has already recoloured into AthenadriaGold and AthenadriaLapis.
+Icon=org.dosbox_staging.dosbox_staging
+Terminal=false
+Categories=Game;Emulator;
+Keywords=dos;dosbox;retro;game;emulator;

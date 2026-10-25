@@ -1,0 +1,195 @@
+================================================================================
+ PLAYING DOS GAMES ON ATHENADRIA
+================================================================================
+
+DOSBox Staging emulates a 1990s PC. A DOS game does not install the way a
+modern program does - you put its files in a folder and run its executable.
+That is the whole idea, and everything below follows from it.
+
+
+--------------------------------------------------------------------------------
+ 1. WHERE GAMES GO
+--------------------------------------------------------------------------------
+
+One folder per game, directly inside:
+
+    ~/games/dos/
+
+    ~/games/dos/
+      Doom/
+        DOOM.EXE
+        DOOM1.WAD
+      Commander Keen/
+        KEEN1.EXE
+      Prince of Persia/
+        PRINCE.EXE
+
+The folder name is what you will see in the menu, so name it the way you want
+to read it - spaces and capitals are fine.
+
+Put the game's files DIRECTLY in its folder, not in a subfolder of it. The
+folder becomes the C: drive, so ~/games/dos/Doom/DOOM.EXE is C:\DOOM.EXE. If
+you unzip a game and end up with Doom/doom-1.9/DOOM.EXE, move the files up one
+level or the game will not be found automatically.
+
+
+--------------------------------------------------------------------------------
+ 2. STARTING A GAME
+--------------------------------------------------------------------------------
+
+Three ways, all the same thing:
+
+  * The "DOS Games" entry in the application menu
+  * Typing  athenadria-dos  in a terminal
+  * Typing  athenadria-dos doom  to go straight to one by name
+            (partial names work: "keen" finds "Commander Keen")
+
+You get the rofi menu, you pick a game, it starts.
+
+    athenadria-dos --list     print the games without opening a menu
+
+WHAT IT RUNS
+
+  * One executable in the folder    -> it runs that one
+  * Several                         -> it asks which, with the one named
+                                       after the folder offered first and
+                                       SETUP / INSTALL style names last
+  * None                            -> it mounts C: and leaves you at the
+                                       C:\ prompt
+
+When the game exits, DOSBox closes.
+
+
+--------------------------------------------------------------------------------
+ 3. AT THE C:\ PROMPT
+--------------------------------------------------------------------------------
+
+If you land at a prompt, you are in DOS. The commands you need:
+
+    DIR               list files in this folder
+    DIR /W            list them in columns, for a long list
+    CD GAMEDIR        go into a folder
+    CD ..             go back up
+    DOOM.EXE          run a program (typing DOOM is enough)
+    EXIT              quit DOSBox
+
+DOS has no tab completion and does not care about capitals.
+
+
+--------------------------------------------------------------------------------
+ 4. A GAME THAT HAS TO BE INSTALLED FIRST
+--------------------------------------------------------------------------------
+
+Older games shipped on floppies and expect to be installed before they run.
+
+    1. Make the folder:        ~/games/dos/Game Name/
+    2. Put the install files in it
+    3. Start it from the menu - with no obvious executable, or by choosing
+       INSTALL from the list, you get the installer
+    4. Install to C:\ (the default is usually right - C: IS the folder)
+    5. Answer the sound card question: Sound Blaster 16, address 220,
+       IRQ 7, DMA 1. Those are what DOSBox emulates by default.
+
+After that the game's own executable is in the folder and will be offered
+normally next time.
+
+A GAME ON CD
+
+Put the .iso in the game's folder, then run it directly:
+
+    dosbox ~/games/dos/Game\ Name/game.iso
+
+DOSBox mounts a CD image as D:. To have that happen every time the game is
+started from the menu, use a dosbox.conf as described in section 6.
+
+
+--------------------------------------------------------------------------------
+ 5. KEYS WHILE A GAME IS RUNNING
+--------------------------------------------------------------------------------
+
+These are DOSBox's own, not the game's. Read out of the DOSBox Staging
+installed on this machine, so they are what this version actually does:
+
+    Alt+Enter          fullscreen on/off
+    Ctrl+F9            quit immediately
+    Alt+Pause          pause and unpause
+    Ctrl+Alt+Home      restart the emulated machine
+
+    Ctrl+F12           run faster (more CPU cycles)
+    Ctrl+F11           run slower (fewer cycles)
+    Alt+F12            hold to fast-forward
+    Ctrl+F8 / Ctrl+F7  more / fewer skipped frames
+
+    Ctrl+F4            swap to the next floppy or CD image
+    Ctrl+F6            start and stop recording sound to a file
+    Ctrl+F1            open the key mapper, to change any of this
+
+THE MOUSE is captured when you click in the window. Middle-click releases it.
+There is no hotkey for this and none is needed.
+
+SPEED is the usual thing to reach for. A game that runs impossibly fast was
+written for a slower PC: hold Ctrl+F11 until it feels right. One that stutters
+wants Ctrl+F12. To make a setting stick, see the next section.
+
+
+--------------------------------------------------------------------------------
+ 6. SETTINGS FOR ONE GAME ONLY
+--------------------------------------------------------------------------------
+
+Put a file called dosbox.conf in the game's folder and it is used whenever
+that game is started from the menu. Nothing needs to be registered anywhere -
+the launcher runs DOSBox from inside the game's folder, and DOSBox reads a
+dosbox.conf it finds there.
+
+A useful one, for a game that needs a fixed speed and an older video card:
+
+    [cpu]
+    cycles = 8000
+
+    [dosbox]
+    machine = vga
+
+    [autoexec]
+    GAME.EXE
+
+Settings not mentioned keep their normal values, so a dosbox.conf can be two
+lines long. The full list of what can go in it:
+
+    dosbox --editconf        open the main configuration file
+    dosbox --printconf       print where that file is
+
+
+--------------------------------------------------------------------------------
+ 7. SAVED GAMES
+--------------------------------------------------------------------------------
+
+DOS games save into their own folder, so a saved game is a file in
+~/games/dos/<the game>/ alongside everything else. Copy the folder and you
+have copied the saves with it. Nothing is hidden anywhere else.
+
+
+--------------------------------------------------------------------------------
+ 8. WHEN SOMETHING IS WRONG
+--------------------------------------------------------------------------------
+
+The game is not in the menu
+    It needs to be a FOLDER in ~/games/dos/, not a loose file. Check with
+    athenadria-dos --list
+
+The menu is empty
+    Nothing is in ~/games/dos/ yet.
+
+It starts at C:\ instead of running the game
+    There is no .exe, .com or .bat directly in the folder - the files are
+    probably one level down. Move them up, or type CD and the folder name
+    and run it by hand.
+
+No sound
+    Choose Sound Blaster 16 in the game's own setup program, with address
+    220, IRQ 7, DMA 1. Many games default to no sound until told.
+
+Runs far too fast
+    Ctrl+F11, or put cycles in a dosbox.conf.
+
+The keyboard does nothing
+    Click in the window first - the mouse and keyboard are captured on click.

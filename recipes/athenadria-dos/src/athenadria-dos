@@ -1,0 +1,232 @@
+#!/usr/bin/python3
+"""Run a DOS game in DOSBox Staging, picked from a rofi menu.
+
+WHY THIS EXISTS
+
+Plain `dosbox` opens a DOS prompt with nothing mounted. That is the right
+default for a DOS emulator and the wrong one for a menu entry: clicking
+"DOSBox Staging" in a launcher gives you a Z:\\ prompt and no games, which
+looks like a broken application to anyone who has not read the manual.
+
+So this finds the games you actually have, asks which one in the same rofi
+menu everything else in Athenadria is picked from, and starts it. Same shape
+and same reasoning as athenadria-qemu.
+
+WHAT IT DOES NOT DO
+
+It does not script `mount`. DOSBox Staging already understands a path: given
+a directory it mounts it as C:, and given a BAT/COM/EXE it mounts that file's
+parent as C:, runs it, and quits when it exits. Both of those are better than
+anything this script could assemble out of -c commands - and -c commands run
+BEFORE the path is handled, so they could not refer to C: anyway.
+
+C: IS ALWAYS THE GAME'S FOLDER
+
+Whether a game is started by name or left at the prompt, C: is the folder
+under ~/games/dos. That means a path you see in the menu and a path you type
+at C:\\ mean the same thing, so the game's own files belong directly in its
+folder rather than in a subdirectory of it.
+
+PER-GAME CONFIGURATION IS FREE
+
+DOSBox loads a `dosbox.conf` from its working directory unless told not to,
+and this sets the working directory to the game's folder. So a game that
+needs its own cycles, machine type or soundcard gets a dosbox.conf next to
+its files and nothing here has to know about it.
+
+    athenadria-dos                pick a game and run it
+    athenadria-dos doom           run that game by name
+    athenadria-dos --list         print the games, no menu
+    athenadria-dos /path/to/dir   treat a path as the game folder
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+
+DOSBOX = "dosbox"
+GAMES = "~/games/dos"
+EXEC_EXT = (".exe", ".com", ".bat")
+
+# Installers and configuration tools live in the same folder as the game and
+# are almost never what someone picking from a menu wants, so they sort last
+# rather than being hidden - sometimes setup IS the thing you came for.
+SECONDARY = ("setup", "install", "config", "configur", "uninst", "readme")
+
+
+def games_root():
+    """The folder holding one subdirectory per game."""
+    return os.path.abspath(os.path.expanduser(GAMES))
+
+
+def find_games():
+    """Every game folder, in name order. Dotted entries are not games."""
+    root = games_root()
+    try:
+        entries = sorted(os.listdir(root), key=str.lower)
+    except OSError:
+        return []
+    return [os.path.join(root, n) for n in entries
+            if not n.startswith(".") and os.path.isdir(os.path.join(root, n))]
+
+
+def executables(game):
+    """Runnable DOS programs at the top level of a game folder."""
+    try:
+        names = sorted(os.listdir(game), key=str.lower)
+    except OSError:
+        return []
+    return [n for n in names
+            if n.lower().endswith(EXEC_EXT)
+            and os.path.isfile(os.path.join(game, n))]
+
+
+def squash(text):
+    """Lowercase, letters and digits only - for comparing a name to a file."""
+    return "".join(c for c in text.lower() if c.isalnum())
+
+
+def rank_executables(game, exes):
+    """Most likely first: the one named after the game, then the rest, then
+    setup and friends."""
+    wanted = squash(os.path.basename(game))
+
+    def key(name):
+        stem = squash(os.path.splitext(name)[0])
+        matches_game = not (stem == wanted or stem in wanted or wanted in stem)
+        secondary = any(stem.startswith(s) for s in SECONDARY)
+        return (secondary, matches_game, name.lower())
+
+    return sorted(exes, key=key)
+
+
+def gui_available():
+    """Whether a rofi menu can actually be drawn.
+
+    Asked up front, because rofi being INSTALLED is not the same as rofi
+    being able to open a display. Run from a TTY it is found, it fails, and
+    it prints nothing to stdout - which reads exactly like "the user pressed
+    Escape", so the command exited silently having done nothing at all.
+    Deciding here keeps an empty answer from rofi meaning cancelled, and
+    only cancelled.
+    """
+    if not shutil.which("rofi"):
+        return False
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def pick(prompt, labels):
+    """Ask rofi to choose from `labels`. Returns an index, or None."""
+    if not gui_available():
+        for i, label in enumerate(labels, 1):
+            print(f"  {i:2}. {label}")
+        try:
+            n = int(input("number: "))
+        except (ValueError, EOFError, KeyboardInterrupt):
+            return None
+        return n - 1 if 1 <= n <= len(labels) else None
+    proc = subprocess.run(
+        ["rofi", "-dmenu", "-i", "-p", prompt, "-no-custom"],
+        input="\n".join(labels), capture_output=True, text=True)
+    choice = proc.stdout.strip()
+    if not choice or choice not in labels:
+        return None
+    return labels.index(choice)
+
+
+def complain(message):
+    """Say something where the user will see it, menu or terminal."""
+    if gui_available():
+        subprocess.run(["rofi", "-e", message])
+    print(message, file=sys.stderr)
+
+
+def resolve(name, games):
+    """A game named on the command line: a path, or a name to match."""
+    if os.path.isdir(name):
+        return os.path.abspath(name)
+    want = squash(name)
+    exact = [g for g in games if squash(os.path.basename(g)) == want]
+    if exact:
+        return exact[0]
+    near = [g for g in games if want in squash(os.path.basename(g))]
+    return near[0] if len(near) == 1 else None
+
+
+def target_for(game):
+    """What to hand DOSBox: an executable to run, or the folder to mount.
+
+    Returns None if the user cancelled the choice.
+    """
+    exes = executables(game)
+    if not exes:
+        # Nothing to autorun. Mounting the folder as C: and leaving a prompt
+        # is the honest outcome - and the right one for a game that has to be
+        # installed from its own INSTALL in a subdirectory first.
+        return game
+    if len(exes) == 1:
+        return os.path.join(game, exes[0])
+
+    ranked = rank_executables(game, exes)
+    labels = ranked + ["-- DOS prompt, mount C: and stop there --"]
+    index = pick("run", labels)
+    if index is None:
+        return None
+    if index == len(ranked):
+        return game
+    return os.path.join(game, ranked[index])
+
+
+def main():
+    args = [a for a in sys.argv[1:]]
+
+    if not shutil.which(DOSBOX):
+        complain(f"{DOSBOX} is not installed")
+        return 1
+
+    root = games_root()
+    games = find_games()
+
+    if args and args[0] in ("--list", "-l"):
+        for game in games:
+            exes = executables(game)
+            print(f"{os.path.basename(game)}  ({len(exes)} executable(s))")
+        if not games:
+            print(f"no game folders in {root}", file=sys.stderr)
+        return 0
+
+    if not games and not args:
+        complain(f"No DOS games found in {root}.\n\n"
+                 "A game is a folder there with its files in it:\n"
+                 f"    {root}/Doom/DOOM.EXE\n\n"
+                 "Then run athenadria-dos again.")
+        return 1
+
+    if args:
+        game = resolve(" ".join(args), games)
+        if not game:
+            complain(f"No game in {root} matches {' '.join(args)!r}.\n"
+                     "Run `athenadria-dos --list` to see what is there.")
+            return 1
+    else:
+        names = [os.path.basename(g) for g in games]
+        index = pick("dos", names)
+        if index is None:
+            return 0
+        game = games[index]
+
+    target = target_for(game)
+    if target is None:
+        return 0
+
+    # --working-dir makes DOSBox act as if started from the game's folder, so
+    # a dosbox.conf sitting beside the game's files is picked up with no
+    # further arrangement.
+    cmd = [DOSBOX, "--working-dir", game, target]
+    print(" ".join(cmd))
+    os.execvp(DOSBOX, cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

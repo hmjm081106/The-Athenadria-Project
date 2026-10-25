@@ -1,0 +1,41 @@
+name=athenadria-dos
+version=1.0
+release=1
+summary="Rofi launcher for DOS games in DOSBox, and its menu entry"
+homepage=https://athenadria.local
+license="MIT"
+options=(local)
+
+# The same split as athenadria-qemu and athenadria-firefox-rice: upstream
+# software in one package, the Athenadria-specific part that adapts it in
+# another. dosbox-staging is built upstream with --prefix=/usr and knows
+# nothing about rofi or about ~/games/dos; this package is the part that does,
+# and options=(local) is the declaration that makes a /usr/local file legal
+# in minerva's lint.
+#
+# The menu entry lives HERE rather than with dosbox-staging so that the
+# launcher and the .desktop that calls it cannot be installed apart from one
+# another.
+#
+# It is called athenadria-dos.desktop and the entry is named "DOS Games", so
+# it neither collides with dosbox-staging's own
+# org.dosbox_staging.dosbox_staging.desktop nor pretends to replace it.
+#
+# how-to-play.txt is shipped as documentation rather than written into
+# ~/games/dos by the package: a package that installs into a home directory
+# is a package that has guessed whose home. Copy it there if you want it
+# beside the games:
+#
+#     cp /usr/share/doc/athenadria-dos/how-to-play.txt ~/games/dos/
+#
+# Needs dosbox-staging installed to do anything; athenadria-dos says so
+# plainly rather than failing obscurely if it is not.
+_src=/var/lib/minerva/recipes/athenadria-dos/src
+
+stage() {
+    install -Dm755 "$_src/athenadria-dos" "$STAGE/usr/local/bin/athenadria-dos"
+    install -Dm644 "$_src/athenadria-dos.desktop" \
+        "$STAGE/usr/share/applications/athenadria-dos.desktop"
+    install -Dm644 "$_src/how-to-play.txt" \
+        "$STAGE/usr/share/doc/athenadria-dos/how-to-play.txt"
+}
