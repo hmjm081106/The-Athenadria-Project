@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Play Athenadria's startup sound, once, at the start of a desktop session.
+#
+# THE HARD PART IS NOT PLAYING THE FILE, IT IS WAITING.
+#
+# At login this runs from /etc/xdg/autostart via `dex --autostart`, which
+# fires as soon as the session starts - frequently BEFORE pipewire and
+# wireplumber have finished building the graph and a sink exists. paplay
+# against a server with no sink does not error usefully; it either blocks or
+# returns having played to nothing. A startup sound that is silent on a cold
+# boot and fine on a warm one is the classic shape of this bug, and it is
+# miserable to chase later, so wait for a real sink first.
+set -uo pipefail
+
+SOUND=/usr/share/athenadria/sounds/startup.wav
+DISABLE="${XDG_CONFIG_HOME:-$HOME/.config}/athenadria/no-startup-sound"
+
+# An explicit, discoverable off switch. Anything that makes noise at every
+# login needs one that does not involve editing or deleting system files.
+[ -e "$DISABLE" ] && exit 0
+[ -r "$SOUND" ]  || exit 0
+
+# Wait for the audio server to have an actual sink, not merely to answer.
+# `pactl info` succeeds as soon as the server is up, which is too early -
+# the sink can still be seconds away. Poll for a non-empty sink list.
+deadline=$(( $(date +%s) + 25 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    if pactl list short sinks 2>/dev/null | grep -q .; then
+        break
+    fi
+    sleep 0.5
+done
+
+# One more short settle: a sink can appear a moment before it will accept
+# a stream cleanly, and the first fraction of a second otherwise clips.
+sleep 0.4
+
+exec paplay --client-name=athenadria-startup "$SOUND"

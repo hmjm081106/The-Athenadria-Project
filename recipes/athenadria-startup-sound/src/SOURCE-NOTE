@@ -1,0 +1,14 @@
+The startup sound is supplied by the user, not by this project.
+
+Drop the audio file in this directory named startup-source.<ext> - the
+extension is whatever it actually is. mp3, m4a/mp4, ogg, opus, flac, wav and
+aac all decode on this system (checked, 2026-10-25). The build converts it to
+one canonical 48kHz 16-bit stereo WAV and peak-normalises it to -3 dBFS, so
+the source does not need preparing.
+
+Exactly one startup-source.* may be present. Two is an error rather than a
+guess about which was meant.
+
+Whoever adds the file is responsible for having the right to use it. If it is
+not the user's own work, record where it came from and under what licence
+HERE, and change the licence= line in the recipe to match.

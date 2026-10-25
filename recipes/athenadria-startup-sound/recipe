@@ -1,0 +1,69 @@
+name=athenadria-startup-sound
+version=1.0
+release=1
+summary="Athenadria's startup sound, and the autostart that plays it once"
+homepage=https://athenadria.local
+license="see src/SOURCE-NOTE - the audio is the user's own"
+options=(local)
+
+# THE AUDIO IS CONVERTED AT BUILD TIME, NOT SHIPPED AS-GIVEN.
+#
+# Whatever lands in src/ - mp3, m4a, opus, a 44.1k mono wav - becomes one
+# canonical file: 48kHz 16-bit stereo PCM WAV. That is what paplay handles
+# without a decoder, which keeps the thing that runs at every login down to
+# "open file, write to sink" with nothing that can go wrong halfway.
+#
+# It is also peak-normalised to -3 dBFS, by measuring the source and
+# applying exact gain. A login sound is not something you
+# consent to each time it plays, so it must not be the loudest thing on the
+# machine; normalising here means the level does not depend on how the source
+# happened to be mastered.
+_src=/var/lib/minerva/recipes/athenadria-startup-sound/src
+
+stage() {
+    # Exactly one source file, whatever its extension. Being explicit beats a
+    # glob that silently picks the first of two when someone adds a second.
+    local found
+    found=$(find "$_src" -maxdepth 1 -type f \
+                 \( -iname 'startup-source.*' \) | sort)
+    local count
+    count=$(printf '%s\n' "$found" | grep -c . || true)
+    if [ "$count" -eq 0 ]; then
+        echo "no src/startup-source.* - put the audio file there" >&2
+        return 1
+    fi
+    if [ "$count" -gt 1 ]; then
+        echo "more than one src/startup-source.*:" >&2
+        printf '  %s\n' $found >&2
+        return 1
+    fi
+
+    install -d "$STAGE/usr/share/athenadria/sounds"
+
+    # TWO PASSES, because one cannot do it. Measure the true peak, then apply
+    # exactly the gain that puts it at -3 dBFS. dynaudnorm was tried here
+    # first and is the wrong tool - it is a dynamics processor, not a
+    # normaliser: a -40 dBFS source came out at -32 dBFS, nowhere near the
+    # level this comment claimed. Measured, not assumed.
+    local peak gain
+    peak=$(ffmpeg -nostdin -hide_banner -i "$found" -af volumedetect \
+                  -f null /dev/null 2>&1 \
+           | sed -n 's/.*max_volume: \(-\?[0-9.]*\) dB.*/\1/p' | tail -1)
+    if [ -z "$peak" ]; then
+        echo "could not measure the peak level of $found" >&2
+        return 1
+    fi
+    gain=$(awk -v p="$peak" 'BEGIN { printf "%.2f", -3.0 - p }')
+    echo "  source peak ${peak} dBFS, applying ${gain} dB"
+
+    ffmpeg -nostdin -loglevel error -y -i "$found" \
+           -ac 2 -ar 48000 -sample_fmt s16 \
+           -af "volume=${gain}dB,alimiter=limit=0.708" \
+           "$STAGE/usr/share/athenadria/sounds/startup.wav"
+    chmod 644 "$STAGE/usr/share/athenadria/sounds/startup.wav"
+
+    install -Dm755 "$_src/athenadria-startup-sound" \
+        "$STAGE/usr/local/bin/athenadria-startup-sound"
+    install -Dm644 "$_src/athenadria-startup-sound.desktop" \
+        "$STAGE/etc/xdg/autostart/athenadria-startup-sound.desktop"
+}
