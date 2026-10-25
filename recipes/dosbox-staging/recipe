@@ -1,6 +1,6 @@
 name=dosbox-staging
 version=0.83.0
-release=1
+release=2
 summary="DOS/x86 emulator focusing on ease of use (dosbox-staging)"
 homepage=https://www.dosbox-staging.org
 license="GPL2"
@@ -71,6 +71,25 @@ MESONEOF
     if needs_patch "hardware/meson.build passes libriffcpp, not libriffcpp_dep" \
                    'grep -qE "^ *libriffcpp,$" src/hardware/meson.build'; then
         sed -i 's/^\( *\)libriffcpp,$/\1libriffcpp_dep,/' src/hardware/meson.build
+    fi
+
+    # 6. resources/shaders/meson.build lists a 'misc' directory the tarball
+    #    does not contain, and OMITS '_internal', which it does. _internal
+    #    holds the shader passes the OpenGL renderer links into every
+    #    pipeline it builds, so without them `output = opengl` does not
+    #    degrade - it calls E_Exit and dies:
+    #
+    #      ABORT: OPENGL: Cannot load shader pass '_internal/image-adjustments'
+    #
+    #    Release 1 shipped 17 shaders and no _internal, so opengl output and
+    #    every crt-* shader preset were unusable; the only reason this box
+    #    ran at all is that its dosbox-staging.conf predates the default and
+    #    still says `output = texture`, which needs no shaders. A freshly
+    #    generated default config aborts on startup.
+    if needs_patch "resources/shaders/meson.build omits the _internal shader dir" \
+                   '! grep -q "_internal" resources/shaders/meson.build'; then
+        sed -i "s|^resource_dirs = \[|resource_dirs = [\n    '_internal',|" \
+            resources/shaders/meson.build
     fi
 }
 
