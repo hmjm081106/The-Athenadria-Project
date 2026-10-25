@@ -5,36 +5,36 @@ normal = { family = "JetBrainsMono Nerd Font", style = "Regular" }
 size = 10
 
 [colors.primary]
-background = "#081022"
-foreground = "#EDE0C8"
+background = "#F7E7C1"
+foreground = "#0E1E3D"
 
 [colors.cursor]
-text = "#081022"
-cursor = "#D4AF37"
+text = "#F7E7C1"
+cursor = "#1B3A6B"
 
 [colors.selection]
-text = "#EDE0C8"
-background = "#1B3A6B"
+text = "#0E1E3D"
+background = "#D9AF5C"
 
 [colors.normal]
-black   = "#0E1E3D"
-red     = "#9C3B2E"
+black   = "#F0D28C"
+red     = "#8B3226"
 green   = "#6B8E4E"
-yellow  = "#D4AF37"
+yellow  = "#1B3A6B"
 blue    = "#26619C"
 magenta = "#8E5572"
-cyan    = "#2AACB8"
-white   = "#8FA0BC"
+cyan    = "#1E8B94"
+white   = "#5C6E8A"
 
 [colors.bright]
-black   = "#1B3A6B"
+black   = "#D9AF5C"
 red     = "#C24B3B"
 green   = "#8FB768"
-yellow  = "#F2C744"
+yellow  = "#2E6FBF"
 blue    = "#4A8FD1"
 magenta = "#B378A0"
 cyan    = "#4FC7D1"
-white   = "#EDE0C8"
+white   = "#0E1E3D"
 
 [[keyboard.bindings]]
 key = "Return"

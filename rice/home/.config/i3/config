@@ -12,15 +12,15 @@
 set $mod Mod4
 
 # --- Gold & Lapis Lazuli (Egyptian) theme -----------------------------------
-set $bg-dark    #081022
-set $bg         #0E1E3D
-set $bg-light   #1B3A6B
-set $gold       #D4AF37
-set $gold-bright #F2C744
-set $turquoise  #2AACB8
-set $cream      #EDE0C8
-set $cream-dim  #8FA0BC
-set $red        #9C3B2E
+set $bg-dark    #F7E7C1
+set $bg         #F0D28C
+set $bg-light   #D9AF5C
+set $gold       #1B3A6B
+set $gold-bright #2E6FBF
+set $turquoise  #1E8B94
+set $cream      #0E1E3D
+set $cream-dim  #5C6E8A
+set $red        #8B3226
 
 # window border color, background, text, split-indicator, child border
 client.focused          $gold      $bg-light  $cream       $turquoise $gold

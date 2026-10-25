@@ -9,18 +9,18 @@ configuration {
        the one whose ANSI palette IS the gold-and-lapis rice, which
        is what htop draws its colours from. */
     terminal: "alacritty";
-    icon-theme: "AthenadriaGold";
+    icon-theme: "AthenadriaLapis";
 }
 
 * {
-    bg-dark:     #081022f2;
-    bg:          #0E1E3Df2;
-    bg-light:    #1B3A6B;
-    gold:        #D4AF37;
-    gold-bright: #F2C744;
-    turquoise:   #2AACB8;
-    cream:       #EDE0C8;
-    cream-dim:   #8FA0BC;
+    bg-dark:     #F7E7C1f2;
+    bg:          #F0D28Cf2;
+    bg-light:    #D9AF5C;
+    gold:        #1B3A6B;
+    gold-bright: #2E6FBF;
+    turquoise:   #1E8B94;
+    cream:       #0E1E3D;
+    cream-dim:   #5C6E8A;
 
     background-color: transparent;
     text-color: @cream;
