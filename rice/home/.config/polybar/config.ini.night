@@ -1,0 +1,184 @@
+; Gold & Lapis Lazuli (Egyptian) polybar config
+
+[colors]
+bg-dark    = #081022
+bg-dark-trans = #BE081022
+bg         = #0E1E3D
+bg-light   = #1B3A6B
+gold       = #D4AF37
+gold-bright = #F2C744
+turquoise  = #2AACB8
+cream      = #EDE0C8
+cream-dim  = #8FA0BC
+red        = #9C3B2E
+
+[bar/main]
+width = 100%
+height = 28px
+offset-x = 0%
+offset-y = 0%
+radius = 0
+fixed-center = true
+
+background = ${colors.bg-dark-trans}
+foreground = ${colors.cream}
+
+line-size = 3px
+line-color = ${colors.gold}
+
+border-size = 0px
+padding-left = 1
+padding-right = 1
+module-margin-left = 1
+module-margin-right = 1
+
+font-0 = "JetBrainsMono Nerd Font:size=10;2"
+font-1 = "Symbols Nerd Font:size=13;3"
+font-2 = "Noto Sans Egyptian Hieroglyphs:size=11;2"
+
+modules-left = menu sep powermenu
+modules-center = time date
+modules-right = bluetooth sep wifi sep volume sep updates sep
+
+cursor-click = pointer
+enable-ipc = true
+
+[bar/workspaces]
+width = 100%
+height = 24px
+offset-x = 0%
+offset-y = 0%
+bottom = true
+radius = 0
+fixed-center = true
+
+background = ${colors.bg-dark-trans}
+foreground = ${colors.cream}
+
+line-size = 3px
+line-color = ${colors.gold}
+
+border-size = 0px
+padding-left = 1
+padding-right = 1
+module-margin-left = 1
+module-margin-right = 1
+
+font-0 = "JetBrainsMono Nerd Font:size=10;2"
+
+modules-center = i3
+
+cursor-click = pointer
+enable-ipc = true
+
+
+[module/menu]
+type = custom/text
+content = "%{T3}𓋹%{T-}  Leaena App Menu  "
+content-foreground = ${colors.gold-bright}
+content-padding = 1
+click-left = rofi -show drun -theme ~/.config/rofi/config.rasi &
+
+[module/sep]
+type = custom/text
+content = "|"
+content-foreground = ${colors.bg-light}
+content-padding = 0
+
+[module/powermenu]
+type = custom/text
+content = "󰐥"
+content-foreground = ${colors.red}
+content-padding = 1
+click-left = setsid ~/.config/polybar/scripts/powermenu.sh &
+
+[module/i3]
+type = internal/i3
+format = <label-state> <label-mode>
+index-sort = true
+wrapping-scroll = false
+strip-wsnumbers = true
+pin-workspaces = true
+
+label-mode-padding = 1
+label-mode-foreground = ${colors.cream}
+label-mode-background = ${colors.bg-light}
+
+label-focused = %index%
+label-focused-background = ${colors.bg-light}
+label-focused-foreground = ${colors.gold-bright}
+label-focused-underline = ${colors.gold}
+label-focused-padding = 2
+
+label-unfocused = %index%
+label-unfocused-foreground = ${colors.cream-dim}
+label-unfocused-padding = 2
+
+label-visible = %index%
+label-visible-foreground = ${colors.cream}
+label-visible-padding = 2
+
+label-urgent = %index%
+label-urgent-foreground = ${colors.cream}
+label-urgent-background = ${colors.red}
+label-urgent-padding = 2
+
+[module/time]
+type = custom/script
+exec = ~/.config/polybar/scripts/time.sh
+interval = 1
+format = <label>
+label = %output%
+label-foreground = ${colors.cream}
+
+[module/date]
+type = custom/script
+exec = ~/.config/polybar/scripts/date.sh
+interval = 30
+format = <label>
+label = %output%
+label-foreground = ${colors.cream}
+click-left = setsid ~/.config/polybar/scripts/calendar_full.sh &
+
+[module/wifi]
+type = custom/script
+exec = ~/.config/polybar/scripts/wifi.sh
+; click-left scans and joins over wpa_cli; the PSK is typed into rofi.
+click-left = setsid ~/.config/polybar/scripts/wifi_menu.sh &
+interval = 5
+format = <label>
+label = %output%
+label-foreground = ${colors.cream}
+
+[module/bluetooth]
+type = custom/script
+exec = ~/.config/polybar/scripts/bluetooth.sh
+interval = 5
+format = <label>
+label = %output%
+label-foreground = ${colors.cream}
+click-left = setsid ~/.config/polybar/scripts/bluetooth_menu.sh &
+click-right = setsid ~/.config/polybar/scripts/bluetooth_menu.sh &
+
+[module/updates]
+type = custom/script
+exec = ~/.config/polybar/scripts/updates.sh
+interval = 900
+format = <label>
+format-prefix = "󰚰  "
+format-prefix-foreground = ${colors.gold}
+label = "%output%"
+label-foreground = ${colors.cream}
+click-left = setsid ~/.config/polybar/scripts/updates_menu.sh &
+
+[module/volume]
+type = custom/script
+exec = ~/.config/polybar/scripts/volume.sh
+tail = true
+format = <label>
+label = %output%
+click-left = pactl set-sink-mute @DEFAULT_SINK@ toggle &
+click-right = pactl set-source-mute @DEFAULT_SOURCE@ toggle & notify-send -a "Mic" "Microphone mute toggled" &
+scroll-up = ~/.config/polybar/scripts/volume_set.sh up &
+scroll-down = ~/.config/polybar/scripts/volume_set.sh down &
+

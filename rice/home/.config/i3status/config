@@ -1,0 +1,56 @@
+# i3status config — Gold & Lapis Lazuli (Egyptian) theme
+# see "man i3status" for documentation.
+
+general {
+        colors = true
+        interval = 5
+        color_good = "#D4AF37"
+        color_degraded = "#2AACB8"
+        color_bad = "#9C3B2E"
+}
+
+order += "wireless _first_"
+order += "ethernet _first_"
+order += "battery all"
+order += "disk /"
+order += "load"
+order += "memory"
+order += "tztime local"
+
+wireless _first_ {
+        format_up = "  %essid (%quality)"
+        format_down = "  down"
+}
+
+ethernet _first_ {
+        format_up = "  %ip (%speed)"
+        format_down = "  down"
+}
+
+battery all {
+        format = "%status %percentage"
+        format_down = ""
+        status_chr = " CHR"
+        status_bat = " BAT"
+        status_full = " FULL"
+        path = "/sys/class/power_supply/BAT%d/uevent"
+        low_threshold = 15
+}
+
+disk "/" {
+        format = "  %avail"
+}
+
+load {
+        format = "  %1min"
+}
+
+memory {
+        format = "  %used / %total"
+        threshold_degraded = "1G"
+        format_degraded = " MEMORY < %available"
+}
+
+tztime local {
+        format = "  %Y-%m-%d  %I:%M %p"
+}

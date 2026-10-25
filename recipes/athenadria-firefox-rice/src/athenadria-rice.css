@@ -1,0 +1,201 @@
+/* Athenadria - Firefox chrome in gold and lapis lazuli.
+ *
+ * THIS FILE IS THE SOURCE. A profile's chrome/userChrome.css is a one-line
+ * @import of this path, so editing here changes every profile at once and
+ * nothing has to be copied around. Firefox only reads it when
+ * toolkit.legacyUserProfileCustomizations.stylesheets is true - the seeder
+ * (athenadria-firefox-rice) sets that in each profile's user.js.
+ *
+ * The palette is the same nine colours as i3, polybar, rofi and alacritty.
+ * Keep them in step by hand: Firefox cannot read the generators' output.
+ */
+
+@namespace url("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul");
+
+:root {
+  --ath-bg-dark:     #081022;
+  --ath-bg:          #0E1E3D;
+  --ath-bg-light:    #1B3A6B;
+  --ath-gold:        #D4AF37;
+  --ath-gold-bright: #F2C744;
+  --ath-turquoise:   #2AACB8;
+  --ath-cream:       #EDE0C8;
+  --ath-cream-dim:   #8FA0BC;
+  --ath-red:         #9C3B2E;
+
+  /* Variables Firefox itself consumes. Setting these does most of the work
+   * and keeps the native widgets consistent; the rules further down are for
+   * the places Firefox does not route through a variable. */
+  --toolbar-bgcolor:        var(--ath-bg) !important;
+  --toolbar-color:          var(--ath-cream) !important;
+  --tab-selected-bgcolor:   var(--ath-bg-light) !important;
+  --tab-selected-textcolor: var(--ath-cream) !important;
+  --toolbarbutton-icon-fill: var(--ath-cream) !important;
+  --toolbarbutton-hover-background: var(--ath-bg-light) !important;
+  --toolbarbutton-active-background: var(--ath-bg-light) !important;
+  --lwt-toolbarbutton-icon-fill-attention: var(--ath-gold) !important;
+  --focus-outline-color:    var(--ath-gold) !important;
+  --urlbar-box-bgcolor:     var(--ath-bg-dark) !important;
+  --arrowpanel-background:  var(--ath-bg) !important;
+  --arrowpanel-color:       var(--ath-cream) !important;
+  --arrowpanel-border-color: var(--ath-bg-light) !important;
+  --panel-separator-color:  var(--ath-bg-light) !important;
+  --button-background-color: var(--ath-bg-light) !important;
+  --button-text-color:      var(--ath-cream) !important;
+}
+
+/* ---- the whole toolbar area ------------------------------------------- */
+
+#navigator-toolbox {
+  background-color: var(--ath-bg-dark) !important;
+  border-bottom: 1px solid var(--ath-gold) !important;
+}
+
+#TabsToolbar,
+#nav-bar,
+#PersonalToolbar {
+  background-color: var(--ath-bg-dark) !important;
+  color: var(--ath-cream) !important;
+  border: none !important;
+}
+
+#nav-bar {
+  box-shadow: none !important;
+}
+
+/* ---- tabs -------------------------------------------------------------- */
+
+.tabbrowser-tab {
+  color: var(--ath-cream-dim) !important;
+}
+
+.tab-background {
+  background: transparent !important;
+  border-radius: 4px 4px 0 0 !important;
+  margin-block: 2px 0 !important;
+}
+
+/* The selected tab is the one place gold is used as a block, not a line:
+ * it is the strongest signal in the window and earns the emphasis. */
+.tabbrowser-tab[selected] .tab-background {
+  background: var(--ath-bg-light) !important;
+  border-top: 2px solid var(--ath-gold) !important;
+  box-shadow: none !important;
+}
+
+.tabbrowser-tab[selected] .tab-label {
+  color: var(--ath-cream) !important;
+  font-weight: 600 !important;
+}
+
+.tabbrowser-tab:not([selected]):hover .tab-background {
+  background: var(--ath-bg) !important;
+}
+
+/* an unread//loading tab gets turquoise, matching polybar's accent */
+.tabbrowser-tab[busy] .tab-label {
+  color: var(--ath-turquoise) !important;
+}
+
+#tabbrowser-tabs {
+  --tab-line-color: var(--ath-gold) !important;
+}
+
+/* ---- the address bar --------------------------------------------------- */
+
+#urlbar-background,
+#searchbar {
+  background-color: var(--ath-bg) !important;
+  border: 1px solid var(--ath-bg-light) !important;
+  border-radius: 4px !important;
+}
+
+#urlbar[focused="true"] > #urlbar-background,
+#searchbar:focus-within {
+  border-color: var(--ath-gold) !important;
+  box-shadow: 0 0 0 1px var(--ath-gold) !important;
+}
+
+#urlbar-input,
+#searchbar .searchbar-textbox {
+  color: var(--ath-cream) !important;
+}
+
+/* the https padlock and identity block */
+#identity-box[pageproxystate="valid"] .identity-box-button {
+  color: var(--ath-turquoise) !important;
+}
+
+/* ---- the urlbar dropdown ----------------------------------------------- */
+
+.urlbarView {
+  background-color: var(--ath-bg) !important;
+  border-top: 1px solid var(--ath-bg-light) !important;
+}
+
+.urlbarView-row[selected],
+.urlbarView-row:hover {
+  background-color: var(--ath-bg-light) !important;
+}
+
+.urlbarView-title {
+  color: var(--ath-cream) !important;
+}
+
+.urlbarView-url,
+.urlbarView-title-separator {
+  color: var(--ath-turquoise) !important;
+}
+
+/* ---- menus and panels -------------------------------------------------- */
+
+menupopup,
+panel {
+  --panel-background: var(--ath-bg) !important;
+  --panel-color: var(--ath-cream) !important;
+  --panel-border-color: var(--ath-bg-light) !important;
+}
+
+menu:hover,
+menuitem:hover,
+.subviewbutton:hover,
+.panel-banner-item:hover {
+  background-color: var(--ath-bg-light) !important;
+}
+
+/* ---- bookmarks --------------------------------------------------------- */
+
+#PersonalToolbar .bookmark-item {
+  color: var(--ath-cream) !important;
+}
+
+#PersonalToolbar .bookmark-item:hover {
+  background-color: var(--ath-bg-light) !important;
+  border-radius: 3px !important;
+}
+
+/* ---- findbar and sidebar ----------------------------------------------- */
+
+findbar {
+  background-color: var(--ath-bg) !important;
+  color: var(--ath-cream) !important;
+  border-top: 1px solid var(--ath-gold) !important;
+}
+
+#sidebar-box,
+#sidebar-header {
+  background-color: var(--ath-bg-dark) !important;
+  color: var(--ath-cream) !important;
+}
+
+#sidebar-header {
+  border-bottom: 1px solid var(--ath-gold) !important;
+}
+
+/* ---- the gap behind the page ------------------------------------------- */
+
+#browser,
+#tabbrowser-tabbox,
+#appcontent {
+  background-color: var(--ath-bg-dark) !important;
+}

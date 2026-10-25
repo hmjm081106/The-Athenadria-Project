@@ -1,0 +1,183 @@
+#!/usr/bin/python3
+"""Point every Firefox profile at Athenadria's gold-and-lapis rice.
+
+Firefox has no system-wide userChrome.css. The stylesheet has to live inside
+each profile, so this seeds every profile with a ONE-LINE @import of the real
+stylesheet in /usr/share/athenadria/firefox/. That indirection is the point:
+the rice can then be changed in one place and every profile follows, instead
+of each profile carrying its own stale copy.
+
+It also sets toolkit.legacyUserProfileCustomizations.stylesheets, without
+which Firefox ignores userChrome.css entirely.
+
+Run it again after making a new profile. It is idempotent, and by default it
+REPLACES whatever userChrome.css it finds - that is the Athenadria default and
+it is what makes the rice reliable. Pass --keep-mine if you have hand-written
+a userChrome.css you want left alone.
+
+    athenadria-firefox-rice              seed every profile, replacing
+    athenadria-firefox-rice --keep-mine  leave a foreign userChrome.css alone
+    athenadria-firefox-rice --status     report, change nothing
+"""
+
+import argparse
+import configparser
+import os
+import sys
+
+SHARE = "/usr/share/athenadria/firefox"
+PREF = "toolkit.legacyUserProfileCustomizations.stylesheets"
+
+# Firefox moved to the XDG path; older installs still use ~/.mozilla. Both are
+# checked because a machine upgraded in place can legitimately have both, and
+# seeding only one leaves the rice half-applied with no error.
+ROOTS = [
+    os.path.expanduser("~/.config/mozilla/firefox"),
+    os.path.expanduser("~/.mozilla/firefox"),
+]
+
+SHEETS = {
+    "userChrome.css": "athenadria-rice.css",
+    "userContent.css": "athenadria-content.css",
+}
+
+# The marker is what makes "did we write this?" answerable later. Without it
+# the script could not tell its own one-liner from a file the user wrote, and
+# would have to either clobber user work or never update anything.
+MARKER = "/* athenadria-firefox-rice: generated, safe to delete */"
+
+
+def profiles(root):
+    """Yield absolute profile directories listed in root/profiles.ini."""
+    ini = os.path.join(root, "profiles.ini")
+    if not os.path.isfile(ini):
+        return
+    cp = configparser.ConfigParser()
+    # Firefox writes keys in mixed case and configparser lowercases by
+    # default, which would silently lose Path/IsRelative.
+    cp.optionxform = str
+    try:
+        cp.read(ini)
+    except configparser.Error as exc:
+        print(f"  ! cannot parse {ini}: {exc}", file=sys.stderr)
+        return
+    for sect in cp.sections():
+        if not sect.startswith("Profile"):
+            continue
+        path = cp[sect].get("Path")
+        if not path:
+            continue
+        relative = cp[sect].get("IsRelative", "1") == "1"
+        full = os.path.join(root, path) if relative else path
+        if os.path.isdir(full):
+            yield full
+
+
+def _seed_sheet(chrome_dir, name, target, keep_mine):
+    """Write the @import one-liner for one stylesheet. Returns a status word."""
+    dest = os.path.join(chrome_dir, name)
+    body = (
+        f'{MARKER}\n'
+        f'@import url("file://{SHARE}/{target}");\n'
+    )
+    if os.path.exists(dest):
+        with open(dest, encoding="utf-8", errors="replace") as fh:
+            current = fh.read()
+        if current == body:
+            return "already"
+        if MARKER not in current and keep_mine:
+            # Only under --keep-mine. The default is to replace: the rice is
+            # meant to be the system's look, and a half-applied rice that
+            # silently skipped a profile is worse than an overwrite the user
+            # asked for. A backup is left either way, so nothing is lost.
+            return "kept"
+        if MARKER not in current:
+            with open(dest + ".before-athenadria", "w", encoding="utf-8") as fh:
+                fh.write(current)
+    os.makedirs(chrome_dir, exist_ok=True)
+    with open(dest, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    return "written"
+
+
+def _seed_pref(profile):
+    """Ensure user.js turns legacy stylesheets on. Returns a status word."""
+    user_js = os.path.join(profile, "user.js")
+    line = f'user_pref("{PREF}", true);'
+    current = ""
+    if os.path.isfile(user_js):
+        with open(user_js, encoding="utf-8", errors="replace") as fh:
+            current = fh.read()
+        if line in current:
+            return "already"
+        if PREF in current:
+            # Present but set to something else - almost certainly false,
+            # which would make the whole rice a no-op. Replace it; the rice
+            # cannot work any other way.
+            current = "\n".join(l for l in current.splitlines()
+                                 if PREF not in l)
+            if current and not current.endswith("\n"):
+                current += "\n"
+    if current and not current.endswith("\n"):
+        current += "\n"
+    with open(user_js, "w", encoding="utf-8") as fh:
+        fh.write(current + f"{MARKER}\n{line}\n")
+    return "written"
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Apply the Athenadria rice to Firefox.")
+    ap.add_argument("--keep-mine", action="store_true",
+                    help="leave a userChrome.css this script did not write alone")
+    ap.add_argument("--status", action="store_true",
+                    help="report what would happen, change nothing")
+    args = ap.parse_args()
+
+    missing = [s for s in SHEETS.values()
+               if not os.path.isfile(os.path.join(SHARE, s))]
+    if missing:
+        print(f"athenadria-firefox-rice: missing from {SHARE}: "
+              f"{', '.join(missing)}", file=sys.stderr)
+        print("  the athenadria-firefox-rice package is not installed",
+              file=sys.stderr)
+        return 1
+
+    found = []
+    for root in ROOTS:
+        found.extend(profiles(root))
+    if not found:
+        print("no Firefox profile found - start Firefox once, then run this again")
+        return 1
+
+    problems = 0
+    for profile in found:
+        print(os.path.basename(profile))
+        if args.status:
+            chrome = os.path.join(profile, "chrome")
+            for name in SHEETS:
+                p = os.path.join(chrome, name)
+                print(f"  {name:16} {'present' if os.path.exists(p) else 'absent'}")
+            uj = os.path.join(profile, "user.js")
+            on = os.path.isfile(uj) and PREF in open(uj, encoding='utf-8',
+                                                     errors='replace').read()
+            print(f"  {PREF.split('.')[-1]:16} {'set' if on else 'not set'}")
+            continue
+
+        for name, target in SHEETS.items():
+            state = _seed_sheet(os.path.join(profile, "chrome"), name,
+                                target, args.keep_mine)
+            print(f"  {name:16} {state}")
+            if state == "kept":
+                print(f"    left your own {name} alone (--keep-mine)")
+                problems += 1
+
+        state = _seed_pref(profile)
+        print(f"  user.js          {state}")
+
+    if not args.status:
+        print("\nRestart Firefox for the rice to take effect.")
+    return 2 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

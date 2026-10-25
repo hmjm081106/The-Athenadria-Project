@@ -1,0 +1,69 @@
+# Gold & Lapis Lazuli (Egyptian) theme -- matches i3/polybar/rofi/picom/alacritty
+
+[global]
+    monitor = 0
+    follow = mouse
+
+    origin = top-right
+    offset = (16, 40)
+
+    width = (280, 400)
+    height = (0, 300)
+    padding = 12
+    horizontal_padding = 14
+    frame_width = 2
+    corner_radius = 6
+    gap_size = 8
+    separator_height = 2
+    separator_color = frame
+
+    font = JetBrainsMono Nerd Font 10
+    line_height = 2
+    markup = full
+    format = "<b>%s</b>\n%b"
+    alignment = left
+    vertical_alignment = center
+    ellipsize = end
+    show_age_threshold = 60
+    ignore_newline = no
+    stack_duplicates = true
+    hide_duplicate_count = false
+
+    icon_position = left
+    min_icon_size = 32
+    max_icon_size = 48
+    icon_theme = "Adwaita"
+    enable_recursive_icon_lookup = true
+    icon_path = ~/.local/share/icons/hicolor:/home/athenadriauser/.local/share/icons/hicolor:/usr/share/icons/AdwaitaLegacy:/usr/share/icons/hicolor:/usr/share/pixmaps
+
+    sort = yes
+    indicate_hidden = yes
+    transparency = 5
+    idle_threshold = 120
+    sticky_history = yes
+    history_length = 20
+
+    mouse_left_click = close_current
+    mouse_middle_click = close_all
+    mouse_right_click = context
+
+[gold_low]
+    msg_urgency = "low"
+    background = "#F0D28C"
+    foreground = "#5C6E8A"
+    frame_color = "#D9AF5C"
+    timeout = 5
+
+[gold_normal]
+    msg_urgency = "normal"
+    background = "#F7E7C1"
+    foreground = "#0E1E3D"
+    frame_color = "#1B3A6B"
+    timeout = 8
+
+[gold_critical]
+    msg_urgency = "critical"
+    background = "#F7E7C1"
+    foreground = "#0E1E3D"
+    frame_color = "#8B3226"
+    timeout = 0

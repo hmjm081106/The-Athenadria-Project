@@ -1,0 +1,42 @@
+# Gold & Lapis Lazuli (Egyptian) theme -- matches i3/polybar/rofi/picom
+
+[font]
+normal = { family = "JetBrainsMono Nerd Font", style = "Regular" }
+size = 10
+
+[colors.primary]
+background = "#081022"
+foreground = "#EDE0C8"
+
+[colors.cursor]
+text = "#081022"
+cursor = "#D4AF37"
+
+[colors.selection]
+text = "#EDE0C8"
+background = "#1B3A6B"
+
+[colors.normal]
+black   = "#0E1E3D"
+red     = "#9C3B2E"
+green   = "#6B8E4E"
+yellow  = "#D4AF37"
+blue    = "#26619C"
+magenta = "#8E5572"
+cyan    = "#2AACB8"
+white   = "#8FA0BC"
+
+[colors.bright]
+black   = "#1B3A6B"
+red     = "#C24B3B"
+green   = "#8FB768"
+yellow  = "#F2C744"
+blue    = "#4A8FD1"
+magenta = "#B378A0"
+cyan    = "#4FC7D1"
+white   = "#EDE0C8"
+
+[[keyboard.bindings]]
+key = "Return"
+mods = "Shift"
+chars = "\u001B\r"

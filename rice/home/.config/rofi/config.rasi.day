@@ -1,0 +1,90 @@
+/* Gold & Lapis Lazuli (Egyptian) rofi theme */
+
+configuration {
+    show-icons: true;
+    icon-theme: "AthenadriaLapis";
+}
+
+* {
+    bg-dark:     #F7E7C1f2;
+    bg:          #F0D28Cf2;
+    bg-light:    #D9AF5C;
+    gold:        #1B3A6B;
+    gold-bright: #2E6FBF;
+    turquoise:   #1E8B94;
+    cream:       #0E1E3D;
+    cream-dim:   #5C6E8A;
+
+    background-color: transparent;
+    text-color: @cream;
+    font: "JetBrainsMono Nerd Font 11";
+}
+
+window {
+    background-color: @bg-dark;
+    border: 2px;
+    border-color: @gold;
+    border-radius: 6px;
+    padding: 18px;
+    width: 640px;
+    location: center;
+}
+
+mainbox {
+    background-color: transparent;
+    children: [ inputbar, listview ];
+    spacing: 14px;
+}
+
+inputbar {
+    background-color: @bg;
+    text-color: @cream;
+    border: 0px 0px 2px 0px;
+    border-color: @gold;
+    padding: 10px 12px;
+    children: [ prompt, entry ];
+}
+
+prompt {
+    text-color: @gold-bright;
+    padding: 0px 8px 0px 0px;
+}
+
+entry {
+    placeholder: "Seek...";
+    placeholder-color: @cream-dim;
+    text-color: @cream;
+}
+
+listview {
+    background-color: transparent;
+    lines: 8;
+    spacing: 4px;
+    scrollbar: false;
+    fixed-height: false;
+}
+
+element {
+    background-color: transparent;
+    text-color: @cream-dim;
+    padding: 8px 10px;
+    border-radius: 4px;
+}
+
+element selected {
+    background-color: @bg-light;
+    text-color: @gold-bright;
+    border: 0px 0px 0px 3px;
+    border-color: @turquoise;
+}
+
+element-text {
+    background-color: transparent;
+    text-color: inherit;
+    vertical-align: 0.5;
+}
+
+element-icon {
+    size: 22px;
+    padding: 0px 10px 0px 0px;
+}

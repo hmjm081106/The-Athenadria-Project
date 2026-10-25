@@ -1,0 +1,37 @@
+/* Dropdown calendar theme - built on top of the main rofi theme, but
+   purpose-fit: no search bar, tight width, centered text. Kept as its own
+   file instead of CLI -theme-str overrides, which proved unreliable
+   depending on how the script was invoked. */
+
+@import "config.rasi"
+
+window {
+    location: 2;
+    anchor: 2;
+    x-offset: 0px;
+    y-offset: 30px;
+    width: 260px;
+    padding: 14px;
+}
+
+mainbox {
+    children: [ listview ];
+}
+
+listview {
+    lines: 7;
+    spacing: 2px;
+}
+
+element {
+    padding: 3px 6px;
+}
+
+element-text {
+    horizontal-align: 0.5;
+}
+
+element selected {
+    border: 0px 3px 0px 3px;
+    border-color: @turquoise;
+}

@@ -1,0 +1,26 @@
+[org/gtk/settings/file-chooser]
+window-position=(1353, 391)
+window-size=(1124, 822)
+date-format='regular'
+location-mode='path-bar'
+show-hidden=false
+show-size-column=true
+show-type-column=true
+sidebar-width=156
+sort-column='name'
+sort-directories-first=false
+sort-order='ascending'
+type-format='category'
+
+[com/jeffser/Alpaca]
+zoom=100
+selected-instance='202610082110194061988198bd724fed4125922230b496f6fb50'
+default-chat='202610240918322156660838abb6ed534a738241ff61e9d774fd'
+default-width=1300
+default-height=800
+maximized=false
+
+[org/gnome/Snapshot]
+window-width=800
+window-height=640
+is-maximized=false

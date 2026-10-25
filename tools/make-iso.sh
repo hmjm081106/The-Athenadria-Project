@@ -1,0 +1,285 @@
+#!/bin/bash
+# Build a bootable Athenadria ISO: a live system that carries its own
+# installer, its package cache and its recipe store.
+#
+#   sudo bash tools/make-iso.sh --dry-run      measure, build nothing
+#   sudo bash tools/make-iso.sh                build it
+#   sudo bash tools/make-iso.sh --out /path/athenadria.iso
+#
+# WHAT COMES OUT
+#
+# A hybrid ISO that boots on BIOS and UEFI. It holds a squashfs of this root
+# filesystem, so the installed-from medium is the system itself rather than a
+# reconstruction of it. Because /var/cache/minerva/packages and
+# /var/lib/minerva/recipes are inside that squashfs, a machine installed from
+# this ISO can reinstall and rebuild packages - which the USB install could
+# never do, and which transfer-to-disk.sh existed to work around.
+#
+# HOW THE LIVE BOOT WORKS
+#
+# dracut's dmsquash-live finds LiveOS/squashfs.img on the medium. A squashfs
+# whose root contains /usr is used directly as the read-only root with an
+# overlayfs on top (dmsquash-live-root.sh:352) - there is no nested ext4
+# rootfs.img, and this script must not create one.
+#
+# WHAT IS DELIBERATELY LEFT OUT, AND WHY
+#
+# An ISO is a thing you hand to another machine, so everything that
+# identifies or authenticates THIS machine is excluded:
+#
+#   ~/.ssh, /root/.ssh          the GitHub deploy key among them
+#   /etc/wireguard              the VPN's private keys
+#   /etc/NetworkManager/...     wifi pre-shared keys
+#   /etc/ssh/ssh_host_*         host keys must be unique per machine; shipping
+#                               them would give every install the same identity
+#   ~/.config/mozilla           cookies, saved logins, history
+#   /var/log, /var/tmp          this machine's history, not its configuration
+#
+# /home is excluded WHOLESALE and then rebuilt from rice/home/ - the snapshot
+# tools/export-home-rice.py makes, which is the HOME_SKELETON allowlist and
+# nothing else. That inverts the risk: instead of listing what to remove from
+# a home full of personal data and hoping the list is complete, only what is
+# named gets in.
+#
+# The upstream source tarballs are not carried. Reinstalling from the package
+# cache works with no network; BUILDING a recipe still fetches its source, so
+# a from-source rebuild on a fresh install needs one.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+WORK=/var/tmp/athenadria-iso
+OUT=""
+LABEL=ATHENADRIA
+DRY=0
+KEEP_SQUASH=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --work)  WORK="${2:?--work needs a path}"; shift 2 ;;
+        --out)   OUT="${2:?--out needs a path}"; shift 2 ;;
+        --label) LABEL="${2:?--label needs a value}"; shift 2 ;;
+        --dry-run) DRY=1; shift ;;
+        --keep-squashfs) KEEP_SQUASH=1; shift ;;
+        -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+        *) echo "unknown argument: $1" >&2; exit 1 ;;
+    esac
+done
+
+KVER="$(uname -r)"
+[ -n "$OUT" ] || OUT="$WORK/athenadria-${KVER}-$(date +%Y%m%d).iso"
+ISODIR="$WORK/iso"
+SQUASH="$ISODIR/LiveOS/squashfs.img"
+PF="$WORK/pseudo-files"
+
+step() { printf '\n=== %s ===\n' "$1"; }
+die()  { echo "make-iso: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "needs root: sudo bash $0"
+
+step "0. preflight"
+for t in mksquashfs dracut grub-mkrescue xorriso mformat; do
+    command -v "$t" >/dev/null || die "missing tool: $t"
+done
+# grub-mkrescue silently produces a BIOS-only ISO if the EFI target is absent,
+# and the failure only shows up on the machine you were trying to install.
+for d in /usr/lib/grub/x86_64-efi /usr/lib/grub/i386-pc; do
+    [ -d "$d" ] || die "missing grub target: $d (the ISO would not boot everywhere)"
+done
+KERNEL=""
+for cand in "/boot/athenadria/vmlinuz-${KVER}.efi" "/boot/athenadria/vmlinuz-${KVER}" \
+            "/boot/vmlinuz-${KVER}"; do
+    [ -f "$cand" ] && { KERNEL="$cand"; break; }
+done
+[ -n "$KERNEL" ] || die "no kernel image found for ${KVER}"
+[ -d "$REPO/rice/home" ] || die "rice/home is missing - run tools/export-home-rice.py --apply first"
+# staging-root is .gitignore'd, so a fresh clone does not have it. The repo
+# ships the script that builds it, and that script defaults to exactly this
+# directory, so generate it rather than making the ISO unbuildable from a
+# clean checkout.
+if [ ! -d "$REPO/live/staging-root" ]; then
+    echo "  live/staging-root absent; generating it"
+    ( cd "$REPO/live" && ./install-live-autostart.sh >/dev/null )
+    [ -d "$REPO/live/staging-root" ] || die "could not generate live/staging-root"
+fi
+echo "  repo     $REPO"
+echo "  kernel   $KERNEL"
+echo "  work     $WORK"
+echo "  output   $OUT"
+
+# The squashfs is written INTO $WORK, so $WORK must not be inside what is
+# being squashed, or the build feeds on itself. /var/tmp is excluded below,
+# which covers the default; anywhere else has to be checked.
+case "$WORK" in
+    /var/tmp/*|/tmp/*) ;;
+    *) echo "  NOTE: --work is outside /var/tmp; it is excluded explicitly" ;;
+esac
+
+avail=$(df --output=avail -BG "$(dirname "$WORK")" 2>/dev/null | tail -1 | tr -dc '0-9')
+echo "  free     ${avail}G where the work directory goes"
+[ "${avail:-0}" -ge 25 ] || die "need at least 25G free, have ${avail}G"
+
+step "1. what goes in"
+used=$(du -sxh / 2>/dev/null | cut -f1 || echo '?')
+echo "  root filesystem        $used (before compression, /home excluded)"
+echo "  package cache          $(du -sh /var/cache/minerva/packages 2>/dev/null | cut -f1)"
+echo "  recipe store           $(du -sh /var/lib/minerva/recipes 2>/dev/null | cut -f1)"
+echo "  home skeleton          $(find "$REPO/rice/home" -type f | wc -l) files from rice/home"
+echo "  installer              $(find "$REPO/live/staging-root" -type f -o -type l | wc -l) files from live/staging-root"
+
+if [ "$DRY" = 1 ]; then
+    echo
+    echo "dry run: nothing was built. Drop --dry-run to build."
+    exit 0
+fi
+
+mkdir -p "$ISODIR/LiveOS" "$ISODIR/boot/grub" "$WORK"
+
+step "2. the live initramfs"
+# --no-hostonly is the whole point: a host-only initramfs contains only the
+# drivers THIS machine needs, and the ISO is for other machines. Without it
+# the server boots to a dracut shell with no disk driver.
+if [ -f "$WORK/initramfs.img" ]; then
+    echo "  reusing $WORK/initramfs.img (delete it to rebuild)"
+else
+    dracut --force --no-hostonly --no-hostonly-cmdline \
+           --add "dmsquash-live" \
+           --add-drivers "squashfs overlay loop iso9660 usb_storage uas nvme sd_mod ahci" \
+           "$WORK/initramfs.img" "$KVER" 2>&1 | sed 's/^/  /'
+    [ -f "$WORK/initramfs.img" ] || die "dracut produced no initramfs"
+fi
+install -Dm644 "$WORK/initramfs.img" "$ISODIR/boot/initramfs.img"
+install -Dm644 "$KERNEL" "$ISODIR/boot/vmlinuz"
+echo "  kernel + initramfs staged ($(du -sh "$ISODIR/boot" | cut -f1))"
+
+step "3. the pseudo-file list"
+# Files that must exist in the live root but must NOT be created on this
+# running machine. /etc/athenadria/live-installer in particular ARMS the
+# autostart installer: writing it here would mean this laptop launches a disk
+# installer at its next boot. mksquashfs's pseudo definitions put the file in
+# the image only, which is why the whole live overlay is built this way.
+: > "$PF"
+# $1 = source dir, $2 = destination prefix in the image, $3/$4 = uid/gid.
+# Ownership is a parameter rather than something patched in afterwards: an
+# earlier version rewrote the uid with sed over the finished list, which is
+# the sort of thing that works until a path or a mode happens to look like
+# the pattern.
+emit_tree() {
+    local src="$1" dst="$2" uid="$3" gid="$4" rel path mode
+    # Parents first: a pseudo definition fails outright if its directory is
+    # not defined yet, which is how the first version of this died.
+    while IFS= read -r path; do
+        rel="${path#"$src"}"; rel="${rel#/}"
+        [ -z "$rel" ] && continue
+        printf '%s/%s d 755 %s %s\n' "$dst" "$rel" "$uid" "$gid" >> "$PF"
+    done < <(find "$src" -mindepth 1 -type d | sort)
+    while IFS= read -r path; do
+        rel="${path#"$src"}"; rel="${rel#/}"
+        if [ -L "$path" ]; then
+            printf '%s/%s s 777 %s %s %s\n' "$dst" "$rel" "$uid" "$gid" \
+                   "$(readlink "$path")" >> "$PF"
+        else
+            mode=$(stat -c %a "$path")
+            printf '%s/%s f %s %s %s cat %q\n' "$dst" "$rel" "$mode" \
+                   "$uid" "$gid" "$path" >> "$PF"
+        fi
+    done < <(find "$src" -mindepth 1 \( -type f -o -type l \) | sort)
+}
+
+# The installer, its unit and the marker that arms it: root's, like the rest
+# of /etc and /usr.
+emit_tree "$REPO/live/staging-root" "" 0 0
+# The desktop rice, owned by the user the installer creates - root-owned
+# config in a user's home means the live desktop cannot write its own state.
+printf '/home d 755 0 0\n' >> "$PF"
+printf '/home/athenadriauser d 755 1001 1001\n' >> "$PF"
+emit_tree "$REPO/rice/home" "/home/athenadriauser" 1001 1001
+echo "  $(wc -l < "$PF") pseudo definitions"
+
+step "4. squashfs"
+# zstd at 19: noticeably smaller than gzip and still fast to read at boot.
+# -b 1M trades a little memory for a better ratio on a multi-GB image.
+if [ "$KEEP_SQUASH" = 1 ] && [ -f "$SQUASH" ]; then
+    echo "  reusing $SQUASH (--keep-squashfs)"
+else
+    rm -f "$SQUASH"
+    mksquashfs / "$SQUASH" \
+        -comp zstd -Xcompression-level 19 -b 1M \
+        -noappend -no-recovery -wildcards -pf "$PF" \
+        -e \
+          proc sys dev run tmp mnt media lost+found \
+          home \
+          var/tmp var/log var/cache/minerva/sources sources \
+          var/lib/systemd/coredump \
+          'etc/ssh/ssh_host_*' etc/wireguard etc/NetworkManager/system-connections \
+          root/.ssh root/.gnupg 'root/.*history' \
+          "${WORK#/}" \
+        2>&1 | tail -6 | sed 's/^/  /'
+    [ -f "$SQUASH" ] || die "mksquashfs produced no image"
+fi
+echo "  squashfs $(du -sh "$SQUASH" | cut -f1)"
+
+step "5. prove the image before it is burned in"
+# A squashfs that dmsquash-live cannot use produces a dracut shell on the
+# target machine and nothing else. These are the three facts it depends on,
+# checked here where they can still be fixed.
+unsquashfs -l "$SQUASH" 2>/dev/null | grep -qx 'squashfs-root/usr' \
+    || die "the squashfs has no /usr - dmsquash-live would refuse it"
+unsquashfs -l "$SQUASH" 2>/dev/null | grep -qx 'squashfs-root/etc/athenadria/live-installer' \
+    || die "the live-installer marker is missing - the installer would not start"
+for leak in 'squashfs-root/home/athenadriauser/.ssh' \
+            'squashfs-root/etc/wireguard' \
+            'squashfs-root/home/athenadriauser/.config/mozilla'; do
+    if unsquashfs -l "$SQUASH" 2>/dev/null | grep -qx "$leak"; then
+        die "SECRET LEAKED INTO THE IMAGE: ${leak#squashfs-root}"
+    fi
+done
+echo "  /usr present, installer armed, no secret path present"
+
+step "6. grub"
+cat > "$ISODIR/boot/grub/grub.cfg" <<GRUBCFG
+# Athenadria live medium.
+#
+# root=live:CDLABEL=$LABEL is what dmsquash-live parses; the label here and
+# the -volid given to xorriso below MUST match, or the initramfs searches for
+# a medium that does not exist and drops to a shell.
+set default=0
+set timeout=10
+
+insmod all_video
+insmod gfxterm
+terminal_output gfxterm
+
+menuentry "Install Athenadria" {
+    linux /boot/vmlinuz root=live:CDLABEL=$LABEL rd.live.image quiet
+    initrd /boot/initramfs.img
+}
+
+menuentry "Install Athenadria (verbose, for when it will not boot)" {
+    linux /boot/vmlinuz root=live:CDLABEL=$LABEL rd.live.image rd.debug rd.shell
+    initrd /boot/initramfs.img
+}
+
+menuentry "Boot from the first hard disk" {
+    set root=(hd0)
+    chainloader +1
+}
+GRUBCFG
+echo "  grub.cfg written, label $LABEL"
+
+step "7. the ISO"
+rm -f "$OUT"
+grub-mkrescue -o "$OUT" "$ISODIR" --volid "$LABEL" 2>&1 | sed 's/^/  /'
+[ -f "$OUT" ] || die "grub-mkrescue produced no ISO"
+
+step "8. verify the ISO"
+vol=$(xorriso -indev "$OUT" -toc 2>/dev/null | sed -n 's/.*Volume id *: *.\(.*\).$/\1/p' | head -1)
+echo "  volume id    ${vol:-?}"
+[ "$vol" = "$LABEL" ] || die "volume id is '${vol}', not '$LABEL' - the live boot would not find the medium"
+# El Torito is the BIOS boot record; an EFI image also shows here. Both must
+# be present or the ISO boots on only half the machines it claims to.
+xorriso -indev "$OUT" -report_el_torito plain 2>&1 | sed -n '1,12p' | sed 's/^/  /'
+echo "  size         $(du -sh "$OUT" | cut -f1)"
+
+printf '\nDone: %s\n' "$OUT"
+printf 'Write it with:  dd if=%s of=/dev/sdX bs=4M status=progress oflag=sync\n' "$OUT"
+printf 'Check the target device name twice; dd does not ask.\n'

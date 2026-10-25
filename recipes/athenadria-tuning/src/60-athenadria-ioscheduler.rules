@@ -1,0 +1,23 @@
+# Athenadria: select the bfq I/O scheduler on real disks.
+#
+# This is the thing that used to need `sudo bash finish-athenadria.sh` after
+# every single boot. The scheduler lives in sysfs and sysfs does not persist,
+# so setting it by hand lasts exactly until the next reboot. A udev rule is
+# where that setting belongs: it fires for every disk, including one plugged
+# in later, with no login and no script.
+#
+# The ATTR{queue/scheduler}=="*bfq*" test is a GUARD, not decoration. If the
+# bfq module is not loaded yet, the kernel does not offer "bfq" and the
+# assignment below would fail; matching first means the rule does nothing
+# instead of erroring. athenadria-ioscheduler.service re-triggers these rules
+# once the module is definitely loaded, which closes that race.
+#
+# Only whole disks are matched. Partitions and device-mapper nodes have no
+# scheduler of their own - the queue belongs to the physical device, which on
+# this machine sits under LUKS and LVM.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="sd[a-z]", \
+    ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="nvme[0-9]*n[0-9]*", \
+    ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="mmcblk[0-9]*", \
+    ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"

@@ -1,0 +1,19 @@
+[Unit]
+Description=Athenadria: load bfq and apply it to every disk
+Documentation=man:udev(7)
+# Runs after the initial coldplug. At coldplug time the bfq module may not be
+# loaded yet, so the udev rule can legitimately have done nothing. Loading the
+# module and re-triggering the same rule makes the outcome independent of that
+# ordering - the rule stays the single place the policy is written down.
+After=systemd-udev-trigger.service
+Wants=systemd-udev-trigger.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe bfq
+ExecStart=/usr/bin/udevadm trigger --subsystem-match=block --action=change
+ExecStart=/usr/bin/udevadm settle
+
+[Install]
+WantedBy=multi-user.target

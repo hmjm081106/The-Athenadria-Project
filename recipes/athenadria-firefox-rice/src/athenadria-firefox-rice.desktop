@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Athenadria Firefox rice
+Comment=Point new Firefox profiles at the gold-and-lapis stylesheet
+# i3's config runs `dex --autostart --environment i3`, so this fires once per
+# login. It exists so a profile made AFTER the package was installed still
+# gets the rice without the user knowing the seeder exists. Seeding an
+# already-seeded profile is a no-op, so running it every login costs nothing.
+Exec=athenadria-firefox-rice
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -128,29 +128,25 @@ syntax file for reading pacman logs and legitimately belongs to vim.
 
 ## Deferred by the user, on purpose
 
-- **Alpaca does not open.** Reported 2026-10-24. The audit now exists
-  (`bin/athenadria-appcheck`) and **Alpaca passes all five of its layers**:
-  the command resolves, the interpreter exists, every top-level import
-  succeeds including `gi` and its own `alpaca` module with
-  `/usr/share/Alpaca` on the path, and the `alpaca.gresource` it loads is
-  present. So whatever stops it opening is **not a missing dependency** -
-  which rules out the three leads below, all of which were about exactly
-  that. The next step needs the program actually run and its error read;
-  that was not done because it means launching a window on the user's live
-  desktop. The leads, now largely eliminated:
-    - `pygobject` was upgraded to 3.58.1 in this same update run, and Alpaca
-      is a GTK4 Python application that goes through PyGObject.
-    - `alpaca-python-deps` is one of the ten packages loading icu's old
-      `.so.78` sonames, so it is already entangled with the icu work below.
-    - `webkitgtk` is in Alpaca's chain and is currently outdated
-      (2.54.1 -> 2.54.2).
+- **~~Alpaca does not open.~~ CLOSED 2026-10-24 - it opens.** This entry stood for a day
+  saying Alpaca would not open, written without the program ever having been
+  run, because running it meant putting a window on the user's live desktop. It was run on
+  2026-10-24, from the command line and then through `i3-msg exec alpaca`,
+  which is the same path rofi's drun uses. It starts in about 8 seconds and
+  draws its "Welcome to Alpaca" screen; a screenshot of the window confirmed
+  it, and the user confirmed it independently. Nothing was changed to fix it.
 
-  The *icons* added for Alpaca on 2026-10-23 touch no code and are an unlikely
-  cause, but they are the most recent Alpaca-adjacent change.
+  Two things are worth keeping from it. The first is that the audit was
+  RIGHT: it said the failure was not a missing dependency, and it was not a
+  missing dependency. The second is why it looked broken - **8 seconds with
+  no feedback**. i3 draws nothing while an application starts, and Alpaca's
+  `.desktop` sets `StartupNotify=true`, which i3 does not act on. An
+  application that takes that long to appear is indistinguishable from one
+  that never appears. If other applications get reported as "not opening",
+  time them before looking for a defect.
 
-  **The scope of the "full app audit" is not recorded anywhere** - not in this
-  repo and not in my notes. Ask the user what it covers rather than inventing
-  one.
+  The lesson is the one already in the register: an unrun program is not a
+  broken program, and the cost of running it was one window.
 
 ---
 

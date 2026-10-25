@@ -1,0 +1,35 @@
+conky.config = {
+    alignment = 'bottom_left',
+    gap_x = 20,
+    gap_y = 34,
+
+    own_window = true,
+    own_window_type = 'override',
+    own_window_transparent = false,
+    own_window_argb_visual = true,
+    own_window_argb_value = 210,
+    own_window_hints = 'undecorated,below,sticky,skip_taskbar,skip_pager',
+    own_window_class = 'ConkyKeybinds',
+
+    background = false,
+    double_buffer = true,
+    update_interval = 2,
+
+    minimum_width = 640,
+    maximum_width = 640,
+
+    use_xft = true,
+    font = 'JetBrainsMono Nerd Font:size=9',
+    draw_shades = false,
+    draw_outline = false,
+    draw_borders = false,
+
+    default_color = '0E1E3D',
+    own_window_colour = 'f7e7c1',
+};
+
+conky.text = [[
+${color 1B3A6B}${font JetBrainsMono Nerd Font:size=10}Egyptian i3 Keybindings${font}${color}
+${color D9AF5C}${hr 1}${color}
+${color 0E1E3D}${execpi 3600 ~/.config/i3/scripts/keybinds_help.py}
+]]

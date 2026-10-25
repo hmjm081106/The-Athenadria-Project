@@ -1,0 +1,43 @@
+name=athenadria-tuning
+version=1.0
+release=1
+summary="Boot-persistent system tuning: the bfq I/O scheduler, applied by udev"
+homepage=https://athenadria.local
+license="MIT"
+options=(local)
+
+# WHY THIS PACKAGE EXISTS
+#
+# `finish-athenadria.sh` had to be run with sudo after every single boot, and
+# of its seven steps only ONE was ever boot-volatile: selecting bfq. The
+# scheduler is a sysfs attribute, and sysfs is rebuilt from nothing on every
+# boot, so writing it by hand lasts until the next reboot and no longer. The
+# other six steps are idempotent and stay done.
+#
+# So the fix is not a better script - it is to stop using a script. udev is
+# where "every disk should use this scheduler" belongs. Once this package is
+# installed, finish-athenadria.sh is not needed at boot at all.
+#
+# Three files, each doing one job:
+#   modules-load.d  loads bfq, which the kernel has as =m, not builtin
+#   udev rule       applies it to every whole disk, now and on hotplug
+#   service         reloads + re-triggers, so the rule's effect does not
+#                   depend on whether the module beat coldplug
+_src=/var/lib/minerva/recipes/athenadria-tuning/src
+
+stage() {
+    install -Dm644 "$_src/athenadria-bfq.conf" \
+        "$STAGE/etc/modules-load.d/athenadria-bfq.conf"
+    install -Dm644 "$_src/60-athenadria-ioscheduler.rules" \
+        "$STAGE/etc/udev/rules.d/60-athenadria-ioscheduler.rules"
+    install -Dm644 "$_src/athenadria-ioscheduler.service" \
+        "$STAGE/etc/systemd/system/athenadria-ioscheduler.service"
+
+    # Ship the unit already enabled. This symlink is exactly what
+    # `systemctl enable` creates, and shipping it is how live/staging-root
+    # already enables athenadria-install.service - the installer has no
+    # chance to run systemctl inside a target root that is not booted.
+    install -d "$STAGE/etc/systemd/system/multi-user.target.wants"
+    ln -sf /etc/systemd/system/athenadria-ioscheduler.service \
+        "$STAGE/etc/systemd/system/multi-user.target.wants/athenadria-ioscheduler.service"
+}

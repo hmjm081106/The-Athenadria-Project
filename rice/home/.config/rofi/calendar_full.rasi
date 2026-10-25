@@ -1,0 +1,71 @@
+/* Fullscreen calendar. Builds on the main rofi theme so it follows the rice
+   (config.rasi has .day/.night variants), then overrides geometry and scale.
+
+   This is a DISPLAY, not a picker: rofi highlights the first row as "selected"
+   by default, which painted a band across the title. Every selected state is
+   flattened below so nothing looks pickable - INCLUDING the border. config.rasi
+   gives `element selected` a 3px turquoise left border, and because that rule
+   is more specific than a plain `element`, clearing the background and text
+   colour left the border behind: a teal bracket floating at the far left of
+   the title row, the full listview being as wide as the screen.
+
+   Row height comes from the THEME font, not from the markup, so a row carrying
+   size="xx-large" text is laid out at font-20 height and its descenders get
+   sliced off - the "p" in September lost its tail. The padding below buys the
+   extra height back for every row, which is also what stops the grid looking
+   cramped on a 16in screen. */
+
+@import "config.rasi"
+
+window {
+    fullscreen: true;
+    padding: 3em;
+    background-color: @bg-dark;
+}
+
+mainbox {
+    children: [ listview ];
+    background-color: transparent;
+}
+
+inputbar { enabled: false; }
+
+listview {
+    lines: 22;
+    columns: 1;
+    scrollbar: false;
+    dynamic: true;
+    background-color: transparent;
+}
+
+element {
+    /* 0.35em top and bottom: enough headroom for the xx-large title row,
+       which is 1.728x the theme font and would otherwise be clipped. */
+    padding: 0px 0em;
+    children: [ element-text ];
+    background-color: transparent;
+    border: 0px;
+    border-radius: 0px;
+}
+
+element selected,
+element selected normal,
+element selected active,
+element selected urgent,
+element normal,
+element active {
+    background-color: transparent;
+    text-color: inherit;
+    border: 0px;
+    border-radius: 0px;
+}
+
+element-text {
+    horizontal-align: 0.5;
+    background-color: transparent;
+    text-color: inherit;
+}
+
+/* the theme font is the TITLE size: rows are boxed to it, and the body
+   rows scale down from here (see calendar_full.py). */
+* { font: "JetBrains Mono 30"; }

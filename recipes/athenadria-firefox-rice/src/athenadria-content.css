@@ -1,0 +1,38 @@
+/* Athenadria - Firefox's own pages in gold and lapis.
+ *
+ * SCOPE IS DELIBERATE. Every rule here is inside an @-moz-document block
+ * restricted to about: and the new-tab page. userContent.css applies to
+ * WEBSITES as well, and a blanket "background: dark" rule there breaks real
+ * pages that set a colour for text but not for background. Nothing in this
+ * file is allowed to reach a site the user did not ask Athenadria to style.
+ *
+ * Companion to athenadria-rice.css, which does the browser chrome.
+ */
+
+@-moz-document url-prefix("about:blank"),
+               url-prefix("about:newtab"),
+               url-prefix("about:home"),
+               url-prefix("about:privatebrowsing") {
+  :root, body {
+    background-color: #081022 !important;
+    color: #EDE0C8 !important;
+  }
+}
+
+@-moz-document url-prefix("about:") {
+  /* The in-product pages (about:preferences, about:config, about:addons)
+   * follow the system GTK theme well enough, so this only fixes the two
+   * things that stay stubbornly light: the page backdrop and link colour. */
+  body {
+    background-color: #0E1E3D !important;
+    color: #EDE0C8 !important;
+  }
+
+  a, a:visited {
+    color: #2AACB8 !important;
+  }
+
+  a:hover {
+    color: #F2C744 !important;
+  }
+}

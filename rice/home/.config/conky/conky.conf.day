@@ -1,0 +1,42 @@
+conky.config = {
+    alignment = 'top_right',
+    gap_x = 20,
+    gap_y = 40,
+
+    own_window = true,
+    own_window_type = 'override',
+    own_window_transparent = false,
+    own_window_argb_visual = true,
+    own_window_argb_value = 190,
+    own_window_hints = 'undecorated,below,sticky,skip_taskbar,skip_pager',
+    own_window_class = 'Conky',
+
+    background = false,
+    double_buffer = true,
+    update_interval = 2,
+
+    minimum_width = 230,
+    maximum_width = 230,
+    default_bar_width = 170,
+    default_bar_height = 5,
+
+    use_xft = true,
+    font = 'JetBrainsMono Nerd Font:size=10',
+    draw_shades = false,
+    draw_outline = false,
+    draw_borders = false,
+
+    default_color = '0E1E3D',
+    own_window_colour = 'f7e7c1',
+};
+
+conky.text = [[
+${color 1B3A6B}${font JetBrainsMono Nerd Font:size=11}${alignc}SYSTEM${font}${color}
+${color D9AF5C}${hr 1}${color}
+${color 1B3A6B}󰻠 CPU${color 0E1E3D}${alignr}${cpu}%  ${execi 5 ~/.config/conky/scripts/cpu_temp_f.sh}°F
+${color 1B3A6B}${cpubar}${color}
+${color 1B3A6B}󰍛 RAM${color 0E1E3D}${alignr}${execi 5 ~/.config/conky/scripts/ram.sh}
+${color 1B3A6B}${membar}${color}
+${color 1B3A6B}󰥕 GPU${color 0E1E3D}${alignr}${execi 5 ~/.config/conky/scripts/gpu_util.sh}%  ${execi 5 ~/.config/conky/scripts/gpu_temp_f.sh}°F
+${color 1B3A6B}󰣤 VRAM${color 0E1E3D}${alignr}${execi 5 ~/.config/conky/scripts/vram.sh}
+]]

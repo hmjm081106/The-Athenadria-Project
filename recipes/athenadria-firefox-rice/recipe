@@ -1,0 +1,37 @@
+name=athenadria-firefox-rice
+version=1.0
+release=1
+summary="Firefox in gold and lapis: the chrome stylesheet and its profile seeder"
+homepage=https://athenadria.local
+license="MIT"
+options=(local)
+
+# Firefox has no system-wide userChrome.css - the stylesheet is only read from
+# inside a profile. So this package ships the real stylesheets to /usr/share
+# and a seeder that puts a ONE-LINE @import into each profile. The indirection
+# is the whole design: the rice lives in one place and every profile follows
+# it, instead of each profile holding a copy that goes stale the first time a
+# colour changes.
+#
+# Firefox also ignores userChrome.css unless
+# toolkit.legacyUserProfileCustomizations.stylesheets is true, so the seeder
+# writes that into each profile's user.js. Both halves are needed; neither
+# does anything alone.
+#
+# The seeder is NOT run from here. Package scripts run as root, and profiles
+# live in users' home directories - seeding from a root install would either
+# miss every profile or write root-owned files into a user's profile. It is
+# run per-user instead, from the i3 session, and by hand after making a new
+# profile.
+_src=/var/lib/minerva/recipes/athenadria-firefox-rice/src
+
+stage() {
+    install -Dm644 "$_src/athenadria-rice.css" \
+        "$STAGE/usr/share/athenadria/firefox/athenadria-rice.css"
+    install -Dm644 "$_src/athenadria-content.css" \
+        "$STAGE/usr/share/athenadria/firefox/athenadria-content.css"
+    install -Dm755 "$_src/athenadria-firefox-rice" \
+        "$STAGE/usr/local/bin/athenadria-firefox-rice"
+    install -Dm644 "$_src/athenadria-firefox-rice.desktop" \
+        "$STAGE/etc/xdg/autostart/athenadria-firefox-rice.desktop"
+}

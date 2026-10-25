@@ -130,6 +130,10 @@ ETC_NVIDIA = re.compile(r"nvidia", re.IGNORECASE)
 # Under the installing user's home. An allowlist, for the reason in the
 # docstring. These are the desktop and application configs that make the
 # system look and behave like Athenadria rather than like a bare i3.
+#
+# .config/OpenRGB was dropped on 2026-10-24 along with the openrgb package:
+# the RGB control is not wanted any more, and a config for software the
+# system no longer ships is just clutter on a new install.
 HOME_SKELETON = (
     ".config/i3",
     ".config/i3status",
@@ -147,7 +151,6 @@ HOME_SKELETON = (
     ".config/autostart",
     ".config/pcmanfm",
     ".config/libfm",
-    ".config/OpenRGB",
     ".config/dosbox",
     ".config/Cemu",
     ".config/atmosphere",
@@ -160,9 +163,14 @@ HOME_SKELETON = (
 # Never copied, even from inside an allowlisted directory. The rice tree
 # carries 23 of these: config.pre-nolock-20260927-165830 and friends, left by
 # edits that worked. They are this machine's history, not configuration.
+#
+# .log is here for the same reason, found when the rice was first exported to
+# the repository: .config/OpenRGB/logs/ holds this machine's run logs, which
+# are no more configuration than the .pre-* backups are, and have no business
+# on a freshly installed disk or in a git remote.
 SKELETON_EXCLUDE = re.compile(
     r"(\.bak[^/]*|\.pre-[^/]*|\.orig|\.rej|~|\.swp|"
-    r"\.root-version|\.old)$")
+    r"\.root-version|\.old|\.log)$")
 
 # Belt and braces over the allowlist. A hit refuses the install rather than
 # shipping it: the point of the allowlist is that a secret cannot reach the

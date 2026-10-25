@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=PipeWire (video only)
+Comment=Media daemon - built with no ALSA plugin, so it handles cameras only; PulseAudio keeps the audio devices
+Exec=/usr/bin/pipewire
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-Phase=Initialization
