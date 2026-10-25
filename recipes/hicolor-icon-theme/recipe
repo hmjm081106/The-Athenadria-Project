@@ -1,0 +1,46 @@
+name=hicolor-icon-theme
+version=0.18
+release=1
+summary="The fallback icon theme that every XDG icon lookup ends at"
+homepage=https://www.freedesktop.org/wiki/Software/icon-theme/
+license="GPL-2.0-or-later"
+
+sources=(https://icon-theme.freedesktop.org/releases/hicolor-icon-theme-${version}.tar.xz)
+sha256=(db0e50a80aa3bf64bb45cbca5cf9f75efd9348cf2ac690b907435238c3cf81d7)
+
+# WHY THIS EXISTS, AFTER THE FACT
+#
+# Athenadria shipped without it. /usr/share/icons/hicolor existed only because
+# alpaca happened to create it while installing its own icon, and it had no
+# index.theme - so it was a directory full of icons that was not a THEME.
+#
+# That is not cosmetic. hicolor is the theme the icon-theme spec requires every
+# other theme to fall back to, and GTK will not use a directory with no
+# index.theme. It reports
+#
+#   Could not find the icon 'X'. The 'hicolor' theme was not found either.
+#
+# and the lookup stops there. Every icon that lives only in hicolor is
+# invisible to every application. Athenadria's own mark is one of those: the
+# athenadria-icon package installs into hicolor precisely because every theme
+# inherits it, and the mark could not be resolved by AthenadriaGold or
+# AthenadriaLapis at all. Firefox showed a blank where the medallion should be.
+#
+# WHY UPSTREAM AND NOT A HAND-WRITTEN FILE
+#
+# A generated index.theme would have to list every size and context the spec
+# defines and stay correct as the spec grows. Upstream's IS that list, it is
+# the normative one, and it costs 30KB. A hand-rolled copy would be a slow
+# divergence from the standard it exists to implement.
+#
+# This package owns only index.theme and empty directories, so it does not
+# collide with athenadria-icon or alpaca, which own the icon FILES inside.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}
