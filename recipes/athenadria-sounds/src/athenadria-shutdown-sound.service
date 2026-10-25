@@ -1,0 +1,19 @@
+[Unit]
+Description=Athenadria shutdown sound
+# The sound plays from ExecStop, so this unit's job at boot is only to BE
+# started - that is what makes systemd stop it, and run ExecStop, when the
+# system goes down. A unit ordered Before=shutdown.target would also work,
+# but this pattern is the well-trodden one and needs no ordering guesswork.
+Documentation=man:systemd.service(5)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/bin/athenadria-shutdown-sound
+# The sound is ~12s. Without a timeout longer than that systemd would kill it
+# partway through and the shutdown sound would always be truncated.
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target

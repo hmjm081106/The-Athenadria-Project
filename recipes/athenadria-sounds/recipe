@@ -1,51 +1,65 @@
-name=athenadria-startup-sound
+name=athenadria-sounds
 version=1.0
 release=1
-summary="Athenadria's startup sound, and the autostart that plays it once"
+summary="Athenadria's startup and shutdown sounds, and what plays them"
 homepage=https://athenadria.local
 license="see src/SOURCE-NOTE - the audio is the user's own"
 options=(local)
 
-# THE AUDIO IS CONVERTED AT BUILD TIME, NOT SHIPPED AS-GIVEN.
+# ONE PACKAGE, TWO MECHANISMS, AND THE REASON THEY DIFFER
 #
-# Whatever lands in src/ - mp3, m4a, opus, a 44.1k mono wav - becomes one
-# canonical file: 48kHz 16-bit stereo PCM WAV. That is what paplay handles
-# without a decoder, which keeps the thing that runs at every login down to
-# "open file, write to sink" with nothing that can go wrong halfway.
+# The startup sound plays from /etc/xdg/autostart through `dex --autostart`,
+# inside the user's session, with paplay. The shutdown sound CANNOT work that
+# way: by the time the system is going down the session is being destroyed and
+# pipewire goes with it, and ALSA's "default" device here routes through
+# PulseAudio (50-pulseaudio.conf), so "default" points at something already
+# dead. The shutdown sound therefore runs from a system service and talks to
+# the card directly with plughw. Same package, because it is one feature;
+# different players, because the machine is in a different state.
 #
-# It is also peak-normalised to -3 dBFS, by measuring the source and
-# applying exact gain. A login sound is not something you
-# consent to each time it plays, so it must not be the loudest thing on the
-# machine; normalising here means the level does not depend on how the source
-# happened to be mastered.
-_src=/var/lib/minerva/recipes/athenadria-startup-sound/src
+# THE AUDIO IS CONVERTED AT BUILD TIME, NOT SHIPPED AS-GIVEN
+#
+# Whatever lands in src/ becomes one canonical file: 48kHz 16-bit stereo PCM
+# WAV. That is what paplay and aplay both handle with no decoder, which keeps
+# the thing that runs at login and at shutdown down to "open file, write to
+# device" with nothing that can fail halfway.
+_src=/var/lib/minerva/recipes/athenadria-sounds/src
 
-stage() {
-    # Exactly one source file, whatever its extension. Being explicit beats a
-    # glob that silently picks the first of two when someone adds a second.
-    local found
-    found=$(find "$_src" -maxdepth 1 -type f \
-                 \( -iname 'startup-source.*' \) | sort)
-    local count
-    count=$(printf '%s\n' "$found" | grep -c . || true)
-    if [ "$count" -eq 0 ]; then
-        echo "no src/startup-source.* - put the audio file there" >&2
-        return 1
+# Convert one source file into one canonical WAV.
+#   $1 the source path, $2 the destination path
+_make_sound() {
+    local found="$1" dest="$2"
+    local dur cut fade peak gain work
+
+    # TRIM TRAILING SILENCE. The supplied files are ~12s of audio followed by
+    # ~36s of digital silence, padding from whatever produced them. Shipping
+    # that tail would hold the audio device open for three quarters of a
+    # minute doing nothing - and at shutdown, systemd would wait for it.
+    # A file with no trailing silence is left alone.
+    dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$found")
+    cut=$(ffmpeg -nostdin -hide_banner -i "$found" \
+                 -af silencedetect=noise=-45dB:d=0.5 -f null /dev/null 2>&1 \
+          | sed -n 's/.*silence_start: \([0-9.]*\).*/\1/p' | tail -1)
+    work="${dest}.trim.wav"
+    if [ -n "$cut" ] && awk -v c="$cut" -v d="$dur" 'BEGIN{exit !(d-c > 1.0)}'; then
+        fade=$(awk -v c="$cut" 'BEGIN{ printf "%.3f", (c > 0.3 ? c - 0.3 : c) }')
+        echo "  $(basename "$dest"): trimming ${dur}s -> ${cut}s"
+        ffmpeg -nostdin -loglevel error -y -i "$found" -t "$cut" \
+               -af "afade=t=out:st=${fade}:d=0.3" "$work"
+        found="$work"
     fi
-    if [ "$count" -gt 1 ]; then
-        echo "more than one src/startup-source.*:" >&2
-        printf '  %s\n' $found >&2
-        return 1
-    fi
 
-    install -d "$STAGE/usr/share/athenadria/sounds"
-
-    # TWO PASSES, because one cannot do it. Measure the true peak, then apply
-    # exactly the gain that puts it at -3 dBFS. dynaudnorm was tried here
-    # first and is the wrong tool - it is a dynamics processor, not a
-    # normaliser: a -40 dBFS source came out at -32 dBFS, nowhere near the
-    # level this comment claimed. Measured, not assumed.
-    local peak gain
+    # PEAK NORMALISE TO -3 dBFS, in two passes: measure, then apply exactly
+    # the gain that lands it there. A login sound is not something the user
+    # consents to each time it plays, so it must not be the loudest thing on
+    # the machine, and the level must not depend on how the source happened
+    # to be mastered.
+    #
+    # dynaudnorm was tried here first and is the wrong tool - a dynamics
+    # processor is not a normaliser; a -40 dBFS source came out at -32.
+    # alimiter needs level=disabled too: its auto-level is ON by default and
+    # pushes the result back to full scale, undoing the gain just computed.
+    # Both were caught by measuring the output, not by reading the docs.
     peak=$(ffmpeg -nostdin -hide_banner -i "$found" -af volumedetect \
                   -f null /dev/null 2>&1 \
            | sed -n 's/.*max_volume: \(-\?[0-9.]*\) dB.*/\1/p' | tail -1)
@@ -54,16 +68,46 @@ stage() {
         return 1
     fi
     gain=$(awk -v p="$peak" 'BEGIN { printf "%.2f", -3.0 - p }')
-    echo "  source peak ${peak} dBFS, applying ${gain} dB"
+    echo "  $(basename "$dest"): peak ${peak} dBFS, applying ${gain} dB"
 
     ffmpeg -nostdin -loglevel error -y -i "$found" \
            -ac 2 -ar 48000 -sample_fmt s16 \
-           -af "volume=${gain}dB,alimiter=limit=0.708" \
-           "$STAGE/usr/share/athenadria/sounds/startup.wav"
-    chmod 644 "$STAGE/usr/share/athenadria/sounds/startup.wav"
+           -af "volume=${gain}dB,alimiter=limit=0.708:level=disabled" \
+           "$dest"
+    rm -f "$work"
+    chmod 644 "$dest"
+}
+
+stage() {
+    local which src found count
+    install -d "$STAGE/usr/share/athenadria/sounds"
+
+    for which in startup shutdown; do
+        # Exactly one source per sound, whatever the extension. Being strict
+        # beats a glob that silently picks the first of two.
+        found=$(find "$_src" -maxdepth 1 -type f -iname "${which}-source.*" | sort)
+        count=$(printf '%s\n' "$found" | grep -c . || true)
+        if [ "$count" -ne 1 ]; then
+            echo "expected exactly one src/${which}-source.*, found $count" >&2
+            return 1
+        fi
+        _make_sound "$found" "$STAGE/usr/share/athenadria/sounds/${which}.wav"
+    done
 
     install -Dm755 "$_src/athenadria-startup-sound" \
         "$STAGE/usr/local/bin/athenadria-startup-sound"
+    install -Dm755 "$_src/athenadria-shutdown-sound" \
+        "$STAGE/usr/local/bin/athenadria-shutdown-sound"
     install -Dm644 "$_src/athenadria-startup-sound.desktop" \
         "$STAGE/etc/xdg/autostart/athenadria-startup-sound.desktop"
+    install -Dm644 "$_src/athenadria-shutdown-sound.service" \
+        "$STAGE/usr/lib/systemd/system/athenadria-shutdown-sound.service"
+
+    # Ship it already enabled. The unit does nothing at boot but exist; being
+    # started is what makes systemd stop it - and run ExecStop - on the way
+    # down. A unit that has to be enabled by hand after install is a unit that
+    # silently does not work.
+    install -d "$STAGE/usr/lib/systemd/system/multi-user.target.wants"
+    ln -sf ../athenadria-shutdown-sound.service \
+        "$STAGE/usr/lib/systemd/system/multi-user.target.wants/athenadria-shutdown-sound.service"
 }

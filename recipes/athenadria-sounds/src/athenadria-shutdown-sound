@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Play Athenadria's shutdown sound, from systemd's ExecStop, as the system
+# goes down.
+#
+# WHY THIS DOES NOT USE paplay LIKE THE STARTUP SOUND DOES
+#
+# By the time the system is shutting down the user's session is being torn
+# down with it, and pipewire/pulseaudio go with the session. ALSA's "default"
+# device on this system routes through PulseAudio - /usr/share/alsa/alsa.conf.d
+# ships 50-pulseaudio.conf - so "default" at shutdown points at a server that
+# is already gone. The only thing still there is the card itself, so talk to
+# the hardware directly through plughw.
+#
+# plughw rather than hw: it resamples and reformats, so the file does not have
+# to match whatever the card natively accepts.
+set -uo pipefail
+
+SOUND=/usr/share/athenadria/sounds/shutdown.wav
+DISABLE=/etc/athenadria/no-shutdown-sound
+
+[ -e "$DISABLE" ] && exit 0
+[ -r "$SOUND" ]  || exit 0
+
+# Pick a playback device. HDMI outputs are listed first on this machine but
+# are almost never where the speakers are, so prefer anything that is not
+# HDMI and fall back to the first device only if nothing else exists.
+pick_device() {
+    local line card dev name
+    local fallback=""
+    while IFS= read -r line; do
+        [[ $line =~ ^card\ ([0-9]+):\ ([^ ]+).*device\ ([0-9]+):\ (.*) ]] || continue
+        card="${BASH_REMATCH[1]}"; name="${BASH_REMATCH[2]}"
+        dev="${BASH_REMATCH[3]}"
+        [ -z "$fallback" ] && fallback="plughw:${card},${dev}"
+        if [[ ! ${BASH_REMATCH[4]} =~ HDMI ]]; then
+            echo "plughw:${card},${dev}"
+            return 0
+        fi
+    done < <(aplay -l 2>/dev/null)
+    [ -n "$fallback" ] && echo "$fallback"
+}
+
+DEV="$(pick_device)"
+[ -n "$DEV" ] || exit 0
+
+# The session's audio server may not have released the card yet. Retry for a
+# few seconds rather than losing the sound to a transient EBUSY.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if aplay -q -D "$DEV" "$SOUND" 2>/dev/null; then
+        exit 0
+    fi
+    sleep 0.5
+done
+exit 0
