@@ -41,6 +41,26 @@ SHEETS = {
     "userContent.css": "athenadria-content.css",
 }
 
+# The rice follows the sun. apply_rice_variant.sh copies <file>.<mode> over
+# <file> for every config it manages, so each profile gets BOTH variants as
+# <sheet>.day / <sheet>.night and the switcher picks between them. Firefox
+# reads userChrome.css once at startup, so the switcher also restarts it.
+MODES = ("day", "night")
+
+# Which mode is live right now. apply_rice_variant.sh writes this last; before
+# the first switch of a session it may not exist, and night is the default the
+# rice was designed in.
+VARIANT_STAMP = os.path.expanduser("~/.cache/rice_variant")
+
+
+def current_mode():
+    try:
+        with open(VARIANT_STAMP, encoding="utf-8") as fh:
+            mode = fh.read().strip()
+    except OSError:
+        return "night"
+    return mode if mode in MODES else "night"
+
 # The marker is what makes "did we write this?" answerable later. Without it
 # the script could not tell its own one-liner from a file the user wrote, and
 # would have to either clobber user work or never update anything.
@@ -73,12 +93,18 @@ def profiles(root):
             yield full
 
 
-def _seed_sheet(chrome_dir, name, target, keep_mine):
-    """Write the @import one-liner for one stylesheet. Returns a status word."""
-    dest = os.path.join(chrome_dir, name)
+def _seed_sheet(chrome_dir, name, target, keep_mine, mode=None):
+    """Write the @import one-liner for one stylesheet. Returns a status word.
+
+    With `mode`, writes the variant file (userChrome.css.day) pointing at that
+    mode's stylesheet. Without it, writes the live file for the current mode.
+    """
+    suffix = f".{mode}" if mode else ""
+    sheet = f"{target}.{mode}" if mode else f"{target}.{current_mode()}"
+    dest = os.path.join(chrome_dir, name + suffix)
     body = (
         f'{MARKER}\n'
-        f'@import url("file://{SHARE}/{target}");\n'
+        f'@import url("file://{SHARE}/{sheet}");\n'
     )
     if os.path.exists(dest):
         with open(dest, encoding="utf-8", errors="replace") as fh:
@@ -133,8 +159,8 @@ def main():
                     help="report what would happen, change nothing")
     args = ap.parse_args()
 
-    missing = [s for s in SHEETS.values()
-               if not os.path.isfile(os.path.join(SHARE, s))]
+    missing = [f"{s}.{m}" for s in SHEETS.values() for m in MODES
+               if not os.path.isfile(os.path.join(SHARE, f"{s}.{m}"))]
     if missing:
         print(f"athenadria-firefox-rice: missing from {SHARE}: "
               f"{', '.join(missing)}", file=sys.stderr)
@@ -163,10 +189,14 @@ def main():
             print(f"  {PREF.split('.')[-1]:16} {'set' if on else 'not set'}")
             continue
 
+        chrome = os.path.join(profile, "chrome")
         for name, target in SHEETS.items():
-            state = _seed_sheet(os.path.join(profile, "chrome"), name,
-                                target, args.keep_mine)
-            print(f"  {name:16} {state}")
+            # the two variants the day/night switcher copies between
+            for mode in MODES:
+                _seed_sheet(chrome, name, target, keep_mine=False, mode=mode)
+            # and the one Firefox actually reads, for the mode that is live
+            state = _seed_sheet(chrome, name, target, args.keep_mine)
+            print(f"  {name:16} {state} ({current_mode()})")
             if state == "kept":
                 print(f"    left your own {name} alone (--keep-mine)")
                 problems += 1

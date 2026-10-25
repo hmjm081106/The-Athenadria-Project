@@ -23,14 +23,27 @@ FILES=(
     ~/.config/i3status/config
     ~/.config/alacritty/alacritty.toml
     ~/.config/dunst/dunstrc
-    ~/.config/mozilla/firefox/e59k0ido.default-release/chrome/userContent.css
-    ~/.config/mozilla/firefox/e59k0ido.default-release/chrome/userChrome.css
     ~/.config/gtk-3.0/gtk.css
     ~/.config/gtk-3.0/settings.ini
     ~/.config/btop/btop.conf
     ~/.config/conky/conky.conf
     ~/.config/conky/keybinds.conf
 )
+
+# Firefox profiles are discovered, never named. This list used to hardcode
+# e59k0ido.default-release, a profile that no longer exists - so for an
+# unknown stretch the browser was simply left out of every rice switch while
+# the script reported success. A glob cannot go stale that way. Both the XDG
+# path and the legacy ~/.mozilla one are searched, and a profile is only
+# added if athenadria-firefox-rice has actually seeded its variants.
+for _chrome in ~/.config/mozilla/firefox/*/chrome ~/.mozilla/firefox/*/chrome; do
+    [ -d "$_chrome" ] || continue
+    for _sheet in userChrome.css userContent.css; do
+        [ -f "$_chrome/$_sheet.day" ] || continue
+        [ -f "$_chrome/$_sheet.night" ] || continue
+        FILES+=("$_chrome/$_sheet")
+    done
+done
 
 for f in "${FILES[@]}"; do
     variant="${f}.${mode}"
@@ -94,8 +107,14 @@ if pgrep -x firefox-bin >/dev/null 2>&1; then
     fi
     # the profile lock outlives the process briefly; launching too early just
     # hands the arguments to the dying instance
+    # wait for every profile's lock, not one named profile's
     for _ in $(seq 1 20); do
-        [ -e "$HOME/.config/mozilla/firefox/e59k0ido.default-release/.parentlock" ] || break
+        _locked=""
+        for _lock in "$HOME"/.config/mozilla/firefox/*/.parentlock \
+                     "$HOME"/.mozilla/firefox/*/.parentlock; do
+            [ -e "$_lock" ] && _locked=yes
+        done
+        [ -n "$_locked" ] || break
         sleep 0.25
     done
     setsid /usr/local/bin/firefox >/dev/null 2>&1 &

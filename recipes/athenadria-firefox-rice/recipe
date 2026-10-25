@@ -1,6 +1,6 @@
 name=athenadria-firefox-rice
 version=1.0
-release=2
+release=3
 summary="Firefox in gold and lapis: the chrome stylesheet and its profile seeder"
 homepage=https://athenadria.local
 license="MIT"
@@ -26,10 +26,15 @@ options=(local)
 _src=/var/lib/minerva/recipes/athenadria-firefox-rice/src
 
 stage() {
-    install -Dm644 "$_src/athenadria-rice.css" \
-        "$STAGE/usr/share/athenadria/firefox/athenadria-rice.css"
-    install -Dm644 "$_src/athenadria-content.css" \
-        "$STAGE/usr/share/athenadria/firefox/athenadria-content.css"
+    # The stylesheets are generated, not shipped: one template per sheet and
+    # two palettes, so a rule added for night cannot go missing at dawn. This
+    # emits <sheet>.day, <sheet>.night and an unsuffixed night copy for any
+    # hand-written @import of the old path.
+    python3 "$_src/make-variants.py" "$_src" \
+        "$STAGE/usr/share/athenadria/firefox"
+    chmod 644 "$STAGE/usr/share/athenadria/firefox/"*.css \
+              "$STAGE/usr/share/athenadria/firefox/"*.css.day \
+              "$STAGE/usr/share/athenadria/firefox/"*.css.night
     install -Dm755 "$_src/athenadria-firefox-rice" \
         "$STAGE/usr/local/bin/athenadria-firefox-rice"
     install -Dm644 "$_src/athenadria-firefox-rice.desktop" \

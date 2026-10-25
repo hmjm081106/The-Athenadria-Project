@@ -14,8 +14,8 @@
                url-prefix("about:home"),
                url-prefix("about:privatebrowsing") {
   :root, body {
-    background-color: #081022 !important;
-    color: #EDE0C8 !important;
+    background-color: @BG_DARK@ !important;
+    color: @CREAM@ !important;
   }
 }
 
@@ -24,15 +24,15 @@
    * follow the system GTK theme well enough, so this only fixes the two
    * things that stay stubbornly light: the page backdrop and link colour. */
   body {
-    background-color: #0E1E3D !important;
-    color: #EDE0C8 !important;
+    background-color: @BG@ !important;
+    color: @CREAM@ !important;
   }
 
   a, a:visited {
-    color: #2AACB8 !important;
+    color: @TURQUOISE@ !important;
   }
 
   a:hover {
-    color: #F2C744 !important;
+    color: @GOLD_BRIGHT@ !important;
   }
 }

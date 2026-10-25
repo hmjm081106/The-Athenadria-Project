@@ -22,15 +22,15 @@
  */
 
 :root {
-  --ath-bg-dark:     #081022;
-  --ath-bg:          #0E1E3D;
-  --ath-bg-light:    #1B3A6B;
-  --ath-gold:        #D4AF37;
-  --ath-gold-bright: #F2C744;
-  --ath-turquoise:   #2AACB8;
-  --ath-cream:       #EDE0C8;
-  --ath-cream-dim:   #8FA0BC;
-  --ath-red:         #9C3B2E;
+  --ath-bg-dark:     @BG_DARK@;
+  --ath-bg:          @BG@;
+  --ath-bg-light:    @BG_LIGHT@;
+  --ath-gold:        @GOLD@;
+  --ath-gold-bright: @GOLD_BRIGHT@;
+  --ath-turquoise:   @TURQUOISE@;
+  --ath-cream:       @CREAM@;
+  --ath-cream-dim:   @CREAM_DIM@;
+  --ath-red:         @RED@;
 
   /* Variables Firefox itself consumes. Setting these does most of the work
    * and keeps the native widgets consistent; the rules further down are for
@@ -51,6 +51,7 @@
   --panel-separator-color:  var(--ath-bg-light) !important;
   --button-background-color: var(--ath-bg-light) !important;
   --button-text-color:      var(--ath-cream) !important;
+
 }
 
 /* ---- the whole toolbar area ------------------------------------------- */
@@ -112,6 +113,18 @@
 
 /* ---- the address bar --------------------------------------------------- */
 
+/* KNOWN GAP: the address bar's interior stays white in Firefox 158 and this
+ * rule does not change it. The BORDER below applies - that is how we know the
+ * selector matches and the element is reached - but nothing colours the field
+ * itself. Ruled out by measurement, do not retry these:
+ *   - --toolbar-field-background-color and friends set on :root  (inherited,
+ *     and #urlbar redefines them on itself, so they never reach it)
+ *   - the same variables set directly on #urlbar and #searchbar
+ *   - `background:` shorthand instead of `background-color:`, in case a
+ *     background-image was painting over it
+ * Whatever paints it is not reachable from this sheet by colour alone. The
+ * next thing to try is the Browser Toolbox on a live window to find the
+ * element that actually paints, rather than another guess. */
 #urlbar-background,
 #searchbar {
   background-color: var(--ath-bg) !important;
