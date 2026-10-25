@@ -172,8 +172,19 @@ step "2. the live initramfs"
 # run of this script left behind a 37MB image that dracut had refused to
 # finish, and the next run happily reused it - the existence of the file
 # said nothing about whether it could boot. Validate before trusting it.
+# No pipeline here, deliberately. `lsinitrd ... | grep -q` looks obvious and
+# is wrong under `set -o pipefail`: grep -q exits at the first match, lsinitrd
+# gets SIGPIPE, and the pipeline reports failure BECAUSE the string was found.
+# That is a race - it passed 60 consecutive runs here and still failed in the
+# real build - and it condemned a perfectly good initramfs twice. Read the
+# listing into a variable, ignore lsinitrd's exit status, and match in bash.
 live_hook_present() {
-    lsinitrd "$1" 2>/dev/null | grep -q 'dmsquash-live-root'
+    local listing
+    listing=$(lsinitrd "$1" 2>/dev/null) || true
+    case "$listing" in
+        *dmsquash-live-root*) return 0 ;;
+        *)                    return 1 ;;
+    esac
 }
 if [ -f "$WORK/initramfs.img" ] && live_hook_present "$WORK/initramfs.img"; then
     echo "  reusing $WORK/initramfs.img (delete it to rebuild)"
