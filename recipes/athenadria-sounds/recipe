@@ -1,6 +1,6 @@
 name=athenadria-sounds
 version=1.0
-release=1
+release=2
 summary="Athenadria's startup and shutdown sounds, and what plays them"
 homepage=https://athenadria.local
 license="see src/SOURCE-NOTE - the audio is the user's own"
@@ -23,10 +23,17 @@ options=(local)
 # WAV. That is what paplay and aplay both handle with no decoder, which keeps
 # the thing that runs at login and at shutdown down to "open file, write to
 # device" with nothing that can fail halfway.
+#
+# Three things happen on the way: trailing silence is trimmed, an audio loop
+# is reduced to one period, and the level is normalised. The loop step earns
+# its place the hard way - release 1 shipped sounds that played themselves
+# twice, because the supplied 12s of audio is the 6s sound twice over and
+# nothing in the build looked. See src/find-loop.py.
 _src=/var/lib/minerva/recipes/athenadria-sounds/src
 
 stage() {
     local which found count dur cut fade peak gain work dest
+    local period lfade loopw
     install -d "$STAGE/usr/share/athenadria/sounds"
 
     # Both sounds go through the same conversion. It is written out once, in
@@ -63,6 +70,36 @@ stage() {
             found="$work"
         fi
 
+        # KEEP ONE PERIOD OF A LOOP. The supplied audio is the sound played
+        # twice back to back - not padding this time but the recording
+        # itself, which is why trimming silence did not catch it and why the
+        # startup and shutdown sounds both played, stopped, played again and
+        # then stopped. find-loop.py reports the period of a file that is one
+        # sound repeated, and says nothing about a file that is not; what
+        # counts as a repeat, and the false positive it can make, are
+        # documented there rather than here.
+        #
+        # This runs AFTER the silence trim and not before, and that ordering
+        # is load-bearing: with 36s of digital silence still on the end, the
+        # overlap being correlated is silence against silence and no loop is
+        # found. Run on the trimmed audio it reports 6.000000s.
+        loopw="${dest}.loop.wav"
+        if [ -e "$_src/${which}-no-loop-trim" ]; then
+            echo "  ${which}: loop trim disabled by ${which}-no-loop-trim"
+        else
+            period=$(python3 -I "$_src/find-loop.py" "$found") || return 1
+            if [ -n "$period" ]; then
+                echo "  ${which}: audio repeats every ${period}s, keeping one period"
+                # A short fade at the cut. The loop point here is already at
+                # -60 dBFS so this changes nothing audible; it is insurance
+                # for a source whose loop point is not in a trough.
+                lfade=$(awk -v p="$period" 'BEGIN{ printf "%.3f", (p > 0.08 ? p - 0.08 : p) }')
+                ffmpeg -nostdin -loglevel error -y -i "$found" -t "$period" \
+                       -af "afade=t=out:st=${lfade}:d=0.08" "$loopw"
+                found="$loopw"
+            fi
+        fi
+
         # PEAK NORMALISE TO -3 dBFS, in two passes: measure, then apply
         # exactly the gain that lands it there. A login sound is not
         # something the user consents to each time it plays, so it must not
@@ -89,7 +126,7 @@ stage() {
                -ac 2 -ar 48000 -sample_fmt s16 \
                -af "volume=${gain}dB,alimiter=limit=0.708:level=disabled" \
                "$dest"
-        rm -f "$work"
+        rm -f "$work" "$loopw"
         chmod 644 "$dest"
     done
 

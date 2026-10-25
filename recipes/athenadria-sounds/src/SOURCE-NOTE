@@ -6,6 +6,14 @@ aac all decode on this system (checked, 2026-10-25). The build converts it to
 one canonical 48kHz 16-bit stereo WAV and peak-normalises it to -3 dBFS, so
 the source does not need preparing.
 
+The build also trims trailing silence, and reduces audio that is one sound
+repeated back to back to a single period - the files supplied for release 1
+were the 6s sound twice over, and release 1 shipped them that way, so both
+sounds played twice. If a sound is MEANT to repeat, or is a held tone that
+the detector mistakes for a loop, put an empty file named
+startup-no-loop-trim (or shutdown-no-loop-trim) in this directory and the
+loop step is skipped for that sound. See find-loop.py.
+
 Exactly one startup-source.* may be present. Two is an error rather than a
 guess about which was meant.
 
