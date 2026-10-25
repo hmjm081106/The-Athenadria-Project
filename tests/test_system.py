@@ -509,5 +509,152 @@ except S.SystemError_ as exc:
           "mount point" in str(exc), str(exc))
 f.close()
 
+print("\ntaking the NVIDIA driver back out of a target with no NVIDIA card")
+
+
+def nvidia_target(paths, extra_packages=()):
+    """A throwaway target whose athenadria-base owns `paths`.
+
+    Real files are written, because nvidia_userspace_plan reads them to find
+    out what soname each provides. They are not ELF, so elf.read finds no
+    soname and the linkage gate has nothing to flag - which is the right
+    shape for the pattern tests. The gate itself is tested separately, with a
+    record that names a soname directly.
+    """
+    tmp = tempfile.mkdtemp(prefix="ath-nvidia-")
+    dbdir = os.path.join(tmp, "var/lib/minerva/db/athenadria-base")
+    os.makedirs(dbdir)
+    with open(os.path.join(dbdir, "meta"), "w") as f:
+        f.write("name=athenadria-base\nversion=1.0\nrelease=1\n")
+    with open(os.path.join(dbdir, "files"), "w") as f:
+        for kind, path in paths:
+            f.write(f"{kind}\t-\t{path}\n")
+            if kind == "d":
+                continue
+            full = os.path.join(tmp, path.lstrip("/"))
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as g:
+                g.write("not an elf\n")
+    for name, records in extra_packages:
+        d = os.path.join(tmp, "var/lib/minerva/db", name)
+        os.makedirs(d)
+        with open(os.path.join(d, "meta"), "w") as f:
+            f.write(f"name={name}\nversion=1.0\nrelease=1\n")
+        with open(os.path.join(d, "files"), "w") as f:
+            for kind, path in records:
+                f.write(f"{kind}\t-\t{path}\n")
+    return tmp
+
+
+OWNED = [
+    ("f", "/usr/lib/libGLX_nvidia.so.0"),
+    ("f", "/usr/lib/libEGL_nvidia.so.0"),
+    ("f", "/usr/lib/libGLX_indirect.so.0"),
+    ("f", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"),
+    ("d", "/usr/share/glvnd/egl_vendor.d"),
+    ("d", "/usr/lib/nvidia"),
+    # Must all survive: libcuda and the CUDA maths libraries are linked by
+    # other packages, and nothing here carries the vendor's name.
+    ("f", "/usr/lib/libcuda.so.1"),
+    ("f", "/usr/lib/libnvJitLink.so.13"),
+    ("f", "/usr/lib/libcusolverMg.so"),
+    ("f", "/usr/lib/libGL.so.1"),
+]
+
+t = nvidia_target(OWNED)
+paths, blockers = S.nvidia_userspace_plan(t, ["amd"])
+check("the NVIDIA GLX vendor library is removed",
+      "/usr/lib/libGLX_nvidia.so.0" in paths)
+check("the NVIDIA EGL vendor library is removed",
+      "/usr/lib/libEGL_nvidia.so.0" in paths)
+check("libGLX_indirect goes too, though it has no vendor name",
+      "/usr/lib/libGLX_indirect.so.0" in paths)
+check("the NVIDIA glvnd json is removed",
+      "/usr/share/glvnd/egl_vendor.d/10_nvidia.json" in paths)
+check("the shared glvnd DIRECTORY is kept - mesa has a file in it",
+      "/usr/share/glvnd/egl_vendor.d" not in paths)
+check("a directory is never removed even when it is purely NVIDIA",
+      "/usr/lib/nvidia" not in paths)
+check("libcuda.so.1 is KEPT - blender and ollama link it",
+      "/usr/lib/libcuda.so.1" not in paths)
+check("libnvJitLink is KEPT - libcusolverMg links it",
+      "/usr/lib/libnvJitLink.so.13" not in paths)
+check("a generic library is untouched", "/usr/lib/libGL.so.1" not in paths)
+check("nothing blocks the narrow pattern", blockers == [], str(blockers))
+
+check("an NVIDIA target is left alone",
+      S.nvidia_userspace_plan(t, ["nvidia"]) == ([], []))
+check("a mixed target including nvidia is left alone",
+      S.nvidia_userspace_plan(t, ["amd", "nvidia"]) == ([], []))
+check("unknown hardware is left alone - the rule etc_sweep follows",
+      S.nvidia_userspace_plan(t, None) == ([], []))
+check("vendor case and spacing do not matter",
+      S.nvidia_userspace_plan(t, [" NVIDIA "]) == ([], []))
+
+print("\nthe prune writes both halves or neither")
+before = len(open(os.path.join(
+    t, "var/lib/minerva/db/athenadria-base/files")).read().splitlines())
+removed = S.prune_nvidia_userspace(t, ["amd"], dry_run=True)
+check("a dry run removes nothing", removed == 0)
+check("a dry run leaves the record alone",
+      len(open(os.path.join(
+          t, "var/lib/minerva/db/athenadria-base/files")).read().splitlines())
+      == before)
+
+removed = S.prune_nvidia_userspace(t, ["amd"], dry_run=False)
+check("the files are gone from disk",
+      not os.path.exists(os.path.join(t, "usr/lib/libGLX_nvidia.so.0")))
+check("the kept files are still there",
+      os.path.exists(os.path.join(t, "usr/lib/libcuda.so.1")))
+after = open(os.path.join(
+    t, "var/lib/minerva/db/athenadria-base/files")).read()
+check("the records went with them - verify would call them missing otherwise",
+      "libGLX_nvidia" not in after and "10_nvidia.json" not in after)
+check("the kept records survived", "/usr/lib/libcuda.so.1" in after)
+check("the directory records survived",
+      "/usr/lib/nvidia" in after and "/usr/share/glvnd/egl_vendor.d" in after)
+check("it reports what it removed", removed == len(paths), f"{removed} vs {len(paths)}")
+check("running it twice is harmless",
+      S.prune_nvidia_userspace(t, ["amd"], dry_run=False) == 0)
+shutil.rmtree(t)
+
+print("\nthe linkage gate refuses rather than breaking a consumer")
+# The fixture has to be REAL ELF on both sides: the gate reads each doomed
+# file for its SONAME and each other file for its DT_NEEDED, so a text file
+# named like a library proves nothing - the first version of this test used
+# one and reported no blockers against a target that plainly had one.
+#
+# So a library that really does carry a soname is copied in under an NVIDIA
+# name, and a binary that really does need that soname is copied in as
+# another package's file.
+LIB = "/usr/lib/libz.so.1"
+CONSUMER = "/usr/bin/git"
+if os.path.exists(LIB) and os.path.exists(CONSUMER):
+    t = nvidia_target([("f", "/usr/lib/libnvidia-pretend.so.1")],
+                      extra_packages=[("someconsumer", [("f", "/usr/bin/git")])])
+    shutil.copy2(os.path.realpath(LIB),
+                 os.path.join(t, "usr/lib/libnvidia-pretend.so.1"))
+    os.makedirs(os.path.join(t, "usr/bin"), exist_ok=True)
+    shutil.copy2(os.path.realpath(CONSUMER), os.path.join(t, "usr/bin/git"))
+
+    paths, blockers = S.nvidia_userspace_plan(t, ["amd"])
+    check("the doomed library is still selected",
+          "/usr/lib/libnvidia-pretend.so.1" in paths)
+    check("a consumer that links it is reported",
+          any(b[0] == "someconsumer" and b[2] == "libz.so.1"
+              for b in blockers), str(blockers[:3]))
+    try:
+        S.prune_nvidia_userspace(t, ["amd"], dry_run=False)
+        check("the prune refuses when a linkage would break", False)
+    except S.SystemError_ as exc:
+        check("the prune refuses when a linkage would break",
+              "would break" in str(exc), str(exc))
+    check("and it removed nothing on the way out",
+          os.path.exists(os.path.join(t, "usr/lib/libnvidia-pretend.so.1")))
+    check("and the record is untouched",
+          "/usr/lib/libnvidia-pretend.so.1" in open(os.path.join(
+              t, "var/lib/minerva/db/athenadria-base/files")).read())
+    shutil.rmtree(t)
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

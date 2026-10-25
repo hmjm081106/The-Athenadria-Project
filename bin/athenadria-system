@@ -152,6 +152,24 @@ def main():
             print(f"\n{len(excluded)} /etc file(s) deliberately NOT copied:")
             for path, why in excluded:
                 print(f"    {path}\n        {why}")
+        try:
+            nvidia, blockers = S.nvidia_userspace_plan(args.target,
+                                                       gpu_vendors)
+        except Exception as exc:                            # noqa: BLE001
+            nvidia, blockers = [], []
+            print(f"\ncould not read the target's package database: {exc}")
+        if nvidia:
+            print(f"\n{len(nvidia)} NVIDIA driver file(s) will be REMOVED "
+                  f"from athenadria-base")
+            print("  the target has no NVIDIA card, and a libGLX_nvidia that "
+                  "is present but\n  cannot talk to the X server is worse "
+                  "than one that is absent - glvnd\n  falls back when the "
+                  "vendor is missing and fails when it is unusable.")
+        if blockers:
+            print(f"\n{len(blockers)} recorded linkage(s) would break, so "
+                  f"--apply will REFUSE:")
+            for name, path, soname in blockers[:10]:
+                print(f"    {name}: {path} needs {soname}")
         if suspect:
             print(f"\nWARNING: {len(suspect)} file(s) in the home skeleton "
                   f"look like secrets.\n--apply will refuse. Run --audit.")
@@ -175,6 +193,18 @@ def main():
     print(f"writing the system identity into {args.target}\n")
     done = S.apply(actions, target=args.target, dry_run=False, say=print)
     print(f"\n{done} actions applied")
+
+    # After the copies, not before: this takes files back OUT of a package
+    # stage 2 installed, and it refuses rather than proceeding if anything in
+    # the target still links one of them.
+    try:
+        gone = S.prune_nvidia_userspace(args.target, gpu_vendors,
+                                        dry_run=False, say=print)
+    except S.SystemError_ as exc:
+        sys.exit(f"athenadria-system: {exc}")
+    if gone:
+        print(f"{gone} NVIDIA driver file(s) removed: the target has no "
+              f"NVIDIA card")
     print("\nroot and " + S.USERNAME + " are LOCKED. Stage 5 sets their "
           "passwords;\nuntil it runs there is no way to log in.")
     return 0

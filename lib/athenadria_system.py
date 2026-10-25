@@ -65,6 +65,7 @@ if REPO not in sys.path:
 
 import athenadria_disk as D  # noqa: E402
 from minerva import db as mdb  # noqa: E402
+from minerva import elf  # noqa: E402
 
 TARGET = "/mnt/athenadria"
 HOSTNAME = "athenadria"
@@ -127,6 +128,52 @@ ETC_NEVER = re.compile(
 # generic matches, which is why a plain name search is enough.
 ETC_NVIDIA = re.compile(r"nvidia", re.IGNORECASE)
 
+# The same decision, one layer down: the NVIDIA USERSPACE DRIVER, which is not
+# unowned /etc config but 195 files athenadria-base owns outright, 642 MiB of
+# them. ETC_NVIDIA stops the Vulkan ICD pointing at a driver that is not there;
+# this stops the driver itself travelling to a machine that has no NVIDIA card.
+#
+# It is not only waste. On 2026-10-25 Minecraft died on the AMD box with
+#
+#     X Error of failed request:  BadValue
+#     Major opcode of failed request:  151 (GLX)
+#     Minor opcode of failed request:  3 (X_GLXCreateContext)
+#
+# because Prism Launcher's "use discrete GPU" sets
+# __GLX_VENDOR_LIBRARY_NAME=nvidia, and libglvnd then loaded the leftover
+# libGLX_nvidia on a machine whose X server is modesetting. Reduced to a 50
+# line GLX program, the behaviour is:
+#
+#     (nothing set)                      OK, radeonsi
+#     __GLX_VENDOR_LIBRARY_NAME=nvidia   the error above
+#     __GLX_VENDOR_LIBRARY_NAME=bogus    OK, radeonsi
+#     __GLX_VENDOR_LIBRARY_NAME=mesa     OK, radeonsi
+#
+# The third line is the one that decides this. glvnd asked for a vendor that
+# does not exist and FELL BACK cleanly; it breaks only when the library is
+# present and cannot talk to the server. So these files are not a dormant
+# spare - they are the hazard, and a target without them is strictly safer
+# than a target with them.
+#
+# WHAT IS DELIBERATELY KEPT
+#
+#   libcuda.so.1 and the libcu*/libnv* CUDA MATH AND RUNTIME LIBRARIES stay.
+#   blender and ollama have a DT_NEEDED on libcuda.so.1, and base's own
+#   libcusolverMg.so has one on libnvJitLink.so.13 - a first version of this
+#   pattern also matched /lib/libnv*.so and would have removed that one out
+#   from under it. A library that is PRESENT but can never initialise means
+#   CUDA is unavailable, which blender and ollama both handle; a library that
+#   is MISSING is a hard loader failure and they would not start at all. So
+#   the pattern is the vendor's name and nothing cleverer, exactly as
+#   ETC_NVIDIA is, plus libGLX_indirect - which carries no vendor name but is
+#   a symlink to libGLX_nvidia and is the second route glvnd takes to it.
+#
+#   DIRECTORIES are never removed. /usr/share/glvnd/egl_vendor.d holds mesa's
+#   50_mesa.json beside NVIDIA's 10_nvidia.json, and an empty directory left
+#   behind costs nothing.
+NVIDIA_USERSPACE = re.compile(r"(nvidia|/lib/libGLX_indirect\.so)",
+                              re.IGNORECASE)
+
 # Under the installing user's home. An allowlist, for the reason in the
 # docstring. These are the desktop and application configs that make the
 # system look and behave like Athenadria rather than like a bare i3.
@@ -158,6 +205,40 @@ HOME_SKELETON = (
     ".config/mimeapps.list",
     ".bashrc",
     ".fehbg",
+    # The two launcher folders, named as FILES and not as directories on
+    # purpose. "vms" and "games/dos" as directory entries would sweep every
+    # ISO, qcow2 and installed game into the repository and the ISO image -
+    # tens of gigabytes of content that is the user's, not the system's. The
+    # document is the only part that belongs to Athenadria, and copying it
+    # creates its parent directory, which is what makes the folder appear on
+    # a fresh install. athenadria-qemu and athenadria-dos create the empty
+    # iso/ and disks/ subfolders themselves on first run, for the same
+    # reason: an empty directory cannot be carried by a file list.
+    "vms/README.txt",
+    "games/dos/HOW-TO-PLAY.txt",
+    # The Prism Launcher theme - and ONLY themes/. Its siblings under
+    # .local/share/PrismLauncher are accounts.json, which holds Microsoft
+    # auth tokens at mode 0600, and instances/, which is gigabytes of
+    # Minecraft. Neither belongs in a repository that is pushed to GitHub.
+    #
+    # This entry was missing while the theme was already committed under
+    # rice/home/, which was a quiet landmine: export-home-rice.py --apply
+    # rmtree's rice/home and rebuilds it from this list, so the next export
+    # would have deleted the theme from the repo and nothing would have said
+    # so.
+    #
+    # ONE VARIANT, ON PURPOSE. Everything in apply_rice_variant.sh's FILES
+    # list has a .day and a .night; this does not, and is deliberately absent
+    # from that list. Prism reads its theme once at startup, so a day/night
+    # swap would mean killing and relaunching the launcher - and unlike
+    # Firefox, which is restarted for exactly that reason, Prism may be
+    # sitting in front of a running game. A launcher whose colours never move
+    # is also simply easier to live with, which is the reason the user gave.
+    #
+    # prismlauncher.cfg is NOT carried: it is state, not configuration -
+    # window geometry, LastHostname, SelectedInstance - so on a fresh install
+    # the theme is present and has to be chosen once in Prism's settings.
+    ".local/share/PrismLauncher/themes",
 )
 
 # Never copied, even from inside an allowlisted directory. The rice tree
@@ -528,6 +609,129 @@ def home_actions(source_home, target_home=None, names=HOME_SKELETON):
                       why=f"create the home if the skeleton did not, and give "
                           f"it uid {USER_UID}, which the package files use"))
     return out
+
+
+def nvidia_userspace_plan(target=TARGET, gpu_vendors=None,
+                          pattern=NVIDIA_USERSPACE, package="athenadria-base"):
+    """The NVIDIA driver files to take back out of `target`, and what blocks it.
+
+    Returns (paths, blockers). `paths` is every file and symlink `package`
+    owns in the target whose name the pattern matches; directories are left
+    alone for the reason in NVIDIA_USERSPACE. `blockers` is a list of
+    (consumer, path, soname) for anything in the target that still has a
+    DT_NEEDED on a soname those files provide.
+
+    Both are empty when gpu_vendors says the target IS getting NVIDIA, or is
+    None - unknown hardware means everything travels, the same rule etc_sweep
+    follows, because shipping a redundant driver is recoverable and removing
+    the one the machine needs is a black screen.
+
+    The linkage check is done HERE, against the target, rather than trusted
+    from when this was written: the state that matters is the state when it
+    runs. A non-empty `blockers` means the pattern has grown to cover
+    something another package links, and the caller must refuse rather than
+    prune - that is not a hypothetical, it is how /usr/lib/libcusolverMg.so
+    needing libnvJitLink.so.13 was found.
+    """
+    if gpu_vendors is None or \
+            "nvidia" in {v.strip().lower() for v in gpu_vendors}:
+        return [], []
+
+    database = mdb.Database(target)
+    entry = database.get(package)
+    if entry is None:
+        return [], []
+
+    kinds = {path: kind for kind, _digest, path in entry.records}
+    doomed = sorted(p for p in entry.paths()
+                    if pattern.search(p) and kinds.get(p) != "d")
+    if not doomed:
+        return [], []
+
+    doomed_set = set(doomed)
+    sonames = set()
+    for rel in doomed:
+        full = os.path.join(target, rel.lstrip("/"))
+        if not os.path.isfile(full) or os.path.islink(full):
+            continue
+        try:
+            info = elf.read(full)
+        except Exception:                                   # noqa: BLE001
+            continue
+        if info and getattr(info, "soname", None):
+            sonames.add(info.soname)
+
+    blockers = []
+    for name in database.names():
+        other = database.get(name)
+        if other is None:
+            continue
+        for _digest, rel in other.files():
+            if rel in doomed_set:
+                continue
+            full = os.path.join(target, rel.lstrip("/"))
+            if not os.path.isfile(full):
+                continue
+            try:
+                info = elf.read(full)
+            except Exception:                               # noqa: BLE001
+                continue
+            if not info:
+                continue
+            for need in getattr(info, "needed", ()) or ():
+                if need in sonames:
+                    blockers.append((name, rel, need))
+    return doomed, blockers
+
+
+def prune_nvidia_userspace(target=TARGET, gpu_vendors=None, dry_run=True,
+                           say=None, package="athenadria-base"):
+    """Delete the NVIDIA driver files from `target` and forget them.
+
+    Both halves or neither. Deleting the files alone would leave 195 records
+    pointing at nothing, and `minerva verify` would call the fresh install
+    damaged for the rest of its life; forgetting the records alone would
+    leave the files unowned, and etc_sweep's sibling problem - an unowned
+    file nothing can account for - is exactly what this is meant to avoid.
+
+    The record is rewritten through db.record, which is the same call an
+    install goes through, rather than by editing the files list by hand.
+    """
+    say = say or (lambda *_a: None)
+    paths, blockers = nvidia_userspace_plan(target, gpu_vendors,
+                                            package=package)
+    if blockers:
+        shown = "\n".join(f"    {n}: {p} needs {s}" for n, p, s in blockers[:10])
+        raise SystemError_(
+            f"refusing to remove the NVIDIA driver: {len(blockers)} "
+            f"recorded linkage(s) would break\n{shown}")
+    if not paths:
+        return 0
+
+    if dry_run:
+        say(f"  would remove {len(paths)} NVIDIA driver file(s) from "
+            f"{package} and forget them")
+        return 0
+
+    removed = 0
+    for rel in paths:
+        full = os.path.join(target, rel.lstrip("/"))
+        try:
+            os.unlink(full)
+            removed += 1
+        except FileNotFoundError:
+            removed += 1          # already gone; the record still must go
+        except OSError as exc:
+            raise SystemError_(f"cannot remove {full}: {exc}") from exc
+
+    database = mdb.Database(target)
+    entry = database.get(package)
+    gone = set(paths)
+    kept = [r for r in entry.records if r[2] not in gone]
+    database.record(package, entry.meta, kept, entry.recipe)
+    say(f"  removed {removed} NVIDIA driver file(s); {package} now records "
+        f"{len(kept)} paths, was {len(entry.records)}")
+    return removed
 
 
 def plan(luks_uuid, root_uuid, esp_uuid, swap_uuid=None, source_root="/",
