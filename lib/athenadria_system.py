@@ -239,6 +239,19 @@ HOME_SKELETON = (
     # window geometry, LastHostname, SelectedInstance - so on a fresh install
     # the theme is present and has to be chosen once in Prism's settings.
     ".local/share/PrismLauncher/themes",
+    # Firefox wearing the Athenadria mark. An XDG user entry that overrides
+    # the athenadria-base one by desktop-file ID, so the owned system file
+    # stays pristine - see the comment in the file itself.
+    #
+    # The FILE, not .local/share/applications: that directory also holds
+    # mimeinfo.cache, which is generated, a userapp-Firefox-* entry GIO
+    # writes when you pick "open with", and a URL handler belonging to a tool
+    # that is not part of Athenadria. None of the three should reach an ISO.
+    #
+    # It was committed in b99ca29 and NOT on this list, which made it the
+    # same landmine as the Prism theme: the next export-home-rice.py --apply
+    # would have deleted it from the repository without a word.
+    ".local/share/applications/firefox.desktop",
 )
 
 # Never copied, even from inside an allowlisted directory. The rice tree
@@ -250,7 +263,7 @@ HOME_SKELETON = (
 # are no more configuration than the .pre-* backups are, and have no business
 # on a freshly installed disk or in a git remote.
 SKELETON_EXCLUDE = re.compile(
-    r"(\.bak[^/]*|\.pre-[^/]*|\.orig|\.rej|~|\.swp|"
+    r"(\.bak[^/]*|\.pre-[^/]*|\.before-[^/]*|\.orig|\.rej|~|\.swp|"
     r"\.root-version|\.old|\.log)$")
 
 # Belt and braces over the allowlist. A hit refuses the install rather than
