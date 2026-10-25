@@ -1,0 +1,32 @@
+# Athenadria: Firefox wearing the project's own mark.
+#
+# This is an OVERRIDE, not an edit. /usr/share/applications/firefox.desktop is
+# owned by athenadria-base, and editing an owned file makes it unowned content
+# that minerva will flag and the next upgrade will quietly revert. A user entry
+# with the same desktop-file ID takes precedence by XDG spec, so the system
+# file stays pristine and this one wins.
+#
+# Everything below is the system entry verbatim except Icon=. Keeping the
+# actions means the right-click "New Window" / "New Private Window" entries
+# still work - an override that dropped them would silently lose features.
+[Desktop Entry]
+Type=Application
+Name=Firefox
+GenericName=Web Browser
+Comment=Browse the World Wide Web
+Exec=/usr/local/bin/firefox %u
+Icon=athenadria
+Terminal=false
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=firefox
+StartupNotify=true
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=/usr/local/bin/firefox --new-window %u
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Exec=/usr/local/bin/firefox --private-window %u

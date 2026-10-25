@@ -113,19 +113,19 @@
 
 /* ---- the address bar --------------------------------------------------- */
 
-/* KNOWN GAP: the address bar's interior stays white in Firefox 158 and this
- * rule does not change it. The BORDER below applies - that is how we know the
- * selector matches and the element is reached - but nothing colours the field
- * itself. Ruled out by measurement, do not retry these:
- *   - --toolbar-field-background-color and friends set on :root  (inherited,
- *     and #urlbar redefines them on itself, so they never reach it)
- *   - the same variables set directly on #urlbar and #searchbar
- *   - `background:` shorthand instead of `background-color:`, in case a
- *     background-image was painting over it
- * Whatever paints it is not reachable from this sheet by colour alone. The
- * next thing to try is the Browser Toolbox on a live window to find the
- * element that actually paints, rather than another guess. */
+/* The address bar. In Firefox 158 the painted element is
+ *   <div class="urlbar-background"/>            (UrlbarInputBase.mjs:138)
+ * a CLASS - the old #urlbar-background ID is gone, so an ID rule matches
+ * nothing and the field stayed white. Firefox paints it with
+ *   .urlbar-background { background-color: var(--urlbar-background-color); }
+ * (urlbar.css:323), so an !important background-color on the same element
+ * wins outright and the variable chain does not matter.
+ *
+ * Both spellings are kept: the ID for older Firefox, the class for 158+.
+ * Neither harms the other, and the rice is meant to survive an upgrade in
+ * either direction. */
 #urlbar-background,
+#urlbar .urlbar-background,
 #searchbar {
   background-color: var(--ath-bg) !important;
   border: 1px solid var(--ath-bg-light) !important;
@@ -133,9 +133,35 @@
 }
 
 #urlbar[focused="true"] > #urlbar-background,
+#urlbar[focused="true"] > .urlbar-background,
 #searchbar:focus-within {
   border-color: var(--ath-gold) !important;
   box-shadow: 0 0 0 1px var(--ath-gold) !important;
+}
+
+/* The unified search button at the head of the address bar - the pale chip
+ * that otherwise sits in the middle of the lapis.
+ *
+ * <moz-button class="searchmode-switcher" type="muted">. Because it is
+ * `type="muted"` its surface comes from --button-background-color-MUTED
+ * (tokens-shared.css:790, light-dark(--color-gray-20, --color-gray-55)) -
+ * NOT --button-background-color, which is why setting that one on :root did
+ * nothing. The variable has to be set on the host, where it inherits across
+ * the shadow boundary.
+ *
+ * Measured, not guessed. Painting candidates one at a time showed:
+ *   ::part(button)                     reaches nothing from a user sheet
+ *   --button-background-color on host  no effect (wrong token for muted)
+ *   --button-background-color-muted    repainted all 203 chip pixels
+ * The host background below covers the thin border sliver the button's own
+ * box leaves uncovered. */
+.searchmode-switcher {
+  --button-background-color-muted:        var(--ath-bg-light) !important;
+  --button-background-color-muted-hover:  var(--ath-bg-light) !important;
+  --button-background-color-muted-active: var(--ath-bg-light) !important;
+  --button-text-color:                    var(--ath-cream) !important;
+  background: var(--ath-bg-light) !important;
+  border-radius: 4px !important;
 }
 
 #urlbar-input,
