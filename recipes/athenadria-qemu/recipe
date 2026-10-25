@@ -1,6 +1,6 @@
 name=athenadria-qemu
 version=1.0
-release=2
+release=3
 summary="Rofi launcher for QEMU, and its menu entry"
 homepage=https://athenadria.local
 license="MIT"
@@ -34,4 +34,10 @@ stage() {
     install -Dm755 "$_src/athenadria-qemu" "$STAGE/usr/local/bin/athenadria-qemu"
     install -Dm644 "$_src/athenadria-qemu.desktop" \
         "$STAGE/usr/share/applications/athenadria-qemu.desktop"
+    # Shipped as documentation, not written into a home: the launcher copies
+    # it to ~/vms/README.txt on first run, the same way athenadria-dos seeds
+    # its how-to. A package that installs into a home directory is a package
+    # that has guessed whose.
+    install -Dm644 "$_src/vms-readme.txt" \
+        "$STAGE/usr/share/doc/athenadria-qemu/README.txt"
 }

@@ -1,6 +1,6 @@
 name=athenadria-dos
 version=1.0
-release=1
+release=2
 summary="Rofi launcher for DOS games in DOSBox, and its menu entry"
 homepage=https://athenadria.local
 license="MIT"
@@ -23,10 +23,11 @@ options=(local)
 #
 # how-to-play.txt is shipped as documentation rather than written into
 # ~/games/dos by the package: a package that installs into a home directory
-# is a package that has guessed whose home. Copy it there if you want it
-# beside the games:
-#
-#     cp /usr/share/doc/athenadria-dos/how-to-play.txt ~/games/dos/
+# is a package that has guessed whose home. The LAUNCHER copies it to
+# ~/games/dos/HOW-TO-PLAY.txt on first run instead - it is already running as
+# the person whose home it is, so it has to guess nothing - and the
+# installer's HOME_SKELETON carries it for a fresh install. Release 1 left
+# this to be done by hand.
 #
 # Needs dosbox-staging installed to do anything; athenadria-dos says so
 # plainly rather than failing obscurely if it is not.

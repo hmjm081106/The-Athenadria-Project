@@ -47,6 +47,40 @@ SEARCH = ["~/vms", "~/vms/iso", "~/vms/disks", "~/VMs", "~/Downloads", "."]
 DISK_EXT = (".qcow2", ".img", ".raw", ".vmdk", ".vdi", ".qed")
 ISO_EXT = (".iso",)
 
+# The folders this launcher expects to exist, and the document that explains
+# them. Only the ones under ~/vms are created: ~/VMs, ~/Downloads and "."
+# are places images happen to be, not places Athenadria lays out.
+SKELETON = ["~/vms", "~/vms/iso", "~/vms/disks"]
+README = "/usr/share/doc/athenadria-qemu/README.txt"
+
+
+def make_skeleton():
+    """Create ~/vms/{iso,disks} and seed the README, once.
+
+    A package cannot install into a home directory - it would have to guess
+    whose - so the folders are made here, by something already running as the
+    person who owns them. The installer's HOME_SKELETON carries the README
+    for a fresh install, which is what makes ~/vms visible before this has
+    ever been run; this covers the folders being deleted later, and the empty
+    iso/ and disks/ subfolders, which no file list can carry.
+
+    Idempotent and never fatal: an existing README is never overwritten, and
+    a home that cannot be written to is a reason to carry on without the
+    folders, not to refuse to boot a machine.
+    """
+    for rel in SKELETON:
+        try:
+            os.makedirs(os.path.abspath(os.path.expanduser(rel)),
+                        exist_ok=True)
+        except OSError:
+            return
+    dest = os.path.abspath(os.path.expanduser("~/vms/README.txt"))
+    if not os.path.exists(dest) and os.path.isfile(README):
+        try:
+            shutil.copyfile(README, dest)
+        except OSError:
+            pass
+
 
 def find_images():
     """Every image under the search paths, newest first, de-duplicated."""
@@ -137,6 +171,7 @@ def main():
             args = args[1:]
         os.execvp(QEMU, [QEMU] + args)
 
+    make_skeleton()
     images = find_images()
     if not images:
         complain("No disk images or ISOs found in "

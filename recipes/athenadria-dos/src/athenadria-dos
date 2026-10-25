@@ -47,6 +47,7 @@ import sys
 
 DOSBOX = "dosbox"
 GAMES = "~/games/dos"
+HOW_TO = "/usr/share/doc/athenadria-dos/how-to-play.txt"
 EXEC_EXT = (".exe", ".com", ".bat")
 
 # Installers and configuration tools live in the same folder as the game and
@@ -58,6 +59,34 @@ SECONDARY = ("setup", "install", "config", "configur", "uninst", "readme")
 def games_root():
     """The folder holding one subdirectory per game."""
     return os.path.abspath(os.path.expanduser(GAMES))
+
+
+def make_skeleton():
+    """Create ~/games/dos and seed the how-to beside it, once.
+
+    A package cannot install into a home directory - it would have to guess
+    whose - so the folder is made here, by something already running as the
+    person who owns it. The installer's HOME_SKELETON carries the document
+    for a fresh install; this covers the folder being deleted later, and
+    covers the package being installed on a system that predates the
+    skeleton entry.
+
+    Idempotent and never fatal: an existing folder is left alone, an existing
+    HOW-TO-PLAY.txt is never overwritten - it may have been annotated - and a
+    home that cannot be written to is a reason to carry on without the
+    folder, not to refuse to launch a game.
+    """
+    root = games_root()
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:
+        return
+    dest = os.path.join(root, "HOW-TO-PLAY.txt")
+    if not os.path.exists(dest) and os.path.isfile(HOW_TO):
+        try:
+            shutil.copyfile(HOW_TO, dest)
+        except OSError:
+            pass
 
 
 def find_games():
@@ -185,6 +214,7 @@ def main():
         complain(f"{DOSBOX} is not installed")
         return 1
 
+    make_skeleton()
     root = games_root()
     games = find_games()
 
