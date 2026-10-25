@@ -171,12 +171,26 @@ step "2. the live initramfs"
 if [ -f "$WORK/initramfs.img" ]; then
     echo "  reusing $WORK/initramfs.img (delete it to rebuild)"
 else
+    # --add-drivers names some things this kernel has BUILT IN
+    # (CONFIG_SQUASHFS, ISO9660_FS, BLK_DEV_LOOP, USB_STORAGE and USB_UAS are
+    # all =y here, confirmed in /proc/filesystems). dracut ignores a driver it
+    # cannot find as a module, so listing them costs nothing and keeps the
+    # list correct for a kernel built with them as modules. Only overlay and
+    # nvme are actually =m and actually get copied in.
     dracut --force --no-hostonly --no-hostonly-cmdline \
            --add "dmsquash-live" \
            --add-drivers "squashfs overlay loop iso9660 usb_storage uas nvme sd_mod ahci" \
            "$WORK/initramfs.img" "$KVER" 2>&1 | sed 's/^/  /'
     [ -f "$WORK/initramfs.img" ] || die "dracut produced no initramfs"
 fi
+
+# Without this hook the initramfs cannot find a live medium at all and drops
+# to a dracut shell on the target machine. dracut reports success even when a
+# module it was asked for was skipped, so the presence of the module is
+# checked rather than dracut's exit status.
+lsinitrd "$WORK/initramfs.img" 2>/dev/null | grep -q 'dmsquash-live-root' \
+    || die "the initramfs has no dmsquash-live hook - it could not boot the ISO"
+echo "  dmsquash-live hook present"
 install -Dm644 "$WORK/initramfs.img" "$ISODIR/boot/initramfs.img"
 install -Dm644 "$KERNEL" "$ISODIR/boot/vmlinuz"
 echo "  kernel + initramfs staged ($(du -sh "$ISODIR/boot" | cut -f1))"
@@ -302,12 +316,26 @@ grub-mkrescue -o "$OUT" "$ISODIR" --volid "$LABEL" 2>&1 | sed 's/^/  /'
 [ -f "$OUT" ] || die "grub-mkrescue produced no ISO"
 
 step "8. verify the ISO"
-vol=$(xorriso -indev "$OUT" -toc 2>/dev/null | sed -n 's/.*Volume id *: *.\(.*\).$/\1/p' | head -1)
-echo "  volume id    ${vol:-?}"
-[ "$vol" = "$LABEL" ] || die "volume id is '${vol}', not '$LABEL' - the live boot would not find the medium"
-# El Torito is the BIOS boot record; an EFI image also shows here. Both must
-# be present or the ISO boots on only half the machines it claims to.
-xorriso -indev "$OUT" -report_el_torito plain 2>&1 | sed -n '1,12p' | sed 's/^/  /'
+# xorriso writes its report to STDERR, so 2>&1 is load-bearing: sending
+# stderr to /dev/null here parsed an empty volume id and aborted a finished
+# build. Found by assembling a miniature ISO and running this check against
+# it, which is the only reason it was not found after a 40-minute build.
+vol=$(xorriso -indev "$OUT" -toc 2>&1 \
+      | sed -n "s/.*Volume id *: *'\(.*\)'.*/\1/p" | head -1)
+echo "  volume id    ${vol:-<none>}"
+[ "$vol" = "$LABEL" ] || die "volume id is '${vol}', not '$LABEL' - dmsquash-live searches by CDLABEL and would find no medium"
+
+# Both boot platforms must be present. A BIOS-only ISO installs happily from
+# a legacy machine and then does nothing at all on a UEFI one, which is the
+# kind of failure that only shows up on the machine you were trying to
+# install - so it is asserted, not merely printed.
+torito=$(xorriso -indev "$OUT" -report_el_torito plain 2>&1 || true)
+printf '%s\n' "$torito" | sed -n '/El Torito images/,/^$/p' | sed 's/^/  /'
+printf '%s' "$torito" | grep -q 'El Torito boot img.*BIOS' \
+    || die "no BIOS boot image - this ISO would not boot a legacy machine"
+printf '%s' "$torito" | grep -q 'El Torito boot img.*UEFI' \
+    || die "no UEFI boot image - this ISO would not boot a modern machine"
+echo "  boot records BIOS and UEFI both present"
 echo "  size         $(du -sh "$OUT" | cut -f1)"
 
 printf '\nDone: %s\n' "$OUT"
