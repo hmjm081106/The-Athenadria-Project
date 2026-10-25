@@ -1,6 +1,6 @@
 name=athenadria-dos
 version=1.0
-release=2
+release=3
 summary="Rofi launcher for DOS games in DOSBox, and its menu entry"
 homepage=https://athenadria.local
 license="MIT"

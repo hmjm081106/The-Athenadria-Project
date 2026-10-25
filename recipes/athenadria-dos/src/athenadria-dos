@@ -41,6 +41,7 @@ its files and nothing here has to know about it.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -54,6 +55,14 @@ EXEC_EXT = (".exe", ".com", ".bat")
 # are almost never what someone picking from a menu wants, so they sort last
 # rather than being hidden - sometimes setup IS the thing you came for.
 SECONDARY = ("setup", "install", "config", "configur", "uninst", "readme")
+
+# A one or two letter stem must not match by being contained in the folder
+# name: "i" is inside "simcity2000".
+MIN_SUBSTRING = 3
+
+# Dropped when reducing a title to initials, so "Prince of Persia" offers
+# "pp" rather than "pop".
+JOINING_WORDS = {"of", "the", "and", "a", "an", "for", "in"}
 
 
 def games_root():
@@ -116,16 +125,71 @@ def squash(text):
     return "".join(c for c in text.lower() if c.isalnum())
 
 
+def initials(text):
+    """What an 8.3 filename is likely to have been squeezed down to.
+
+    A DOS executable gets eight characters, so a two-word title often
+    survives only as its initials with any digits kept whole: "SimCity 2000"
+    becomes "sc2000" and "Duke Nukem 3D" becomes "dn3d". Words are split on
+    whitespace, punctuation and CamelCase humps, joining words are dropped,
+    and digit runs are kept entire, because that is how a year or a version
+    number comes through the squeeze.
+    """
+    words = re.findall(r"[0-9]+|[A-Z]+(?![a-z])|[A-Z][a-z]*|[a-z]+", text)
+    out = []
+    for word in words:
+        if word.isdigit():
+            out.append(word)
+        elif word.lower() not in JOINING_WORDS:
+            out.append(word[0].lower())
+    return "".join(out)
+
+
 def rank_executables(game, exes):
-    """Most likely first: the one named after the game, then the rest, then
-    setup and friends."""
+    """Most likely first: the one named after the game, then the biggest,
+    then setup and friends.
+
+    THE NAME IS THE STRONGEST SIGNAL, but it is not always present. SimCity
+    2000's executable is SC2000.EXE, and "sc2000" is not inside
+    "simcity2000" in either direction, so the folder-name test on its own
+    ranked ATISET.EXE - a video card configuration tool - above the game.
+
+    Two additions fix that, and they agree with each other rather than
+    needing to be trusted separately:
+
+        the INITIALS test catches the 8.3 abbreviation head on, turning
+        "SimCity 2000" into "sc2000", which is exactly SC2000.EXE;
+
+        and SIZE breaks what is left, because a game is almost always the
+        biggest program in its own folder. Across the five installed here
+        that holds every time - DOOM.EXE at 709K against 65K for the next
+        one, PRINCE.EXE at 126K against 11K, OREGON.EXE at 79K against 17K.
+        SC2000.EXE at 1052K beats MUNGE.EXE at 1034K by under two percent,
+        which is too thin to lean on by itself; the initials test is what
+        actually decides that one, and size is the fallback behind it.
+
+    A stem shorter than MIN_SUBSTRING may not match by containment. "i" is
+    inside "simcity2000", so a stray I.EXE would otherwise have sorted above
+    everything - a fault that was in the first version of this function and
+    had simply not been met yet.
+    """
     wanted = squash(os.path.basename(game))
+    acronym = initials(os.path.basename(game))
+
+    def size_of(name):
+        try:
+            return os.path.getsize(os.path.join(game, name))
+        except OSError:
+            return 0
 
     def key(name):
         stem = squash(os.path.splitext(name)[0])
-        matches_game = not (stem == wanted or stem in wanted or wanted in stem)
+        named = (stem == wanted
+                 or (len(stem) >= MIN_SUBSTRING
+                     and (stem in wanted or wanted in stem))
+                 or (len(acronym) >= 2 and stem == acronym))
         secondary = any(stem.startswith(s) for s in SECONDARY)
-        return (secondary, matches_game, name.lower())
+        return (secondary, not named, -size_of(name), name.lower())
 
     return sorted(exes, key=key)
 
