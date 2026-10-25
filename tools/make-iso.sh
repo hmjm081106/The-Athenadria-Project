@@ -168,9 +168,20 @@ step "2. the live initramfs"
 # --no-hostonly is the whole point: a host-only initramfs contains only the
 # drivers THIS machine needs, and the ISO is for other machines. Without it
 # the server boots to a dracut shell with no disk driver.
-if [ -f "$WORK/initramfs.img" ]; then
+# A cached initramfs is only worth reusing if it is a GOOD one. The first
+# run of this script left behind a 37MB image that dracut had refused to
+# finish, and the next run happily reused it - the existence of the file
+# said nothing about whether it could boot. Validate before trusting it.
+live_hook_present() {
+    lsinitrd "$1" 2>/dev/null | grep -q 'dmsquash-live-root'
+}
+if [ -f "$WORK/initramfs.img" ] && live_hook_present "$WORK/initramfs.img"; then
     echo "  reusing $WORK/initramfs.img (delete it to rebuild)"
 else
+    if [ -f "$WORK/initramfs.img" ]; then
+        echo "  cached initramfs has no dmsquash-live hook - discarding it"
+        rm -f "$WORK/initramfs.img"
+    fi
     # --add-drivers names some things this kernel has BUILT IN
     # (CONFIG_SQUASHFS, ISO9660_FS, BLK_DEV_LOOP, USB_STORAGE and USB_UAS are
     # all =y here, confirmed in /proc/filesystems). dracut ignores a driver it
@@ -200,7 +211,7 @@ fi
 # to a dracut shell on the target machine. dracut reports success even when a
 # module it was asked for was skipped, so the presence of the module is
 # checked rather than dracut's exit status.
-lsinitrd "$WORK/initramfs.img" 2>/dev/null | grep -q 'dmsquash-live-root' \
+live_hook_present "$WORK/initramfs.img" \
     || die "the initramfs has no dmsquash-live hook - it could not boot the ISO"
 echo "  dmsquash-live hook present"
 install -Dm644 "$WORK/initramfs.img" "$ISODIR/boot/initramfs.img"
