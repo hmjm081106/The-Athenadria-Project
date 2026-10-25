@@ -300,14 +300,30 @@ step "5. prove the image before it is burned in"
 # A squashfs that dmsquash-live cannot use produces a dracut shell on the
 # target machine and nothing else. These are the three facts it depends on,
 # checked here where they can still be fixed.
-unsquashfs -l "$SQUASH" 2>/dev/null | grep -qx 'squashfs-root/usr' \
+# The listing is taken ONCE, to a file, and every check greps that file.
+#
+# `unsquashfs -l ... | grep -q ...` is wrong under `set -o pipefail`, and it
+# is how a perfectly good 15GB image was condemned with "the squashfs has no
+# /usr": grep -q exits at the first match, unsquashfs takes SIGPIPE, and the
+# pipeline reports failure BECAUSE the thing was found. The identical mistake
+# had already been fixed in the initramfs check above; these four were missed
+# because I fixed the instance in front of me instead of grepping for its
+# siblings. grep against a FILE has no producer to kill, so it cannot happen.
+#
+# Listing a multi-GB image is not cheap either, and this does it once rather
+# than five times.
+LIST="$WORK/squashfs.list"
+unsquashfs -l "$SQUASH" > "$LIST" 2>/dev/null || true
+[ -s "$LIST" ] || die "could not list $SQUASH - it is not a readable squashfs"
+
+grep -qx 'squashfs-root/usr' "$LIST" \
     || die "the squashfs has no /usr - dmsquash-live would refuse it"
-unsquashfs -l "$SQUASH" 2>/dev/null | grep -qx 'squashfs-root/etc/athenadria/live-installer' \
+grep -qx 'squashfs-root/etc/athenadria/live-installer' "$LIST" \
     || die "the live-installer marker is missing - the installer would not start"
 for leak in 'squashfs-root/home/athenadriauser/.ssh' \
             'squashfs-root/etc/wireguard' \
             'squashfs-root/home/athenadriauser/.config/mozilla'; do
-    if unsquashfs -l "$SQUASH" 2>/dev/null | grep -qx "$leak"; then
+    if grep -qx "$leak" "$LIST"; then
         die "SECRET LEAKED INTO THE IMAGE: ${leak#squashfs-root}"
     fi
 done
@@ -365,9 +381,14 @@ echo "  volume id    ${vol:-<none>}"
 # install - so it is asserted, not merely printed.
 torito=$(xorriso -indev "$OUT" -report_el_torito plain 2>&1 || true)
 printf '%s\n' "$torito" | sed -n '/El Torito images/,/^$/p' | sed 's/^/  /'
-printf '%s' "$torito" | grep -q 'El Torito boot img.*BIOS' \
+# Matched in bash rather than piped into grep -q, for the same reason as the
+# squashfs checks above: a pipeline under pipefail can fail because the match
+# was found.
+_re_bios='El Torito boot img.*BIOS'
+_re_uefi='El Torito boot img.*UEFI'
+[[ $torito =~ $_re_bios ]] \
     || die "no BIOS boot image - this ISO would not boot a legacy machine"
-printf '%s' "$torito" | grep -q 'El Torito boot img.*UEFI' \
+[[ $torito =~ $_re_uefi ]] \
     || die "no UEFI boot image - this ISO would not boot a modern machine"
 echo "  boot records BIOS and UEFI both present"
 echo "  size         $(du -sh "$OUT" | cut -f1)"
