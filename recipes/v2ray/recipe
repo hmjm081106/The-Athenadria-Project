@@ -1,0 +1,28 @@
+name=v2ray
+version=5.12.1
+release=1
+summary="V2Ray proxy platform (v2fly/v2ray-core); the IVPN daemon's V2Ray obfuscation backend"
+homepage=https://github.com/v2fly/v2ray-core
+license="MIT"
+
+sources=(https://github.com/v2fly/v2ray-core/archive/refs/tags/v${version}.tar.gz)
+sha256=(fa1845d42b46c6b5046a8f95d49cc7a9175e40efc5c13b95174b4c556567aca1)
+watch=index:https://github.com/v2fly/v2ray-core/releases
+
+# Pure Go, CGO off -> static, no RUNPATH. Version matches IVPN's own
+# build-v2ray.sh. The main package lives in ./main. The daemon exec's it from
+# /opt/ivpn/v2ray/; the ivpn package symlinks /usr/bin/v2ray into place there.
+build() {
+    cd v2ray-core-$version
+    export PATH=/opt/go/bin:$PATH
+    export GOPATH="$PWD/.gopath" GOCACHE="$PWD/.gocache" GOFLAGS=-mod=mod CGO_ENABLED=0
+    # Output goes to _out/, as in dnscrypt-proxy and obfs4proxy: if the tree
+    # ever grows a FOLDER named v2ray, `go build -o v2ray` would drop the
+    # binary inside it and stage() would fail.
+    go build -o _out/v2ray -trimpath -ldflags "-s -w" ./main
+}
+
+stage() {
+    cd v2ray-core-$version
+    install -Dm755 _out/v2ray "$STAGE/usr/bin/v2ray"
+}

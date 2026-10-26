@@ -1,0 +1,28 @@
+name=obfs4proxy
+version=0.0.14
+release=1
+summary="obfs4 pluggable transport (Yawning/obfs4); the IVPN daemon's obfs4 obfuscation backend"
+homepage=https://github.com/Yawning/obfs4
+license="BSD-2-Clause"
+
+# The GitHub tag carries an "obfs4proxy-" prefix; the tarball unpacks to
+# obfs4-obfs4proxy-<version>.
+sources=(https://github.com/Yawning/obfs4/archive/refs/tags/obfs4proxy-${version}.tar.gz)
+sha256=(a4b7520e732b0f168832f6f2fdf1be57f3e2cce0612e743d3f6b51341a740903)
+
+# Pure Go, CGO off -> static, no RUNPATH. Version matches IVPN's own
+# build-obfs4proxy.sh. The daemon exec's it from /opt/ivpn/obfsproxy/; the ivpn
+# package symlinks /usr/bin/obfs4proxy into place there.
+build() {
+    cd obfs4-obfs4proxy-$version
+    export PATH=/opt/go/bin:$PATH
+    export GOPATH="$PWD/.gopath" GOCACHE="$PWD/.gocache" GOFLAGS=-mod=mod CGO_ENABLED=0
+    # Output goes to _out/: the source tree has a FOLDER with the program's
+    # name, and `go build -o NAME` would drop the binary inside it.
+    go build -o _out/obfs4proxy -trimpath -ldflags "-s -w" ./obfs4proxy
+}
+
+stage() {
+    cd obfs4-obfs4proxy-$version
+    install -Dm755 _out/obfs4proxy "$STAGE/usr/bin/obfs4proxy"
+}

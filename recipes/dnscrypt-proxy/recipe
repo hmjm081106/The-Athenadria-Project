@@ -1,0 +1,29 @@
+name=dnscrypt-proxy
+version=2.1.14
+release=1
+summary="Encrypted-DNS proxy (DNSCrypt/DoH); the IVPN daemon's AntiTracker and custom-DNS backend"
+homepage=https://github.com/DNSCrypt/dnscrypt-proxy
+license="ISC"
+
+sources=(https://github.com/DNSCrypt/dnscrypt-proxy/archive/refs/tags/${version}.tar.gz)
+sha256=(495c4f494d40068e5e3ddcb8748d91b90e99f2516060e3b59520b9f3d6148a9e)
+watch=index:https://github.com/DNSCrypt/dnscrypt-proxy/releases
+
+# Pure Go, CGO off -> a static binary with no RUNPATH. Version matches what
+# IVPN's own daemon/References/Linux/scripts/build-dnscrypt-proxy.sh pins
+# (2.1.14), so the daemon's dnscrypt-proxy-template.toml is the one this build
+# was tested against. The IVPN daemon exec's it from /opt/ivpn/dnscrypt-proxy/;
+# the ivpn package symlinks /usr/bin/dnscrypt-proxy into place there.
+build() {
+    cd dnscrypt-proxy-$version
+    export PATH=/opt/go/bin:$PATH
+    export GOPATH="$PWD/.gopath" GOCACHE="$PWD/.gocache" GOFLAGS=-mod=mod CGO_ENABLED=0
+    # Output goes to _out/: the source tree has a FOLDER with the program's
+    # name, and `go build -o NAME` would drop the binary inside it.
+    go build -o _out/dnscrypt-proxy -trimpath -ldflags "-s -w" ./dnscrypt-proxy
+}
+
+stage() {
+    cd dnscrypt-proxy-$version
+    install -Dm755 _out/dnscrypt-proxy "$STAGE/usr/bin/dnscrypt-proxy"
+}
