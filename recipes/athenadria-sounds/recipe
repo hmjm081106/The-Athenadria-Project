@@ -1,6 +1,6 @@
 name=athenadria-sounds
 version=1.0
-release=2
+release=3
 summary="Athenadria's startup and shutdown sounds, and what plays them"
 homepage=https://athenadria.local
 license="see src/SOURCE-NOTE - the audio is the user's own"
@@ -29,11 +29,20 @@ options=(local)
 # its place the hard way - release 1 shipped sounds that played themselves
 # twice, because the supplied 12s of audio is the 6s sound twice over and
 # nothing in the build looked. See src/find-loop.py.
+#
+# A fourth step, OFF unless a sound opts in with a ${which}-keep-first-phrase
+# marker, cuts a sound back to its first phrase. release 2 removed the DIGITAL
+# repeat (6s sound shipped twice = 12s) but the remaining 6s is itself a ~2.7s
+# phrase played twice - similar, not identical, takes (they correlate 0.4-0.6,
+# far below find-loop's 0.999 bar, so find-loop correctly leaves them), which
+# the ear still hears as the sound playing twice. The marker is per sound
+# because "cut to the first phrase" is only right for a sound that IS one
+# phrase repeated; a genuinely two-part sound would lose its second half.
 _src=/var/lib/minerva/recipes/athenadria-sounds/src
 
 stage() {
     local which found count dur cut fade peak gain work dest
-    local period lfade loopw
+    local period lfade loopw pstart pfade phrasew
     install -d "$STAGE/usr/share/athenadria/sounds"
 
     # Both sounds go through the same conversion. It is written out once, in
@@ -126,7 +135,31 @@ stage() {
                -ac 2 -ar 48000 -sample_fmt s16 \
                -af "volume=${gain}dB,alimiter=limit=0.708:level=disabled" \
                "$dest"
-        rm -f "$work" "$loopw"
+
+        # KEEP ONLY THE FIRST PHRASE, opt-in per sound (see the header). Runs
+        # on the finished, normalised file so the -40 dBFS threshold means the
+        # same thing it did when the cut was chosen: the sound peaks at -3, and
+        # the gap between the two phrases drops to around -40. The first such
+        # gap is the end of the first phrase, so cut there - not inside a note.
+        # A short fade into the cut, and a guard that a gap was actually found
+        # so a one-phrase sound is never trimmed away to nothing.
+        if [ -e "$_src/${which}-keep-first-phrase" ]; then
+            pstart=$(ffmpeg -nostdin -hide_banner -i "$dest" \
+                            -af silencedetect=noise=-40dB:d=0.2 -f null /dev/null 2>&1 \
+                     | sed -n 's/.*silence_start: \([0-9.]*\).*/\1/p' | head -1)
+            if [ -n "$pstart" ] && awk -v p="$pstart" 'BEGIN{exit !(p > 0.5)}'; then
+                pfade=$(awk -v p="$pstart" 'BEGIN{ printf "%.3f", (p > 0.12 ? p - 0.12 : p) }')
+                phrasew="${dest}.phrase.wav"
+                echo "  ${which}: keeping first phrase, 0-${pstart}s"
+                ffmpeg -nostdin -loglevel error -y -i "$dest" -t "$pstart" \
+                       -af "afade=t=out:st=${pfade}:d=0.12" "$phrasew"
+                mv -f "$phrasew" "$dest"
+            else
+                echo "  ${which}: keep-first-phrase set but found no phrase gap; left whole" >&2
+            fi
+        fi
+
+        rm -f "$work" "$loopw" "${dest}.phrase.wav"
         chmod 644 "$dest"
     done
 
