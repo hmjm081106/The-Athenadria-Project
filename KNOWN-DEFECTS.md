@@ -431,19 +431,19 @@ restarted onto it, `minerva verify` clean (336 / 0).
 
 ## The app menu and its icons
 
-- **OPEN, fix built, NOT yet installed** Htop, QEMU and WiiUDownloader showed
-  stock icons. `athenadria-rice` 1.0-4 adds their recoloured icons to both
-  themes and teaches `make_rice_icons.py` where WiiUDownloader's art is.
-  Leaves this file when the package is installed and the menu screenshotted.
-  After install, WiiUDownloader's hand-made .desktop must name its icon
-  `io.github.xpl0itu.wiiudownloader` instead of an absolute SVG path.
+- **FIXED JD 2461339** Htop, QEMU and WiiUDownloader showed stock icons.
+  `athenadria-rice` 1.0-4 adds their recoloured icons to both themes and
+  teaches `make_rice_icons.py` where WiiUDownloader's art is; its hand-made
+  .desktop now names the icon instead of an absolute SVG path. Installed,
+  verify 336/0, all 35 menu entries screenshotted in rice colours, day and
+  night.
 - **OPEN, not understood** rofi does not use icons from
   `~/.local/share/icons/hicolor` for htop and qemu, although the files exist,
   the directory has a valid index.theme and an up-to-date cache. The switcher
   copies recoloured icons there for exactly this purpose, so whatever else
   relies on that path may be silently stock too. Worked around by putting
   icons in the system themes; the cause is unknown.
-- **OPEN** btop and Audacity are recoloured but nearly invisible on the night
+- **OPEN** btop, Audacity and Timeshift are recoloured but nearly invisible on the night
   tiles: their art is dark, the ramp maps dark to deep lapis, and the tile is
   deep lapis. A contrast floor in `make_rice_icons.py` would fix every such
   icon at once.
