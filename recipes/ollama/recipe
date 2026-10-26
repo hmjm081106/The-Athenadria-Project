@@ -1,141 +1,167 @@
 name=ollama
-version=0.35.1
+version=0.40.11
 release=1
-summary="Local LLM runtime: the ollama server and CLI, with a CUDA backend for this machine's RTX 5060"
+summary="Local LLM runtime: the ollama server and CLI (CUDA on an NVIDIA box, CPU-only otherwise)"
 homepage=https://ollama.com
 license="MIT"
 watch=github:ollama/ollama
 
+# ONE RECIPE, TWO MACHINES
+#
+# This recipe is shared by the whole Athenadria repo, which runs on more than
+# one computer: a box with an NVIDIA RTX 5060, and an AMD Ryzen/Vega box with
+# no NVIDIA card at all. A CUDA build is right on the first and useless on the
+# second - it would pull ~1GB of CUDA toolkit and compile a GPU backend the
+# hardware cannot load.
+#
+# Minerva reads a recipe by SOURCING it in bash (see recipe.py: _load, and
+# recipe.run which does `. recipe; <phase>` before every phase), so the block
+# below runs both when the metadata is read AND inside build()/stage(). That
+# lets one detection decide, per machine: whether the CUDA toolkit is even
+# listed as a source to fetch, and whether the CUDA backend is compiled. An
+# NVIDIA box builds CUDA; anything else builds CPU-only.
+#
+# The block is deliberately safe under `set -eu` and `set -euo pipefail` (the
+# two modes Minerva sources under): every probe sits inside an `if` condition,
+# where a non-zero exit is not fatal, and no unset variable is read. Force the
+# choice with OLLAMA_GPU=cuda or OLLAMA_GPU=cpu if detection is ever wrong.
+_gpu="${OLLAMA_GPU:-auto}"
+if [ "$_gpu" = auto ]; then
+    if command -v nvidia-smi >/dev/null 2>&1 \
+       || [ -e /dev/nvidia0 ] \
+       || { command -v lspci >/dev/null 2>&1 && lspci 2>/dev/null | grep -qi 'nvidia'; }; then
+        _gpu=cuda
+    else
+        _gpu=cpu
+    fi
+fi
+
 # WHAT THIS BUILDS, AND WHY IT IS NOT ONE TARBALL
 #
-# ollama is three separate builds glued together:
+# ollama is really several builds glued together:
 #
-#   1. llama-server + libggml/libllama        C++, from llama.cpp
-#   2. libggml-cuda.so                        the same tree again, through nvcc
-#   3. the `ollama` binary itself             Go
+#   1. llama-server + libggml/libllama        C++, from llama.cpp   (always)
+#   2. libggml-cuda.so                         the same tree via nvcc (CUDA only)
+#   3. the `ollama` binary itself              Go                    (always)
 #
-# Upstream's own CMake fetches llama.cpp with FetchContent at configure time,
-# from a git tag pinned in the source file LLAMA_CPP_VERSION. Minerva verifies
-# every source against a digest BEFORE anything is unpacked, and a build that
+# Upstream's CMake fetches llama.cpp with FetchContent at configure time, from
+# a git tag pinned in the source file LLAMA_CPP_VERSION. Minerva verifies every
+# source against a digest BEFORE anything is unpacked, and a build that
 # silently clones a repository defeats that. So llama.cpp is fetched here as an
 # ordinary source and handed to CMake through FETCHCONTENT_SOURCE_DIR_LLAMA_CPP,
-# which is the override upstream supports.
+# the override upstream supports.
 #
-# Use that variable and NOT the OLLAMA_LLAMA_CPP_SOURCE environment variable:
-# upstream deliberately skips its own compat patch when the env var is set
-# ("leave the developer's tree alone"), and llama.cpp then builds WITHOUT the
-# shim that lets it read already-published ollama model blobs. The cache
-# variable takes the patched path. The patch applier is idempotent, so the CPU
-# and CUDA configures can share one extracted llama.cpp tree.
+# Use that cache variable and NOT the OLLAMA_LLAMA_CPP_SOURCE environment
+# variable: upstream deliberately skips its own compat patch when the env var
+# is set ("leave the developer's tree alone"), and llama.cpp then builds
+# WITHOUT the shim that lets it read already-published ollama model blobs. The
+# patch applier is idempotent, so the CPU and CUDA configures share one tree.
 #
 # _llamacpp MUST equal the contents of ollama's LLAMA_CPP_VERSION file. On a
-# version bump, read that file first; nothing checks this for you.
-_llamacpp=b11232
+# version bump, read that file first; nothing checks this for you. For 0.40.11
+# it is b11845.
+_llamacpp=b11845
 
-# THE CUDA TOOLKIT IS A SOURCE, NOT A PACKAGE
+# The two sources every machine needs: ollama and the matching llama.cpp.
+sources=(https://github.com/ollama/ollama/archive/refs/tags/v${version}.tar.gz
+         https://github.com/ggml-org/llama.cpp/archive/refs/tags/${_llamacpp}.tar.gz)
+sha256=(9733d6230d8c8a75ccdf368c53132d90ee49009ce677776d897e96b50cc1c654
+        ed2274de0cc300273617339bc6b4bc9d8efbdd3ef9953563205e53ac0c70fdb5)
+
+# THE CUDA TOOLKIT IS A SOURCE, NOT A PACKAGE - AND ONLY ON AN NVIDIA BOX
 #
-# nvcc is needed to build, and libcublas/libcublasLt/libcudart are needed to
-# run. NVIDIA publishes the toolkit as per-component tarballs, so only the
-# pieces this build touches are fetched - about 1 GB, against roughly 7 GB for
-# the monolithic installer. They are listed as sources so they are digest-
-# verified like everything else, and they are assembled into a throwaway
-# toolkit inside the build directory: nothing of the toolkit is installed onto
-# the system. Only the runtime libraries that libggml-cuda.so actually links
-# end up in the package.
+# nvcc is needed to build and libcublas/libcudart to run. NVIDIA publishes the
+# toolkit as per-component tarballs, so only the pieces this build touches are
+# fetched - about 1GB, against ~7GB for the monolithic installer. They are
+# listed as sources so they are digest-verified like everything else, and
+# assembled into a throwaway toolkit inside the build dir: nothing of the
+# toolkit is installed onto the system. Only the runtime libraries that
+# libggml-cuda.so actually links end up in the package.
 #
-# If anything else on this system ever wants CUDA, this should become its own
-# package instead of being vendored into one recipe twice.
+# These entries are appended ONLY when _gpu=cuda, so a CPU-only box neither
+# downloads nor verifies them. sha256 must stay the same length as sources,
+# and it does because both arrays grow together here.
 #
 # *** 13.4, NOT 13.2, AND THAT IS THE WHOLE POINT ***
 #
-# The driver is 595.99.02, which reports CUDA 13.2, so 13.2 looks like the
-# version to match. It cannot be used. gcc here is 16.2.0, and nvcc 13.2 caps
-# the host compiler at gcc 15; forcing it with -allow-unsupported-compiler gets
-# further and then dies in gcc 16's own libstdc++, because <functional> and
-# bits/binders.h use C++23 explicit object parameters ("deducing this") and
-# __builtin_is_virtual_base_of, which nvcc 13.2's frontend cannot parse - and
-# nvcc 13.2 has no -std=c++23 to switch into. 120 errors, every CUDA file.
-#
-# nvcc 13.4 raises the cap to gcc 16 and parses those headers correctly, with
-# no override flag at all. CUDA minor version compatibility is what makes this
-# safe on a 13.2 driver: a 13.x toolkit runs against any 13.x driver.
-#
-# So: do not "fix" these versions to match nvidia-smi. Check nvcc's
-# include/crt/host_config.h for the gcc cap before moving them.
-_cuda=13.4.92
-_cccl=13.3.4.3.1
-_cublas=13.4.1.3
+# The NVIDIA driver reports CUDA 13.2, so 13.2 looks like the version to match.
+# It cannot be used: gcc is 16.2.0, and nvcc 13.2 caps the host compiler at gcc
+# 15; forcing it dies in gcc 16's libstdc++ on C++23 "deducing this" and
+# __builtin_is_virtual_base_of, which nvcc 13.2's frontend cannot parse and has
+# no -std=c++23 to switch into. nvcc 13.4 raises the cap to gcc 16 and parses
+# those headers with no override flag. CUDA minor-version compatibility makes
+# this safe on a 13.2 driver. Check nvcc's include/crt/host_config.h for the
+# gcc cap before moving these.
+if [ "$_gpu" = cuda ]; then
+    _cuda=13.4.92
+    _cccl=13.3.4.3.1
+    _cublas=13.4.1.3
+    _nv=https://developer.download.nvidia.com/compute/cuda/redist
 
-_nv=https://developer.download.nvidia.com/compute/cuda/redist
+    # sm_120 is the RTX 5060 (Blackwell, compute capability 12.0) and nothing
+    # else. Upstream's cuda_v13 preset compiles a dozen virtual architectures
+    # so one binary runs everywhere; that box is the only CUDA target, and one
+    # real architecture turns an hour into minutes. Read it back from the card
+    # rather than trusting this comment:
+    #   nvidia-smi --query-gpu=compute_cap --format=csv,noheader
+    _arch=120
 
-sources=(https://github.com/ollama/ollama/archive/refs/tags/v${version}.tar.gz
-         https://github.com/ggml-org/llama.cpp/archive/refs/tags/${_llamacpp}.tar.gz
-         ${_nv}/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_crt/linux-x86_64/cuda_crt-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/libnvvm/linux-x86_64/libnvvm-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_culibos/linux-x86_64/cuda_culibos-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_cuobjdump/linux-x86_64/cuda_cuobjdump-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_nvdisasm/linux-x86_64/cuda_nvdisasm-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_nvprune/linux-x86_64/cuda_nvprune-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_cuxxfilt/linux-x86_64/cuda_cuxxfilt-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_nvtx/linux-x86_64/cuda_nvtx-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cuda_profiler_api/linux-x86_64/cuda_profiler_api-linux-x86_64-${_cuda}-archive.tar.xz
-         ${_nv}/cccl/linux-x86_64/cccl-linux-x86_64-${_cccl}-archive.tar.xz
-         ${_nv}/libcublas/linux-x86_64/libcublas-linux-x86_64-${_cublas}-archive.tar.xz)
-
-sha256=(757839465b3eee23d143bddcb655180f148299b72399ce2585d22cb2a342d07e
-        5d98704bf6ff7e92b16363ec4fd570511ecf6ac42402e2cd05324f2a96c8c690
-        60998f40cc9df5826b2a846e2dcc328133fbc5ef539398ce0a21cf5dcac7193d
-        c969e61ded12dbf0cf20ace72867f1622ec0e8ea1e1d305e27761012025f7aaa
-        0ac5dbc538d04e9983bc493b410cce4b459e1ee9f5f6654b6464ef7b3e14a8b5
-        0e619cf3d5b27f7c812665599ca9761fc296e56129b24a85d822a5d8a1a3bd75
-        241c618719e0613ce73b781c4e84b5eccf04e5baa3bae57de07980edb68a0e55
-        6c2e30eaacb8038bd3539c40ebc09427f4678a29b0ab03cb13fa48acaad53dd8
-        d0af2b49c3ba6b4f64f3e284e0229d234aa88beeba8e033a8a4fe5db7c4cc3b6
-        c88065ce79484828da2eb89bd6882d74e74c05cdd2868d15e566fa719593a20e
-        97f0a918a5ba7efb3d128219705fc681cb6852d3d04c02f96fe86dc6dd8887dc
-        d767ac8b8bb40f5d58602ce900e8bf2fe073c1ebb4a7d405ff67674009fa83ce
-        9d405e9b0fd9a5c29e680d6f6750b9ca79b7df91e253d4dffea3495057a75f08
-        6b7516074f42f80dd3feb9c11318c8e1c5ab56cdd9f18fff4c5ace2e7e0a8209
-        2ae4563b6f49f29c65cd550146a7acc9b12633e11c2c9d748545ca7fc5cfcd74)
-
-# sm_120 is this laptop's RTX 5060 (Blackwell, compute capability 12.0) and
-# nothing else. Upstream's own cuda_v13 preset compiles a dozen virtual
-# architectures so one binary runs everywhere; this machine is the only target,
-# and building one real architecture instead turns an hour into minutes.
-# Read it back from the card rather than trusting this comment:
-#   nvidia-smi --query-gpu=compute_cap --format=csv,noheader
-_arch=120
+    sources+=(${_nv}/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_crt/linux-x86_64/cuda_crt-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/libnvvm/linux-x86_64/libnvvm-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_culibos/linux-x86_64/cuda_culibos-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_cuobjdump/linux-x86_64/cuda_cuobjdump-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_nvdisasm/linux-x86_64/cuda_nvdisasm-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_nvprune/linux-x86_64/cuda_nvprune-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_cuxxfilt/linux-x86_64/cuda_cuxxfilt-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_nvtx/linux-x86_64/cuda_nvtx-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cuda_profiler_api/linux-x86_64/cuda_profiler_api-linux-x86_64-${_cuda}-archive.tar.xz
+              ${_nv}/cccl/linux-x86_64/cccl-linux-x86_64-${_cccl}-archive.tar.xz
+              ${_nv}/libcublas/linux-x86_64/libcublas-linux-x86_64-${_cublas}-archive.tar.xz)
+    sha256+=(60998f40cc9df5826b2a846e2dcc328133fbc5ef539398ce0a21cf5dcac7193d
+             c969e61ded12dbf0cf20ace72867f1622ec0e8ea1e1d305e27761012025f7aaa
+             0ac5dbc538d04e9983bc493b410cce4b459e1ee9f5f6654b6464ef7b3e14a8b5
+             0e619cf3d5b27f7c812665599ca9761fc296e56129b24a85d822a5d8a1a3bd75
+             241c618719e0613ce73b781c4e84b5eccf04e5baa3bae57de07980edb68a0e55
+             6c2e30eaacb8038bd3539c40ebc09427f4678a29b0ab03cb13fa48acaad53dd8
+             d0af2b49c3ba6b4f64f3e284e0229d234aa88beeba8e033a8a4fe5db7c4cc3b6
+             c88065ce79484828da2eb89bd6882d74e74c05cdd2868d15e566fa719593a20e
+             97f0a918a5ba7efb3d128219705fc681cb6852d3d04c02f96fe86dc6dd8887dc
+             d767ac8b8bb40f5d58602ce900e8bf2fe073c1ebb4a7d405ff67674009fa83ce
+             9d405e9b0fd9a5c29e680d6f6750b9ca79b7df91e253d4dffea3495057a75f08
+             6b7516074f42f80dd3feb9c11318c8e1c5ab56cdd9f18fff4c5ace2e7e0a8209
+             2ae4563b6f49f29c65cd550146a7acc9b12633e11c2c9d748545ca7fc5cfcd74)
+fi
 
 # Go fetches its modules during build(), which looks like a hole in the
 # digest-before-unpack rule and is not one: every module is checked against
 # go.sum, which ships inside the ollama tarball that was just verified. The
 # cache is kept outside the work directory because Minerva deletes that at the
-# start of every build, and re-downloading 400 MB to rebuild one C++ file is a
-# poor trade.
+# start of every build, and re-downloading 400MB to rebuild one file is a poor
+# trade.
 _gomod=/home/athenadriauser/build-work/gomod
 
 build() {
-    # NVIDIA's redistributable components are separate tarballs that each hold
-    # one slice of the same tree. Overlaying them rebuilds the toolkit.
-    rm -rf cudatk && mkdir -p cudatk
-    for _d in *-linux-x86_64-*-archive; do
-        cp -a "$_d"/. cudatk/
-    done
-    # The redist layout puts libraries in lib/. nvcc's built-in search path
-    # still expects lib64/, so without this the link of even nvcc's own
-    # compiler-identification test fails on -lcudadevrt and -lcudart_static.
-    ln -sfn lib cudatk/lib64
-
-    local _tk="$PWD/cudatk"
     local _lcpp="$PWD/llama.cpp-${_llamacpp}"
     local _src="$PWD/ollama-${version}/llama/server"
 
-    # 1. CPU backend, llama-server and the shared ggml/llama libraries.
-    #    GGML_CPU_ALL_VARIANTS builds one module per instruction-set level and
-    #    picks at runtime, so the package is not pinned to this CPU.
-    #    GGML_NATIVE stays off for the same reason.
+    # CMAKE_BUILD_WITH_INSTALL_RPATH=ON is load-bearing, not cosmetic. This
+    # build is rooted at llama/server/CMakeLists.txt, which sets INSTALL_RPATH
+    # and BUILD_RPATH to $ORIGIN but NOT build-with-install-rpath (only the
+    # top-level ollama CMakeLists, which this build does not use, sets that).
+    # Without it, CMake appends each linked sibling lib's BUILD-TREE directory
+    # (bcpu/bin) to the RUNPATH, producing `$ORIGIN:<build>/bcpu/bin:` on every
+    # ggml module. Minerva's lint rejects a package whose RUNPATH names a
+    # directory that will not exist on the target - correctly, that path is the
+    # build machine. (ollama 0.35.1 shipped with exactly this leak before the
+    # lint existed.) With the flag the modules bake a clean `[$ORIGIN]` and find
+    # their siblings in /usr/lib/ollama. Verified by readelf on a test build.
+    #
+    # 1. CPU backend, llama-server and the shared ggml/llama libraries. Built
+    #    on every machine. GGML_CPU_ALL_VARIANTS builds one module per
+    #    instruction-set level and picks at runtime, so the package is not
+    #    pinned to this CPU; GGML_NATIVE stays off for the same reason.
     cmake -S "$_src" -B bcpu \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_SHARED_LIBS=ON \
@@ -145,33 +171,51 @@ build() {
         -DGGML_CPU_ALL_VARIANTS=ON \
         -DOLLAMA_RUNNER_DIR= \
         -DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP="$_lcpp" \
+        -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
         -DCMAKE_INSTALL_PREFIX=/usr
     cmake --build bcpu --target llama-server llama-quantize -j"$(nproc)"
 
-    # 2. CUDA backend. Lands in lib/ollama/cuda_v13/ as a loadable module;
-    #    ollama probes for it at startup and falls back to the CPU backend if
-    #    it or the driver is missing.
-    #    -j is deliberately lower than nproc: the flash-attention kernels are
-    #    template-heavy and each nvcc can take a couple of GB.
-    cmake -S "$_src" -B bcuda \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DBUILD_SHARED_LIBS=ON \
-        -DGGML_BACKEND_DL=ON \
-        -DGGML_NATIVE=OFF \
-        -DGGML_OPENMP=OFF \
-        -DGGML_CUDA=ON \
-        -DOLLAMA_RUNNER_DIR=cuda_v13 \
-        -DOLLAMA_GPU_BACKEND=cuda \
-        -DCMAKE_CUDA_COMPILER="$_tk/bin/nvcc" \
-        -DCUDAToolkit_ROOT="$_tk" \
-        -DCMAKE_CUDA_ARCHITECTURES="$_arch" \
-        -DCMAKE_CUDA_FLAGS="-t 4" \
-        -DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP="$_lcpp" \
-        -DCMAKE_INSTALL_PREFIX=/usr
-    cmake --build bcuda --target ggml-cuda -j12
+    # 2. CUDA backend - NVIDIA boxes only. Lands in lib/ollama/cuda_v13/ as a
+    #    loadable module; ollama probes for it at startup and falls back to the
+    #    CPU backend if it or the driver is missing (which is exactly how a
+    #    CPU-only package behaves - it simply has no module to find).
+    if [ "$_gpu" = cuda ]; then
+        # NVIDIA's redistributable components are separate tarballs that each
+        # hold one slice of the same tree. Overlaying them rebuilds the toolkit.
+        rm -rf cudatk && mkdir -p cudatk
+        for _d in *-linux-x86_64-*-archive; do
+            cp -a "$_d"/. cudatk/
+        done
+        # The redist layout puts libraries in lib/. nvcc's built-in search path
+        # still expects lib64/, so without this the link of even nvcc's own
+        # identification test fails on -lcudadevrt and -lcudart_static.
+        ln -sfn lib cudatk/lib64
+        local _tk="$PWD/cudatk"
 
-    # 3. The ollama binary. Without the version ldflag it reports 0.0.0 and
-    #    the client warns about a version mismatch against its own server.
+        # -j is deliberately lower than nproc: the flash-attention kernels are
+        # template-heavy and each nvcc can take a couple of GB.
+        cmake -S "$_src" -B bcuda \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_OPENMP=OFF \
+            -DGGML_CUDA=ON \
+            -DOLLAMA_RUNNER_DIR=cuda_v13 \
+            -DOLLAMA_GPU_BACKEND=cuda \
+            -DCMAKE_CUDA_COMPILER="$_tk/bin/nvcc" \
+            -DCUDAToolkit_ROOT="$_tk" \
+            -DCMAKE_CUDA_ARCHITECTURES="$_arch" \
+            -DCMAKE_CUDA_FLAGS="-t 4" \
+            -DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP="$_lcpp" \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_INSTALL_PREFIX=/usr
+        cmake --build bcuda --target ggml-cuda -j12
+    fi
+
+    # 3. The ollama binary. Built on every machine. Without the version ldflag
+    #    it reports 0.0.0 and the client warns about a version mismatch against
+    #    its own server.
     cd "ollama-${version}"
     mkdir -p "$_gomod"
     export GOROOT=/opt/go PATH=/opt/go/bin:$PATH
@@ -184,13 +228,15 @@ build() {
 stage() {
     install -Dm755 ollama "$STAGE/usr/bin/ollama"
 
-    # The llama-server component carries the runtime payload: llama-server,
-    # the ggml/llama shared libraries, every CPU variant, and - from the CUDA
-    # build - libggml-cuda.so together with the libcublas, libcublasLt and
-    # libcudart it links. ollama finds all of it as ../lib/ollama relative to
-    # its own binary, which is why these go under /usr and not /opt.
+    # The llama-server component carries the runtime payload: llama-server, the
+    # ggml/llama shared libraries and every CPU variant. On an NVIDIA box the
+    # CUDA build adds libggml-cuda.so and the libcublas/libcublasLt/libcudart it
+    # links. ollama finds all of it as ../lib/ollama relative to its own binary,
+    # which is why these go under /usr and not /opt.
     cmake --install bcpu --component llama-server --prefix "$STAGE/usr"
-    cmake --install bcuda --component llama-server --prefix "$STAGE/usr"
+    if [ "$_gpu" = cuda ]; then
+        cmake --install bcuda --component llama-server --prefix "$STAGE/usr"
+    fi
 
     # Minerva runs no post-install script, so this unit has to create its own
     # world. StateDirectory makes /var/lib/ollama with the right owner on first
@@ -204,7 +250,12 @@ stage() {
     # Models are deliberately NOT in /usr/share: they are data that grows to
     # tens of gigabytes, and /usr is for packaged files that `minerva verify`
     # has digests for.
-    install -Dm644 /dev/stdin "$STAGE/usr/lib/systemd/system/ollama.service" <<'UNIT'
+    #
+    # The unit is assembled in two halves so the /dev/nvidia* DeviceAllow rules
+    # are added only on a CUDA build. On a CPU-only box they would just grant
+    # access to devices that do not exist.
+    {
+        cat <<'UNIT'
 [Unit]
 Description=Ollama local model server
 Documentation=https://github.com/ollama/ollama
@@ -233,6 +284,9 @@ PrivateTmp=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
+UNIT
+        if [ "$_gpu" = cuda ]; then
+            cat <<'UNITCUDA'
 # The CUDA backend needs the card itself; without this ProtectSystem hides it
 # and ollama silently drops to the CPU backend.
 DeviceAllow=/dev/nvidia0 rw
@@ -240,11 +294,16 @@ DeviceAllow=/dev/nvidiactl rw
 DeviceAllow=/dev/nvidia-uvm rw
 DeviceAllow=/dev/nvidia-uvm-tools rw
 DeviceAllow=/dev/nvidia-modeset rw
+UNITCUDA
+        fi
+        cat <<'UNITTAIL'
 
 [Install]
 WantedBy=multi-user.target
-UNIT
+UNITTAIL
+    } > ollama.service
 
+    install -Dm644 ollama.service "$STAGE/usr/lib/systemd/system/ollama.service"
     install -Dm644 "ollama-${version}/LICENSE" \
         "$STAGE/usr/share/licenses/ollama/LICENSE"
 }

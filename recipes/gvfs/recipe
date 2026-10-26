@@ -1,0 +1,54 @@
+name=gvfs
+version=1.62.0
+release=1
+summary="GVFS trash backend, so PCManFM can show a Trash can and empty it"
+homepage=https://gitlab.gnome.org/GNOME/gvfs
+license="LGPL-2.0-or-later"
+
+sources=(https://download.gnome.org/sources/gvfs/1.62/gvfs-${version}.tar.xz)
+sha256=(dd8e6c255fd3bed5eeb190b59027c88b38e63c1be0932ddce9cfeb48f3c43d0f)
+watch=index:https://download.gnome.org/sources/gvfs/1.62/
+
+# WHY THIS PACKAGE EXISTS
+#
+# PCManFM does all its file operations through GIO. TRASHING a local file
+# (g_file_trash) is implemented inside GLib itself - it moves the file to
+# ~/.local/share/Trash following the freedesktop spec - so deleting-to-trash
+# already works on this system with no gvfs at all. What does NOT work without
+# gvfs is BROWSING and EMPTYING the trash: the `trash://` location is a GVfs
+# mount served by gvfsd-trash over D-Bus, surfaced to GIO applications by the
+# gvfs GIO module (/usr/lib/gio/modules/libgvfsdbus.so). With no gvfs installed
+# `gio list trash:///` returns "Operation not supported" and PCManFM shows no
+# Trash can and no Empty Trash - which is exactly the gap this fills.
+#
+# EVERYTHING OPTIONAL IS OFF. This builds three things and nothing else: the
+# trash backend (gvfsd-trash), the metadata/local daemon (gvfsd), and the GIO
+# module that connects them to apps. Every network and device backend is
+# disabled, because each one drags in a dependency this system does not have
+# and does not need for a Trash can:
+#
+#   smb -> samba        sftp -> libssh2      http/dav -> libxml2/libsoup
+#   mtp -> libmtp       gphoto2 -> libgphoto2 + libusb
+#   udisks2/gudev -> udisks2 + a udev volume monitor (drive automounting)
+#   goa/google/onedrive -> online-accounts      admin -> polkit + libcap
+#   dnssd/wsdd -> avahi      bluray -> libbluray      fuse -> the FUSE mount
+#   gcr/gcrypt/keyring/logind/libusb -> cert, crypto, secret and seat support
+#
+# If this system ever wants to mount network shares or auto-mount USB drives
+# from the file manager, turn the matching option back on and add its dep -
+# do not assume this minimal set is all gvfs can do.
+
+build() {
+    meson setup $name-$version build --prefix=/usr --buildtype=release \
+        -Dadmin=false -Dafc=false -Dcdda=false -Ddnssd=false -Dgoa=false \
+        -Dgphoto2=false -Dhttp=false -Dmtp=false -Dnfs=false -Donedrive=false \
+        -Dsftp=false -Dsmb=false -Dudisks2=false -Dwsdd=false \
+        -Dbluray=false -Dfuse=false -Dgcr=false -Dgcrypt=false -Dgudev=false \
+        -Dkeyring=false -Dlogind=false -Dlibusb=false \
+        -Dman=false -Dinstalled_tests=false -Dunit_tests=false -Ddevel_utils=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}
