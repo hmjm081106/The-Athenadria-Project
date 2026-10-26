@@ -412,6 +412,50 @@ already understood - sqlite ships with no SONAME (see below).
 
 ---
 
+## IVPN was a .deb repack carrying three more blobs - FIXED JD 2461339
+
+`ivpn` 3.15.15-2 unpacked the upstream .deb and vendored prebuilt
+dnscrypt-proxy, obfs4proxy and v2ray inside /opt/ivpn. Release 4 compiles the
+daemon and CLI from ivpn/desktop-app; the three helpers are their own
+from-source packages; all four carry sha256 digests. Installed, daemon
+restarted onto it, `minerva verify` clean (336 / 0).
+
+- **OPEN** `/usr/sbin/ivpn-service` is a second, stale copy of the daemon
+  owned by `athenadria-base`. Nothing runs it - the unit starts
+  `/usr/bin/ivpn-service`, owned by `ivpn` - but it is a dead binary on PATH
+  until base is carved again. Same for the `/usr/local/bin/ivpn` symlink.
+- **OPEN** Split tunnel (`ivpn exclude`) has not been tried against Firefox,
+  which now starts through firejail.
+
+---
+
+## The app menu and its icons
+
+- **OPEN, fix built, NOT yet installed** Htop, QEMU and WiiUDownloader showed
+  stock icons. `athenadria-rice` 1.0-4 adds their recoloured icons to both
+  themes and teaches `make_rice_icons.py` where WiiUDownloader's art is.
+  Leaves this file when the package is installed and the menu screenshotted.
+  After install, WiiUDownloader's hand-made .desktop must name its icon
+  `io.github.xpl0itu.wiiudownloader` instead of an absolute SVG path.
+- **OPEN, not understood** rofi does not use icons from
+  `~/.local/share/icons/hicolor` for htop and qemu, although the files exist,
+  the directory has a valid index.theme and an up-to-date cache. The switcher
+  copies recoloured icons there for exactly this purpose, so whatever else
+  relies on that path may be silently stock too. Worked around by putting
+  icons in the system themes; the cause is unknown.
+- **OPEN** btop and Audacity are recoloured but nearly invisible on the night
+  tiles: their art is dark, the ramp maps dark to deep lapis, and the tile is
+  deep lapis. A contrast floor in `make_rice_icons.py` would fix every such
+  icon at once.
+- **OPEN** `athenadria-appcheck` fails `qemu.desktop` for having no Exec line.
+  That file is qemu's own `NoDisplay=true` icon stub and is meant to have
+  none; appcheck should skip NoDisplay entries.
+- **OPEN** WiiUDownloader's menu entry is a hand-made copy in
+  `~/.local/share/applications`, because the user flatpak export directory is
+  not on this session's XDG_DATA_DIRS. Fixing XDG_DATA_DIRS would retire it.
+
+---
+
 ## athenadria-base packaging defects
 
 Carried forward from earlier sessions, each verified then.
@@ -441,6 +485,10 @@ With no `sha256=` line there is no `want`, so the download is accepted
 **unverified and silently** - no warning, no refusal. Counted, not estimated:
 
     recipes: 326   with sha256: 142   without: 184
+
+Recounted JD 2461339: the STORE has 338 recipes, 153 with sha256 (the repo
+copy shows 138, because of the drift below). The figure above was most
+likely a store count as well; how it was taken was not recorded.
 
 A recipe gains its digest the first time `minerva upgrade` bumps it, because
 `bump()` records what arrived. Recipes that have never been upgraded therefore
@@ -490,7 +538,9 @@ would be compiled and installed without complaint.
 
 - **OPEN** `minerva` reads recipes from `/var/lib/minerva/recipes` and bumps
   versions there in place as it upgrades, so the **store leads and the repo
-  lags** for roughly twenty packages (store mesa 26.2.5 vs repo 26.2.4,
+  lags** - 39 recipes differ as counted on JD 2461339, none of them changed
+  that day except `athenadria-rice`, whose newer copy is the repo's and
+  waits on an install (store mesa 26.2.5 vs repo 26.2.4,
   nettle 4.0 vs 3.10.2, xorgproto 2026.1 vs 2025.1, and more). The repo needs
   catching up **from** the store, then committing.
 - **Do NOT run `tools/sync-recipe-store.sh`** to fix this: it copies
@@ -500,7 +550,7 @@ would be compiled and installed without complaint.
 
 ## Hardware / kernel
 
-- **OPEN** The `7.2.8-pm5` kernel is built
+- **OPEN** The `7.2.8-pm5` kernel is built - and `7.2.8-pm6` still is -
   `CONFIG_CPU_FREQ_DEFAULT_GOV_USERSPACE=y`, and the `userspace` governor only
   moves when something tells it to. On this box nothing did, so every core sat
   at 3.2-3.8 GHz at idle. `athenadria-cpu-governor.service` is a complete

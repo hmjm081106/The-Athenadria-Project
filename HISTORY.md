@@ -275,19 +275,129 @@ with first public use dated 2026-09-30.
 
 ---
 
+## JD 2461339 - the second machine becomes home
+
+The first full day on the AMD desktop (Ryzen 5 PRO 2400GE, Vega 11, no NVIDIA
+card), and the day Athenadria got its own voice.
+
+**Morning.** The startup and shutdown sounds, made from the user's own audio,
+were packaged as `athenadria-sounds` - and immediately played twice. The
+supplied file was the 6-second sound recorded twice over (correlation 0.99998
+at exactly 6.000s), so stage() learned to find and cut a digital loop. Even
+then the ear heard a repeat: the 6 seconds is itself one ~2.7s phrase played
+twice, in similar but not identical takes. Release 3 adds an opt-in, per-sound
+"keep the first phrase" cut at the first quiet gap, with a guard so a sound
+with no gap is never trimmed to nothing. The user's verdict: perfect.
+
+Also before noon: the Firefox rice gained a coloured address bar and
+Athenadria's mark; `hicolor-icon-theme` was packaged after it turned out
+Athenadria had never shipped the fallback icon theme at all; the Prism
+Launcher got a theme; `openrgb` was removed; and rofi launchers were written
+for DOS games and QEMU.
+
+**The Minecraft crash.** `athenadria-base` carried 195 NVIDIA driver files
+(642 MiB) because it was built on a machine with an RTX card. On this box,
+Prism Launcher's "use discrete GPU" made glvnd load the leftover NVIDIA GLX
+library against a server it could not talk to, and Minecraft died with
+`BadValue ... X_GLXCreateContext`. A 50-line GLX test settled it: a machine
+without those files is strictly safer than one with them. They were pruned,
+the installer stopped shipping them to AMD targets, and the test was kept.
+
+**Kernel 7.2.8-pm6.** pm5 had shipped with no gamepad support at all. pm6
+builds it in - xpad, joydev, and the PlayStation, Nintendo, Steam, Logitech
+and Microsoft HID drivers - and adds hardening: Landlock, Yama, the lockdown
+LSM (in "none" mode), FORTIFY_SOURCE, hardened usercopy and module signing.
+Its config is kept in `boot/config-7.2.8-pm6`. The same install fixed
+Bluetooth at boot and stopped sshd crash-looping.
+
+**firejail.** Built from source as a setuid-root sandbox, with a stage() that
+refuses to package it if the setuid bit or the profiles did not survive. It
+was installed - and then found to be doing nothing for Firefox: the launcher
+`/usr/local/bin/firefox` exec'd the browser directly, so firejail was never
+invoked. One line fixed it (`exec firejail --quiet /opt/firefox/firefox`),
+after confirming the full firefox profile, seccomp filter and blacklists load
+for a browser living in /opt. Because that wrapper belongs to
+`athenadria-base`, `verify` then flagged it as modified - correctly - and its
+fingerprint was re-recorded through `rerecord.py`, gated on the dry run
+touching exactly that one file.
+
+**IVPN, from source.** The `ivpn` recipe had never compiled anything: it
+unpacked the upstream .deb, and vendored three more prebuilt binaries inside
+it. It now builds the daemon and the CLI from `ivpn/desktop-app` with Go, and
+dnscrypt-proxy, obfs4proxy and v2ray each became their own from-source
+package, pinned to the versions IVPN's own build scripts use, all with sha256
+digests, all static with no RUNPATH. `ivpn` symlinks them into the /opt/ivpn
+tree where the daemon looks, the same way it already did for wg/wg-quick.
+Together with openvpn and wireguard-go, nothing in the VPN stack is a blob.
+
+What it took, in order:
+
+1. The first install stopped at dnscrypt-proxy's stage(): `install: omitting
+   directory`. Its source tree has a FOLDER named dnscrypt-proxy, so
+   `go build -o dnscrypt-proxy` put the binary inside it. obfs4proxy has the
+   same layout. All three helpers now build into `_out/`.
+2. The smoke test before that had compiled every component successfully -
+   but into a different output path, so it never exercised the recipe's own
+   build() and stage(). The replacement is a harness that sources the real
+   recipe into a fake $STAGE from the real tarball. It was proven first on the
+   broken recipe, where it reproduced the user's exact error, and only then
+   trusted to pass the fixed ones.
+3. `ivpn --version` printed upstream's Gregorian build date. Athenadria shows
+   none, so release 4 stamps the Julian Day number of the build instead
+   (`date:JD 2461339`). The value has a space in it, and go splits -ldflags on
+   spaces, so it is passed quoted.
+4. Twice, a script of mine reported less than it had done. The firejail script
+   piped a diagnostic through `head` under `pipefail`; the IVPN script ran
+   `minerva verify` under `set -e`. Both times the work had succeeded and only
+   the closing summary was lost. Verify steps no longer run where their exit
+   status can end the script.
+5. The re-record gate's first draft wrote `1\ ]]`: the only space was the
+   escaped one, so bash glued `]]` onto the pattern. Testing the gate against
+   the real dry-run output, and against four doctored ones that must be
+   refused, caught it before it ever ran as root.
+
+**The app menu** became a grid of icon tiles - five across, a "chocolate
+bar" - kept strictly alphabetical by turning off rofi's usage history. Both
+the day and night variants were changed, because the day/night switcher
+copies them over the live config. The first version cut every LibreOffice
+title off at "LibreOffice 26..."; wider tiles and a smaller label font fixed
+it. (ImageMagick here has no X11 support, so screenshots of the hidden test
+display are taken with `ffmpeg -f x11grab`.)
+
+**Icons.** 32 of the 35 menu apps already had icons recoloured into the rice.
+Htop, QEMU and WiiUDownloader did not show them. Htop and QEMU had in fact
+been recoloured into `~/.local/share/icons/hicolor`, but rofi never used them
+from there - why is still not understood, and is logged as a defect. They
+were moved where every other app's icon lives, inside the AthenadriaGold and
+AthenadriaLapis themes that `athenadria-rice` ships. WiiUDownloader's menu
+entry named its icon by absolute path, which no theme can ever restyle; the
+generator now finds the 256px PNG inside its flatpak. The themes' tracked
+`icon-theme.cache` was three weeks stale and was regenerated - and a check of
+mine that said the new icons were missing from it was itself wrong
+(`strings` splits names, so a whole-line match never fired); a control icon
+known to be present proved it.
+
+**Documents.** `PACKAGING.md` explains the recipe format for the first time
+(338 recipes existed and nothing documented them). In the user's
+~/Documents: a step-by-step guide to writing a recipe and adding it to the app
+menu, an IVPN command guide, and an updated Minerva command reference.
+
+---
+
 ## Where it stands
 
-    kernel            7.2.8-pm5
-    packages          325, verify clean
-    recipes           327
-    applications      42 launchers, all starting
+    kernel            7.2.8-pm6
+    packages          336, verify clean
+    recipes           338
+    applications      49 launchers checked, 48 pass - the one "failure" is
+                      QEMU's hidden icon stub, a checker gap, not an app
     package manager   Minerva only - no pacman, no libalpm, no database but its own
 
 Every figure above was checked against the running system when this file was
-written, not quoted from notes. The one historical number that no longer
-matches is deliberate: `athenadria-base` held 62,752 file records when
-BibleTime was carved out of it, and holds 62,510 now - that difference is
-BibleTime's 114 and pacman's 128, removed the same day.
+written, not quoted from notes. `athenadria-base` held 62,752 file records
+when BibleTime was carved out of it and 62,510 after that day, the difference
+being BibleTime's 114 and pacman's 128. It holds 62,351 now; the NVIDIA
+driver files pruned on JD 2461339 were among what left.
 
 Built from source, by one person, in about six weeks.
 
