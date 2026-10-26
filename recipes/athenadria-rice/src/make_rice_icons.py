@@ -68,6 +68,9 @@ ICON_DIRS = [
     "/var/lib/flatpak/app/com.valvesoftware.Steam/x86_64/stable/active/export/share/icons",
     "/var/lib/flatpak/app/org.gimp.GIMP/x86_64/stable/1d8b67528a880a58af27b0b445feb26797069b0eed0152a9d0dc15b12c9f6088/export/share/icons",
     "/var/lib/flatpak/app/org.gimp.GIMP/x86_64/stable/active/export/share/icons",
+    # WiiUDownloader is a USER flatpak. Its exported icon is SVG-only, which
+    # ImageMagick renders badly here, but its app-info carries a 256px PNG.
+    "/home/athenadriauser/.local/share/flatpak/app/io.github.xpl0itu.wiiudownloader/x86_64/master/active/files/share/app-info/icons/flatpak",
 ]
 
 
