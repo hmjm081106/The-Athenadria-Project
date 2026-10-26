@@ -557,6 +557,16 @@ would be compiled and installed without complaint.
   runtime workaround; the source fix is
   `CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y` next time a kernel is built for
   any other reason.
+- **OPEN** The pm6 install never put `System.map-7.2.8-pm6` in /boot (only
+  pm5's is there). `athenadria_boot` refuses a kernel with no System.map, so
+  **an install made from this machine today would fail at the kernel step**.
+  `tests/test_boot.py` reports it: "7.2.8-pm6 is installable - sysmap does not
+  exist". The file is in the kernel build tree; copying it to /boot fixes it.
+  Found JD 2461339; it fails identically on the commit before that day's work.
+- **OPEN** `tests/test_boot.py` "the NVIDIA modules are in the tree that gets
+  copied" fails on the AMD desktop, which has no NVIDIA modules by design. The
+  test assumes NVIDIA hardware; it should check for the modules only where
+  the hardware is NVIDIA.
 - **OPEN** `athenadria-profile-cpu` reads
   `/sys/firmware/acpi/platform_profile`, which exists on the Legion and not on
   this AMD desktop, so the service runs every boot and silently does nothing
