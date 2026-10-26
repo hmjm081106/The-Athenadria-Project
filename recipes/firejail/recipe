@@ -1,0 +1,66 @@
+name=firejail
+version=0.9.80
+release=1
+summary="SUID sandbox that confines a program's filesystem, namespaces and syscalls"
+homepage=https://firejail.wordpress.com/
+license="GPL-2.0-only"
+
+sources=(https://github.com/netblue30/firejail/releases/download/${version}/firejail-${version}.tar.xz)
+sha256=(0ccfb835c7a33c0dd5b4c522b8677c8af867eb65d4ef97a726d13cbc251164db)
+watch=github:netblue30/firejail
+
+needs_build=(libseccomp)
+
+# WHY THIS PACKAGE SHIPS A SETUID-ROOT BINARY
+#
+# /usr/bin/firejail is installed 4755 on purpose. Building the sandbox means
+# creating mount, PID and network namespaces, which is privileged work; the
+# binary drops those privileges before it ever executes the sandboxed program.
+# Removing the setuid bit does not make the system safer, it makes firejail
+# refuse to run - the same lesson pkexec taught Minerva when tarfile's "tar"
+# filter silently stripped the bit off the first setuid file it ever shipped.
+#
+# It is worth being honest about the trade: a setuid-root binary is itself
+# attack surface, and firejail has had local privilege escalation CVEs in the
+# past precisely because of it. The alternative with no setuid is bubblewrap,
+# which relies on unprivileged user namespaces (CONFIG_USER_NS=y here, so that
+# route is open if this one is ever regretted).
+
+# --- Why the configure flags are what they are ---
+#
+# apparmor : CONFIG_SECURITY_APPARMOR is not set in this kernel. Enabling it
+#            would build profile support against an LSM that cannot load.
+# selinux  : CONFIG_SECURITY_SELINUX=y but there is no policy and no
+#            /etc/selinux, so SELinux is compiled in and inert. Same reasoning.
+# landlock : deliberately NOT disabled. It is on by default when
+#            /usr/include/linux/landlock.h is present, which it is, and
+#            7.2.8-pm6 is the first Athenadria kernel with
+#            CONFIG_SECURITY_LANDLOCK=y - so firejail can use the kernel's own
+#            sandboxing instead of relying on namespaces alone.
+# sysconfdir: firejail's profiles live in /etc/firejail. Without this they land
+#            in /usr/etc, which Minerva's lint refuses - correctly, since edits
+#            to /etc would then be ignored at runtime.
+
+build() {
+    cd "firejail-${version}"
+    ./configure --prefix=/usr --sysconfdir=/etc
+    make
+}
+
+stage() {
+    cd "firejail-${version}"
+    make DESTDIR="$STAGE" install
+
+    # The whole package is pointless if this bit did not survive staging.
+    # Check it here rather than discovering it when a sandbox refuses to start.
+    test -u "$STAGE/usr/bin/firejail" \
+        || { echo "firejail staged WITHOUT its setuid bit - it cannot work" >&2; exit 1; }
+
+    # Profiles are what make `firejail firefox` do the right thing with no
+    # arguments. A build that installs the binary and no profiles looks fine
+    # and sandboxes nothing usefully.
+    n=$(find "$STAGE/etc/firejail" -name '*.profile' 2>/dev/null | wc -l)
+    [ "$n" -gt 100 ] \
+        || { echo "only $n profiles staged - expected several hundred" >&2; exit 1; }
+    echo "staged $n firejail profiles"
+}
