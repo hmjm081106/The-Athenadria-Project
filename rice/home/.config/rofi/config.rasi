@@ -9,18 +9,22 @@ configuration {
        the one whose ANSI palette IS the gold-and-lapis rice, which
        is what htop draws its colours from. */
     terminal: "alacritty";
-    icon-theme: "AthenadriaLapis";
+    /* No usage history: the menu is always in alphabetical order
+       instead of reshuffling by how often each app is opened. */
+    disable-history: true;
+    drun-display-format: "{name}";
+    icon-theme: "AthenadriaGold";
 }
 
 * {
-    bg-dark:     #F7E7C1f2;
-    bg:          #F0D28Cf2;
-    bg-light:    #D9AF5C;
-    gold:        #1B3A6B;
-    gold-bright: #2E6FBF;
-    turquoise:   #1E8B94;
-    cream:       #0E1E3D;
-    cream-dim:   #5C6E8A;
+    bg-dark:     #081022f2;
+    bg:          #0E1E3Df2;
+    bg-light:    #1B3A6B;
+    gold:        #D4AF37;
+    gold-bright: #F2C744;
+    turquoise:   #2AACB8;
+    cream:       #EDE0C8;
+    cream-dim:   #8FA0BC;
 
     background-color: transparent;
     text-color: @cream;
@@ -33,7 +37,7 @@ window {
     border-color: @gold;
     border-radius: 6px;
     padding: 18px;
-    width: 640px;
+    width: 1040px;
     location: center;
 }
 
@@ -63,35 +67,47 @@ entry {
     text-color: @cream;
 }
 
+/* Chocolate-bar grid: every app is one square tile, 5 across, 4 rows
+   visible; scroll or type to reach the rest. */
 listview {
     background-color: transparent;
-    lines: 8;
-    spacing: 4px;
+    columns: 5;
+    lines: 4;
+    spacing: 8px;
     scrollbar: false;
-    fixed-height: false;
+    fixed-height: true;
+    fixed-columns: true;
+    flow: horizontal;
 }
 
 element {
-    background-color: transparent;
+    orientation: vertical;
+    background-color: @bg;
     text-color: @cream-dim;
-    padding: 8px 10px;
-    border-radius: 4px;
+    padding: 14px 6px 10px 6px;
+    border: 1px;
+    border-color: @bg-light;
+    border-radius: 6px;
+    spacing: 8px;
 }
 
 element selected {
     background-color: @bg-light;
     text-color: @gold-bright;
-    border: 0px 0px 0px 3px;
+    border: 2px;
     border-color: @turquoise;
 }
 
-element-text {
+element-icon {
+    size: 48px;
+    horizontal-align: 0.5;
     background-color: transparent;
-    text-color: inherit;
-    vertical-align: 0.5;
 }
 
-element-icon {
-    size: 22px;
-    padding: 0px 10px 0px 0px;
+element-text {
+    font: "JetBrainsMono Nerd Font 9";
+    background-color: transparent;
+    text-color: inherit;
+    horizontal-align: 0.5;
+    vertical-align: 0.5;
 }

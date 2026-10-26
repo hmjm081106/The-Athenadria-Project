@@ -43,7 +43,7 @@ holidays = {
 }
 
 lines = []
-lines.append(f'<span foreground="#F7E7C1" background="#1E8B94"><b> {month_name} </b></span>')
+lines.append(f'<span foreground="#081022" background="#2AACB8"><b> {month_name} </b></span>')
 lines.append("Su Mo Tu We Th Fr Sa")
 
 for week in weeks:
@@ -52,16 +52,16 @@ for week in weeks:
         if day == 0:
             cells.append("  ")
         elif day == today.day:
-            cells.append(f'<span foreground="#F7E7C1" background="#1B3A6B"><b>{day:2d}</b></span>')
+            cells.append(f'<span foreground="#081022" background="#D4AF37"><b>{day:2d}</b></span>')
         elif (month, day) in holidays:
-            cells.append(f'<span foreground="#1E8B94"><b>{day:2d}</b></span>')
+            cells.append(f'<span foreground="#2AACB8"><b>{day:2d}</b></span>')
         else:
             cells.append(f"{day:2d}")
     lines.append(" ".join(cells))
 
 month_holidays = [name for (h_month, day), name in holidays.items() if h_month == month]
 if month_holidays:
-    lines.append(f'<span foreground="#1E8B94" size="small">{", ".join(month_holidays)}</span>')
+    lines.append(f'<span foreground="#2AACB8" size="small">{", ".join(month_holidays)}</span>')
 
 print("\n".join(lines))
 EOF

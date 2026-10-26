@@ -2,7 +2,7 @@
 <content>
     <logflag>0</logflag>
     <advanced_ppc_logging>false</advanced_ppc_logging>
-    <mlc_path></mlc_path>
+    <mlc_path>/home/athenadriauser/games/WiiU</mlc_path>
     <permanent_storage>true</permanent_storage>
     <language>0</language>
     <use_discord_presence>true</use_discord_presence>
@@ -47,17 +47,122 @@
         <dlc_width>50</dlc_width>
         <game_time_width>140</game_time_width>
         <game_started_width>160</game_started_width>
-        <region_width>1586</region_width>
+        <region_width>946</region_width>
         <title_id>0</title_id>
     </GameList>
-    <RecentLaunchFiles/>
+    <RecentLaunchFiles>
+        <Entry>/home/athenadriauser/games/WiiU/MARIO KART 8 [Game] [000500001010ec00]</Entry>
+    </RecentLaunchFiles>
     <RecentNFCFiles/>
-    <GamePaths/>
+    <GamePaths>
+        <Entry>/home/athenadriauser/games/WiiU</Entry>
+    </GamePaths>
     <GameCache/>
-    <GraphicPack/>
+    <GraphicPack>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/XenobladeChroniclesX/Mods/HideOfflineLabel/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/SkylandersSwapForce/Workarounds/PortalStabilityFix/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/NewSuperMarioBrosU/Workarounds/CrashFix/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/MarioKart8/Cheats/UnlockVehicleParts/rules.txt">
+            <Preset>
+                <preset>Unlock All Non-Golden Parts</preset>
+            </Preset>
+        </Entry>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/MarioKart8/Cheats/UnlockCharacters/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/MarioKart8/Cheats/TrophyCheat/rules.txt">
+            <Preset>
+                <category>Stars</category>
+                <preset>3</preset>
+            </Preset>
+            <Preset>
+                <category>Course</category>
+                <preset>Mushroom Cup</preset>
+            </Preset>
+            <Preset>
+                <category>Trophy</category>
+                <preset>Gold</preset>
+            </Preset>
+            <Preset>
+                <category>Engine Class</category>
+                <preset>50cc</preset>
+            </Preset>
+            <Preset>
+                <category>Cheat Type</category>
+                <preset>Change EVERYTHING (200/mirror/150/100/50)</preset>
+            </Preset>
+        </Entry>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/XenobladeChroniclesX/Workarounds/Brightness/rules.txt">
+            <Preset>
+                <category>Exposure after colour grading</category>
+                <preset>Default post exposure</preset>
+            </Preset>
+            <Preset>
+                <category>Contrast</category>
+                <preset>No extra contrast (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Saturation - Darkens image</category>
+                <preset>No extra saturation (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Exposure and brightness fix</category>
+                <preset>No extra exposure - Only brightness fix</preset>
+            </Preset>
+            <Preset>
+                <category>Standard presets</category>
+                <preset>WiiU default - Brightness fix only</preset>
+            </Preset>
+        </Entry>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/TekkenTagTournament2/Mods/ReduceInputLag/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/MarioKart8/Cheats/CourseUnlock/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/XenobladeChroniclesX/Mods/HudChangeTimeFromEmanual/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/MarioKart8/Cheats/UnlockStamps/rules.txt"/>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/MarioKart8/Graphics/rules.txt">
+            <Preset>
+                <category>Motion Blur Quality</category>
+                <preset>Normal (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Level of Detail</category>
+                <preset>Normal (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Anti-Aliasing</category>
+                <preset>On (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Advanced Options</category>
+                <preset>Disabled</preset>
+            </Preset>
+            <Preset>
+                <category>Bloom Intensity</category>
+                <preset>100% (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Anisotropic Filtering</category>
+                <preset>1x (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Gamepad Resolution</category>
+                <preset>854x480 (Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Shadows</category>
+                <preset>Medium (100%, Default)</preset>
+            </Preset>
+            <Preset>
+                <category>TV Resolution</category>
+                <preset>1280x720 (HD, Default)</preset>
+            </Preset>
+            <Preset>
+                <category>Aspect Ratio</category>
+                <preset>16:9 (Default)</preset>
+            </Preset>
+        </Entry>
+        <Entry filename="graphicPacks/downloadedGraphicPacks/KirbyRainbow_InvisibleLineFix/rules.txt"/>
+    </GraphicPack>
     <Graphic>
         <api>1</api>
-        <device>00000000000000000000000000000000</device>
+        <device>000000000a0000000000000000000000</device>
         <VSync>0</VSync>
         <GX2DrawdoneSync>true</GX2DrawdoneSync>
         <UpscaleFilter>1</UpscaleFilter>
@@ -66,14 +171,14 @@
         <AsyncCompile>true</AsyncCompile>
         <vkAccurateBarriers>true</vkAccurateBarriers>
         <Overlay>
-            <Position>0</Position>
+            <Position>1</Position>
             <TextColor>4294967295</TextColor>
             <TextScale>100</TextScale>
             <FPS>true</FPS>
             <DrawCalls>false</DrawCalls>
-            <CPUUsage>false</CPUUsage>
+            <CPUUsage>true</CPUUsage>
             <CPUPerCoreUsage>false</CPUPerCoreUsage>
-            <RAMUsage>false</RAMUsage>
+            <RAMUsage>true</RAMUsage>
             <VRAMUsage>false</VRAMUsage>
             <Debug>false</Debug>
         </Overlay>
@@ -88,7 +193,7 @@
         </Notification>
     </Graphic>
     <Audio>
-        <api>0</api>
+        <api>3</api>
         <delay>2</delay>
         <TVChannels>1</TVChannels>
         <PadChannels>1</PadChannels>
@@ -96,12 +201,12 @@
         <TVVolume>50</TVVolume>
         <PadVolume>0</PadVolume>
         <InputVolume>50</InputVolume>
-        <TVDevice>default</TVDevice>
+        <TVDevice>alsa_output.pci-0000_0a_00.6.analog-stereo</TVDevice>
         <PadDevice></PadDevice>
         <InputDevice></InputDevice>
     </Audio>
     <Account>
-        <PersistentId>2147483649</PersistentId>
+        <PersistentId>2147483650</PersistentId>
         <OnlineEnabled>false</OnlineEnabled>
         <ActiveService>0</ActiveService>
     </Account>
