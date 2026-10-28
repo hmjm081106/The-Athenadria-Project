@@ -118,7 +118,7 @@ floating_modifier $mod
 tiling_drag modifier titlebar
 
 # start a terminal
-bindsym $mod+b exec --no-startup-id /usr/local/bin/firefox
+bindsym $mod+b exec --no-startup-id /home/athenadriauser/.local/bin/firefox-launch.sh
 bindsym $mod+Return exec alacritty
 bindsym $mod+Shift+Return exec i3-sensible-terminal
 

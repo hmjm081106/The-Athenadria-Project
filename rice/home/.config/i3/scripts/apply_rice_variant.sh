@@ -151,7 +151,11 @@ if pgrep -x firefox-bin >/dev/null 2>&1; then
         [ -n "$_locked" ] || break
         sleep 0.25
     done
-    setsid /usr/local/bin/firefox >/dev/null 2>&1 &
+    # Via the launcher, not /usr/local/bin/firefox directly: this runs from a
+    # systemd service with no DBUS_SESSION_BUS_ADDRESS, and firejailed Firefox
+    # dies without it ("DBus user socket was not found"). The launcher imports
+    # the address from i3. See ~/.local/bin/firefox-launch.sh.
+    setsid "$HOME/.local/bin/firefox-launch.sh" >/dev/null 2>&1 &
     disown
 fi
 

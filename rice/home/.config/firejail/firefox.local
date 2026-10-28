@@ -1,0 +1,12 @@
+# Athenadria: expose the shared Firefox rice stylesheet inside the sandbox.
+#
+# The system firefox profile does `whitelist /usr/share/firefox`, which turns
+# /usr/share into a tmpfs that shows ONLY whitelisted paths. The gold-and-lapis
+# rice lives at /usr/share/athenadria/firefox and each profile's
+# chrome/userChrome.css @imports it with a file:// URL. Without this line that
+# path does not exist inside the sandbox, the @import fails silently, and the
+# rice does nothing (Firefox launches fine, just unthemed). Whitelisting it
+# mounts it back into the tmpfs. This file is included early by the firefox
+# profile (`include firefox.local`); user config needs no root.
+whitelist /usr/share/athenadria/firefox
+read-only /usr/share/athenadria/firefox
