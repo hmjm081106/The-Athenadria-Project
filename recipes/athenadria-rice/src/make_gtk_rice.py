@@ -280,6 +280,7 @@ gtk-theme-name=Adwaita
 gtk-icon-theme-name={icon_theme}
 gtk-font-name=JetBrains Mono 10
 gtk-application-prefer-dark-theme={prefer_dark}
+gtk-cursor-theme-name=Egyptian
 gtk-cursor-theme-size=24
 gtk-toolbar-style=GTK_TOOLBAR_ICONS
 gtk-button-images=1

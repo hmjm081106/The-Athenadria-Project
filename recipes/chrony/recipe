@@ -1,0 +1,32 @@
+name=chrony
+version=4.7
+release=1
+summary="NTP client/server: keeps the clock in sync - a systemd-timesyncd replacement"
+homepage=https://chrony-project.org
+license="GPL-2.0-only"
+
+sources=(https://chrony-project.org/releases/chrony-${version}.tar.gz)
+sha256=(c0de41a8c051e5d32b101b5f7014b98ca978b18e592f30ce6840b6d4602d947b)
+watch=index:https://chrony-project.org/download.html
+
+# Time sync for a systemd-free Athenadria, replacing systemd-timesyncd. chrony
+# has its OWN hand-written configure (not autoconf), so only its own flags
+# work. Built, not installed, for now - it would coexist with timesyncd fine,
+# but is only wired up when Victoria is PID 1.
+#
+# --without-nettle/nss/gnutls: this box's nettle headers wouldn't compile
+# chrony's nettle backend (cmac_nettle.o / hash_nettle.o failed). Those
+# backends only provide NTS/authenticated NTP; a plain NTP client - all a
+# desktop needs to keep its clock - builds fine without them.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --sysconfdir=/etc --mandir=/usr/share/man \
+        --without-nettle --without-nss --without-gnutls
+    make
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

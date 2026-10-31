@@ -1,0 +1,58 @@
+name=elogind
+version=257.16
+release=1
+summary="Standalone logind: session/seat tracking lifted out of systemd, for a system without it"
+homepage=https://github.com/elogind/elogind
+license="LGPL-2.1-or-later"
+
+sources=(https://github.com/elogind/elogind/archive/refs/tags/v${version}.tar.gz)
+sha256=(3c8146409bfb9daa77f272212c2b0bf0ae727c782ec87ece0d2d25e0e5bf5f4c)
+watch=index:https://github.com/elogind/elogind/tags
+
+# WHY ELOGIND
+#
+# Victoria (Athenadria's init) is replacing systemd. systemd-logind goes with
+# it, but the desktop still needs a logind: polkit asks it which session a
+# request came from, i3lock and the lid-close hook rely on its session/seat
+# tracking, and loginctl is its client. elogind is systemd-logind extracted to
+# stand alone - the same D-Bus API (org.freedesktop.login1), no systemd under
+# it. This is the keystone of the systemd replacement.
+#
+# BUILT, NOT INSTALLED (for now)
+#
+# This box still runs systemd, so elogind is built and staged but must NOT be
+# installed yet: it collides with systemd-logind (both own /usr/bin/loginctl
+# and both claim org.freedesktop.login1 on the bus). It gets installed only
+# when Victoria is PID 1 and systemd-logind is gone.
+#
+# OPTIONS, AND WHY
+#   mode=release                 drop the developer assertions
+#   default-hierarchy=unified    cgroup v2, which this kernel runs
+#   cgroup-controller=elogind    elogind's own named controller, the default
+#   pam=enabled + pamlibdir       sessions are created at login via pam_elogind,
+#     =/usr/lib/security          installed where polkit's PAM helper already is
+#   utmp=false                   this system wires up no utmp/wtmp
+#   man/html=disabled            no docbook toolchain wanted here
+#   tests=false                  skip the test tree
+#   default-kill-user-processes   leave a user's processes running on logout,
+#     =false                      which is what a desktop expects
+
+build() {
+    meson setup $name-$version build \
+        --prefix=/usr --buildtype=release --sysconfdir=/etc --localstatedir=/var \
+        -Dmode=release \
+        -Ddefault-hierarchy=unified \
+        -Dcgroup-controller=elogind \
+        -Dpam=enabled \
+        -Dpamlibdir=/usr/lib/security \
+        -Dutmp=false \
+        -Dman=disabled \
+        -Dhtml=disabled \
+        -Dtests=false \
+        -Ddefault-kill-user-processes=false
+    meson compile -C build
+}
+
+stage() {
+    meson install -C build --destdir "$STAGE"
+}

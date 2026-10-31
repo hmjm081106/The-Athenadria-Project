@@ -1,0 +1,25 @@
+name=sysklogd
+version=2.7.2
+release=1
+summary="Classic system logging daemon - a systemd-journald replacement writing to /var/log"
+homepage=https://github.com/troglobit/sysklogd
+license="BSD-3-Clause"
+
+sources=(https://github.com/troglobit/sysklogd/releases/download/v${version}/sysklogd-${version}.tar.gz)
+sha256=(bc410ca64551a11fac6518b418fb6b8afbd888a70af2c5eb353334a706727bca)
+watch=index:https://github.com/troglobit/sysklogd/tags
+
+# Logging for a systemd-free Athenadria, replacing systemd-journald with classic
+# syslog to /var/log. Autotools (the release tarball ships ./configure). Built,
+# not installed, for now; wired up when Victoria is PID 1.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --sysconfdir=/etc --disable-static
+    make
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

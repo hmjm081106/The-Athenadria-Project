@@ -1,0 +1,156 @@
+#!/bin/bash
+# victoria-online - confirm Victoria is the live init and the stack is healthy.
+#
+# Run it after booting the "Victoria" GRUB entry. It reports whether PID 1 is
+# actually Victoria (not systemd), queries Victoria's control socket for every
+# service's state, and spot-checks the pieces that make this a usable desktop:
+# dbus, elogind's seat, eudev, the network, and the X11/i3 session.
+#
+# It is read-only and safe to run under systemd too - there it simply tells you
+# Victoria is NOT running and you are on the fallback. Exit status: 0 = Victoria
+# online and no failed services, 1 = online but something is failed/degraded,
+# 2 = Victoria is not PID 1 (systemd fallback or unknown init).
+#
+# Override the socket with VICTORIA_SOCK (default /run/victoria/control.sock).
+
+SOCK="${VICTORIA_SOCK:-/run/victoria/control.sock}"
+GREEN=$'\033[32m'; RED=$'\033[31m'; YEL=$'\033[33m'; DIM=$'\033[2m'; BOLD=$'\033[1m'; OFF=$'\033[0m'
+[ -t 1 ] || { GREEN=; RED=; YEL=; DIM=; BOLD=; OFF=; }
+
+ok()   { printf '  %-16s %s%s%s  %s[OK]%s\n'   "$1" "" "$2" "" "$GREEN" "$OFF"; }
+bad()  { printf '  %-16s %s%s%s  %s[FAIL]%s\n' "$1" "$RED" "$2" "$OFF" "$RED" "$OFF"; }
+na()   { printf '  %-16s %s%s  [--]%s\n'       "$1" "$DIM" "$2" "$OFF"; }
+
+line() { printf '%s=========================================================%s\n' "$DIM" "$OFF"; }
+
+echo
+line
+printf '  %sVICTORIA%s - system confirmation\n' "$BOLD" "$OFF"
+line
+
+# --- 1. Is Victoria PID 1? ----------------------------------------------------
+pid1="$(cat /proc/1/comm 2>/dev/null)"
+exe1="$(readlink /proc/1/exe 2>/dev/null)"   # needs root; best-effort
+if [ "$pid1" = "victoria" ]; then
+    ok "PID 1" "victoria"
+    [ -n "$exe1" ] && printf '  %-16s %s%s%s\n' "  /proc/1/exe" "$DIM" "$exe1" "$OFF"
+    VICTORIA_IS_PID1=1
+else
+    bad "PID 1" "${pid1:-unknown}  <- Victoria is NOT the running init"
+    printf '  %sThis box is on the fallback init. Boot the "Victoria" GRUB entry.%s\n' "$DIM" "$OFF"
+    VICTORIA_IS_PID1=0
+fi
+
+# cgroup2 (elogind needs it; Victoria mounts it as PID 1)
+if grep -q 'cgroup2 /sys/fs/cgroup ' /proc/mounts 2>/dev/null; then ok "cgroup2" "mounted"; else na "cgroup2" "not mounted"; fi
+
+# control socket
+if [ -S "$SOCK" ]; then ok "control socket" "$SOCK"; else na "control socket" "$SOCK (absent)"; fi
+
+# --- 2. Services, straight from Victoria's json verb --------------------------
+echo
+printf '  %sservices%s\n' "$BOLD" "$OFF"
+svc_summary="$(VSOCK="$SOCK" python3 -I - <<'PY'
+import os, socket, sys, json
+sock = os.environ["VSOCK"]
+try:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2)
+    s.connect(sock); s.sendall(b"json\n")
+    buf = b""
+    while True:
+        c = s.recv(4096)
+        if not c: break
+        buf += c
+    s.close()
+    data = json.loads(buf.decode())
+except Exception as e:
+    print("ERR", e); sys.exit(0)
+
+order = {"running":0, "restarting":1, "finished":2, "stopped":3, "failed":4}
+for d in sorted(data, key=lambda d: (order.get(d.get("state"), 9), d.get("name",""))):
+    mark = {"running":"+","finished":".","failed":"x","restarting":"~","stopped":"-"}.get(d.get("state"),"?")
+    print("SVC %s %-14s %-11s pid=%-6s restarts=%s" % (
+        mark, d.get("name",""), d.get("state",""),
+        d.get("pid") or "-", d.get("restarts",0)))
+run  = sum(1 for d in data if d.get("state")=="running")
+fin  = sum(1 for d in data if d.get("state")=="finished")
+fail = sum(1 for d in data if d.get("state")=="failed")
+rst  = sum(1 for d in data if d.get("state")=="restarting")
+tot_restarts = sum(int(d.get("restarts",0)) for d in data)
+print("SUM %d %d %d %d %d" % (run, fin, fail, rst, tot_restarts))
+PY
+)"
+
+FAILED=0
+if [ -z "$svc_summary" ] || printf '%s' "$svc_summary" | grep -q '^ERR'; then
+    na "  (socket)" "Victoria did not answer on $SOCK"
+    [ "$VICTORIA_IS_PID1" = 1 ] && FAILED=1
+else
+    while IFS= read -r l; do
+        case "$l" in
+            SVC\ +*) printf '  %s%s%s\n' "$GREEN" "${l#SVC + }" "$OFF" ;;
+            SVC\ x*) printf '  %s%s%s\n' "$RED"   "${l#SVC x }" "$OFF" ;;
+            SVC\ ~*) printf '  %s%s%s\n' "$YEL"   "${l#SVC ~ }" "$OFF" ;;
+            SVC\ *)  printf '  %s\n'            "${l#SVC ? }" ;;
+            SUM\ *)  set -- $l
+                     run=$2; fin=$3; fail=$4; rst=$5; trst=$6
+                     echo
+                     printf '  running %s%s%s  finished %s  failed %s%s%s  restarting %s  total-restarts %s%s%s\n' \
+                        "$GREEN" "$run" "$OFF" "$fin" \
+                        "$([ "$fail" -gt 0 ] && echo "$RED" || echo "$GREEN")" "$fail" "$OFF" \
+                        "$rst" \
+                        "$([ "$trst" -gt 0 ] && echo "$YEL" || echo "$GREEN")" "$trst" "$OFF"
+                     [ "$fail" -gt 0 ] && FAILED=1
+                     [ "$rst"  -gt 0 ] && FAILED=1
+                     ;;
+        esac
+    done <<< "$svc_summary"
+fi
+
+# --- 3. Health spot-checks ----------------------------------------------------
+echo
+printf '  %shealth%s\n' "$BOLD" "$OFF"
+
+# dbus
+if [ -S /run/dbus/system_bus_socket ]; then
+    if dbus-send --system --print-reply --dest=org.freedesktop.DBus \
+         /org/freedesktop/DBus org.freedesktop.DBus.ListNames >/dev/null 2>&1; then
+        ok "dbus" "system bus answers"
+    else ok "dbus" "socket present"; fi
+else na "dbus" "no system bus socket"; fi
+
+# elogind seat
+seats="$(loginctl list-seats --no-legend 2>/dev/null | awk '{print $1}' | paste -sd, -)"
+if [ -n "$seats" ]; then ok "elogind seat" "$seats"; else na "elogind seat" "no seats (loginctl)"; fi
+
+# eudev
+if pgrep -x udevd >/dev/null 2>&1 || pgrep -x systemd-udevd >/dev/null 2>&1; then
+    devs="$(find /dev -type c 2>/dev/null | wc -l)"
+    ok "udev" "running, ${devs} char devices"
+else na "udev" "udevd not found"; fi
+
+# network
+nstate="$(nmcli -t -f STATE general 2>/dev/null | head -1)"
+if [ -n "$nstate" ]; then ok "network" "NetworkManager: $nstate"
+elif ip -4 route show default 2>/dev/null | grep -q .; then ok "network" "default route up"
+else na "network" "no default route"; fi
+
+# desktop
+if [ -e /tmp/.X11-unix/X1 ]; then
+    who="$(pgrep -x i3 >/dev/null 2>&1 && ps -o user= -C i3 2>/dev/null | head -1)"
+    ok "desktop" "Xorg :1 up${who:+, i3 as $who}"
+else na "desktop" "no X11 :1 socket"; fi
+
+# --- verdict ------------------------------------------------------------------
+echo
+line
+if [ "$VICTORIA_IS_PID1" != 1 ]; then
+    printf '  %sVICTORIA IS NOT RUNNING%s  (on the fallback init)\n' "$RED$BOLD" "$OFF"
+    line; echo; exit 2
+elif [ "$FAILED" = 0 ]; then
+    printf '  %sVICTORIA IS ONLINE%s  - all services healthy\n' "$GREEN$BOLD" "$OFF"
+    line; echo; exit 0
+else
+    printf '  %sVICTORIA IS ONLINE - DEGRADED%s  (see failed/restarting above)\n' "$YEL$BOLD" "$OFF"
+    line; echo; exit 1
+fi

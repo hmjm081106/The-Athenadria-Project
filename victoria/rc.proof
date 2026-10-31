@@ -1,0 +1,20 @@
+# Milestone-2 proof: drive the supervisor through victoriactl.
+echo
+echo "[proof] === initial status (all services just started) ==="
+victoriactl status
+echo
+echo "[proof] waiting 5s to watch 'flaky' respawn and 'greeter' finish..."
+sleep 5
+echo "[proof] === status after 5s ==="
+victoriactl status
+echo
+echo "[proof] stopping 'ticker' via the control socket..."
+victoriactl stop ticker
+sleep 1
+echo "[proof] === status after stop (ticker should be 'stopped') ==="
+victoriactl status
+echo
+echo "[proof] === JSON - this is exactly what the minerva3d overlay will read ==="
+victoriactl json
+echo
+echo "[proof] done - handing back to Victoria, which will shut down."

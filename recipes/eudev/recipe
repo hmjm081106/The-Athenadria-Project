@@ -1,0 +1,50 @@
+name=eudev
+version=3.2.15
+release=1
+summary="Standalone udev: the device manager forked from systemd-udev, for a system without systemd"
+homepage=https://github.com/eudev-project/eudev
+license="GPL-2.0-or-later"
+
+sources=(https://github.com/eudev-project/eudev/releases/download/v${version}/eudev-${version}.tar.gz)
+sha256=(eb69809fc0d1187f2463ab2149c53aa9f42a78e59f14ebea68eae6cb6b4fc1c3)
+watch=index:https://github.com/eudev-project/eudev/tags
+
+# WHY EUDEV
+#
+# Victoria (Athenadria's init) is replacing systemd, and systemd-udevd goes
+# with it. eudev is udev lifted out of systemd and kept alive by the Gentoo
+# project: same /dev management, same rules, same udevadm and libudev, with no
+# systemd under it.
+#
+# BUILT, NOT INSTALLED (for now)
+#
+# eudev ships libudev.so.1 and udevadm, which collide with the systemd udev
+# this box still runs (both own those paths). It installs only when Victoria
+# is PID 1 and systemd-udevd is gone.
+#
+# Autotools, not meson: the RELEASE tarball already carries ./configure (the
+# git archive would need autogen.sh and the whole autotools chain).
+#   --with-rootprefix=/usr --with-rootlibdir=/usr/lib : the merged-/usr layout
+#   --disable-manpages : no docbook toolchain wanted here
+#   --disable-static   : shared libraries only, like the rest of the system
+#   --enable-hwdb      : the hardware database (udevadm builds it at runtime)
+
+build() {
+    cd $name-$version
+    ./configure \
+        --prefix=/usr \
+        --sysconfdir=/etc \
+        --sbindir=/usr/sbin \
+        --libdir=/usr/lib \
+        --with-rootprefix=/usr \
+        --with-rootlibdir=/usr/lib \
+        --disable-manpages \
+        --disable-static \
+        --enable-hwdb
+    make
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

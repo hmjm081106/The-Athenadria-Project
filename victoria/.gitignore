@@ -1,0 +1,18 @@
+# Victoria build artifacts — all regenerable via the build-*.sh scripts.
+# Never commit: GitHub rejects files >100 MB (victoria-root.ext4 is ~400 MB)
+# and these would bloat history permanently.
+
+# Image / archive outputs
+*.cpio.gz
+*.ext4
+
+# Boot + build logs
+*.log
+
+# Extracted root / initramfs trees (staging output, incl. Minerva .stage dirs)
+initramfs/
+initramfs-int/
+
+# Compiled binaries (built from victoria.c / victoriactl.c)
+/victoria
+/victoriactl
