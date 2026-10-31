@@ -23,8 +23,14 @@ for d in /sys/class/net/*; do
 done
 [ -z "$IFACE" ] && { note "No wireless interface found"; exit 1; }
 
-# NetworkManager, if it ever gets installed, owns the device; defer to it.
-if command -v nmcli >/dev/null 2>&1 && nmcli -t general status >/dev/null 2>&1; then
+# NetworkManager, if it ever gets installed, owns the device; defer to it -- but
+# ONLY when it actually manages THIS interface. On a box where wifi is handed to
+# wpa_supplicant directly, NM reports the device "unmanaged"; deferring to it
+# then yields an empty scan (NM won't touch the radio), so fall through to the
+# wpa_cli path instead. nm_state is empty if NM isn't running or doesn't know it.
+nm_state=$(nmcli -t -f DEVICE,STATE device status 2>/dev/null \
+           | awk -F: -v d="$IFACE" '$1==d {print $2}')
+if command -v nmcli >/dev/null 2>&1 && [ -n "$nm_state" ] && [ "$nm_state" != "unmanaged" ]; then
     sel=$(nmcli -t -f SIGNAL,SECURITY,SSID device wifi list --rescan yes \
           | awk -F: '$3 != "" {printf "%s  %s  %s\n", $3, $1"%", $2}' \
           | rofi_menu "Wi-Fi ($IFACE)")

@@ -2,9 +2,9 @@
 . ~/.config/polybar/scripts/palette.sh
 # Ethernet takes priority; fall back to wifi; else disconnected.
 #
-# WiFi (wlp130s0) runs its own wpa_supplicant@wlp130s0 service and is NOT
-# managed by NetworkManager (router-interop workaround), so its status is
-# read via wpa_cli instead of nmcli.
+# WiFi runs its own wpa_supplicant@<iface> service and is NOT managed by
+# NetworkManager (router-interop workaround), so its status is read via wpa_cli
+# instead of nmcli. The interface is detected below, not hard-coded.
 #
 # Ethernet detection deliberately does NOT depend on nmcli: this machine uses
 # systemd-networkd, so nmcli returns nothing and the branch never fired.
@@ -32,8 +32,20 @@ if [ -n "$eth" ]; then
     exit 0
 fi
 
-ssid=$(wpa_cli -i wlp130s0 status 2>/dev/null | awk -F= '$1=="ssid"{print $2; exit}')
-ip4=$(ip -4 -o addr show wlp130s0 2>/dev/null | awk '{print $4}')
+# Find the wireless interface rather than hard-coding one: the name is bus-path
+# derived (wlp6s0 here, wlp130s0 on the box this rice came from), so a fixed name
+# reads a device that does not exist and the module is stuck on "disconnected".
+wifi=""
+for dev in /sys/class/net/*; do
+    [ -d "$dev/wireless" ] && { wifi=$(basename "$dev"); break; }
+done
+
+ssid=""
+ip4=""
+if [ -n "$wifi" ]; then
+    ssid=$(wpa_cli -i "$wifi" status 2>/dev/null | awk -F= '$1=="ssid"{print $2; exit}')
+    ip4=$(ip -4 -o addr show "$wifi" 2>/dev/null | awk '{print $4}')
+fi
 if [ -n "$ssid" ] && [ -n "$ip4" ]; then
     echo "%{F$C_GOLD_BRIGHT}󰖩 %{F-}%{F$C_CREAM}${ssid}%{F-}"
 else
