@@ -69,22 +69,37 @@ cp -a /usr/share/dbus-1 "$ROOT/usr/share/" 2>/dev/null || true
 mkdir -p "$ROOT/etc/dbus-1"; cp -a /etc/dbus-1/. "$ROOT/etc/dbus-1/" 2>/dev/null || true
 printf '%s\n' "$(head -c16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > "$ROOT/etc/machine-id"
 mkdir -p "$ROOT/var/lib/dbus"; cp "$ROOT/etc/machine-id" "$ROOT/var/lib/dbus/machine-id"
-# root + the messagebus user dbus drops to, plus the groups udev rules name
-cat > "$ROOT/etc/passwd" <<'EOF'
-root:x:0:0:root:/root:/bin/sh
-messagebus:x:18:18:D-Bus:/run/dbus:/sbin/nologin
-EOF
-cat > "$ROOT/etc/group" <<'EOF'
-root:x:0:
-tty:x:5:
-disk:x:6:
-messagebus:x:18:
-input:x:24:
-render:x:27:
-video:x:28:
-audio:x:29:
-kvm:x:61:
-EOF
+# /etc/passwd and /etc/group are DERIVED from this box so the test matches the
+# real root Victoria boots. The old two-line list left out every user a dbus
+# policy names (polkitd, systemd-*, ...) and every group a udev rule names
+# (dialout, cdrom, ...), so dbus logged "Unknown username X" and udevd logged
+# "specified group X unknown" on every boot. Instead: scan the dbus policies and
+# udev rules ALREADY staged into the initramfs for the accounts they reference,
+# then copy those accounts verbatim from the host (getent). Names the host
+# itself lacks (pulse, sgx on this AMD box) are skipped, so the test shows
+# exactly the residue a real boot would -- no invented accounts, nothing to drift.
+echo "   + /etc/passwd + /etc/group (from the host, matching the staged policies)"
+{
+    # root is pinned -- it needs a shell that exists in the initramfs (/bin/sh).
+    echo 'root:x:0:0:root:/root:/bin/sh'
+    { echo messagebus
+      grep -rhoE 'user="[^"]+"' "$ROOT/usr/share/dbus-1" "$ROOT/etc/dbus-1" 2>/dev/null \
+        | sed -E 's/.*user="([^"]+)".*/\1/' || true
+    } | sort -u | while read -r u; do
+        [ "$u" = root ] && continue
+        getent passwd "$u" || true
+    done
+} > "$ROOT/etc/passwd"
+{
+    echo 'root:x:0:'
+    { printf '%s\n' tty disk messagebus input render video audio kvm
+      grep -rhoE 'GROUP="[^"]+"' "$ROOT/usr/lib/udev/rules.d" "$ROOT/etc/udev/rules.d" 2>/dev/null \
+        | sed -E 's/.*GROUP="([^"]+)".*/\1/' || true
+    } | sort -u | while read -r g; do
+        [ "$g" = root ] && continue
+        getent group "$g" || true
+    done
+} > "$ROOT/etc/group"
 
 echo "   + elogind (from the staged build): daemon, loginctl, lib, login1 dbus policy"
 ELOGIND_STAGE="$(ls -d /var/tmp/minerva/elogind-*/.stage 2>/dev/null | head -1)"
