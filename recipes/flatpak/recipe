@@ -1,6 +1,6 @@
 name=flatpak
 version=1.18.4
-release=1
+release=2
 summary="flatpak"
 homepage=https://www.x.org/
 license="custom"
@@ -11,7 +11,11 @@ watch=github:flatpak/flatpak
 
 
 build() {
-    meson setup $name-$version build --prefix=/usr --buildtype=release -Dsystem_helper=disabled -Ddconf=disabled -Dmalcontent=disabled -Dgir=disabled -Dgtkdoc=disabled -Dman=disabled -Dwayland_security_context=disabled -Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus-proxy -Dtests=false;
+    # system_helper=enabled builds /usr/libexec/flatpak-system-helper plus its
+    # polkit action and system D-Bus service, which is what lets `flatpak
+    # install --system` elevate via polkit instead of failing. Was disabled,
+    # so only per-user installs worked.
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dsystem_helper=enabled -Ddconf=disabled -Dmalcontent=disabled -Dgir=disabled -Dgtkdoc=disabled -Dman=disabled -Dwayland_security_context=disabled -Dsystem_bubblewrap=/usr/bin/bwrap -Dsystem_dbus_proxy=/usr/bin/xdg-dbus-proxy -Dtests=false;
     meson compile -C build
 }
 

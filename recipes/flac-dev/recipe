@@ -1,0 +1,55 @@
+name=flac-dev
+version=1.5.0
+release=1
+summary="Headers and pkg-config files for the FLAC that athenadria-base already ships"
+homepage=https://xiph.org/flac/
+license="BSD-3-Clause"
+
+sources=(https://github.com/xiph/flac/releases/download/${version}/flac-${version}.tar.xz)
+sha256=(f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920)
+watch=github:xiph/flac
+
+# WHY THIS PACKAGE EXISTS
+#
+# athenadria-base ships /usr/lib/libFLAC.so and /usr/lib/libFLAC++.so with no
+# headers and no .pc files, so nothing on this system can be built against
+# FLAC. gst-plugins-base, libsndfile and anything that decodes .flac want it.
+#
+# Dev files only, exactly like lcms2-dev: base owns the libraries. This package
+# ships only /usr/include/FLAC, /usr/include/FLAC++ and the two .pc files, and
+# deliberately drops the libraries so no --force is ever needed - the linker
+# finds base's libFLAC via -lFLAC as it always did.
+#
+# The version is measured, not chosen: base's libFLAC.so carries SONAME
+# libFLAC.so.14 and reports "reference libFLAC 1.5.0", and libFLAC++.so is
+# SONAME .11 - that pairing is FLAC 1.5.0. Older headers would be a soname 8
+# library's headers (1.3.x) and would declare a different ABI.
+
+build() {
+    # Tarball unpacks to flac-$version while this package is flac-dev.
+    # Autotools, not CMake: configure emits the flac.pc / flac++.pc we want.
+    # --disable-programs keeps the flac/metaflac binaries (base's) from building;
+    # the libraries still build because the .pc generation needs the tree
+    # configured, but we drop them in stage().
+    cd flac-$version
+    ./configure --prefix=/usr \
+        --disable-doxygen-docs \
+        --disable-examples \
+        --disable-programs
+    make
+}
+
+stage() {
+    cd flac-$version
+    make install DESTDIR="$STAGE"
+
+    # Keep the headers and the two .pc files; drop everything base already owns
+    # or that a dev-files package has no business shipping.
+    # Measured: the shared build emits .so + .la (libtool archives), no static
+    # .a, and --disable-programs means there is no /usr/bin at all.
+    rm -rf "$STAGE"/usr/lib/libFLAC.so*   "$STAGE"/usr/lib/libFLAC++.so*   \
+           "$STAGE"/usr/lib/libFLAC.la    "$STAGE"/usr/lib/libFLAC++.la    \
+           "$STAGE"/usr/lib/libFLAC.a     "$STAGE"/usr/lib/libFLAC++.a     \
+           "$STAGE"/usr/bin \
+           "$STAGE"/usr/share
+}

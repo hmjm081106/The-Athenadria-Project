@@ -1,0 +1,73 @@
+name=v4l-utils-dev
+version=1.30.1
+release=1
+summary="Header and pkg-config file for the libv4l2 that athenadria-base already ships"
+homepage=https://linuxtv.org/
+license="LGPL-2.1-or-later"
+
+# linuxtv.org (the upstream home) sits behind an anti-bot challenge that serves
+# an HTML page instead of the tarball to any non-browser fetch, so it cannot be
+# a source URL. The maintainer's GitHub mirror is the only scriptable source.
+# Its auto-generated tag archive is byte-stable for a given tag, so the sha256
+# holds; the archive unpacks to a mangled top dir (GitHub strips the leading "v"
+# of the tag "v4l-utils-1.30.1"), which is why stage() finds the header by path
+# instead of naming the directory.
+sources=(https://github.com/gjasny/v4l-utils/archive/refs/tags/v4l-utils-${version}.tar.gz)
+sha256=(7ef2e5bf80940053fc02c5343c89411123901928f609045323ffa19ce3295ee3)
+watch=github:gjasny/v4l-utils
+
+# WHY THIS PACKAGE EXISTS
+#
+# athenadria-base ships libv4l2.so.0 (and libv4lconvert/libv4l1) with no headers
+# and no .pc file, so nothing can be built against libv4l2 - the userspace shim
+# some camera apps use instead of raw V4L2 ioctls.
+#
+# Unlike the other dev packages this one does NOT build upstream. v4l-utils is a
+# whole meson project (qv4l2, v4l2-tracer, libdvbv5, the utilities) and the
+# library half drags in libjpeg and more; building all of that to keep one
+# header is wrong. libv4l2.h is self-contained - it includes only stdio.h,
+# unistd.h and stdint.h - and base's libv4l2.so.0 exports exactly the v4l2_*
+# symbols it declares (verified: a program using libv4l2.h compiles and links
+# against base's library). So this package ships the authentic upstream header
+# (pinned by sha256) plus libv4l-plugin.h, which install_headers() ships beside
+# it, and a hand-written libv4l2.pc.
+#
+# The .pc deliberately OMITS upstream's "Requires.private: libv4lconvert".
+# pkgconf refuses to resolve a .pc whose Requires.private names a missing .pc,
+# and base ships no libv4lconvert.pc; Requires.private only matters for static
+# linking, base ships no libv4l2.a, and base's libv4l2.so.0 already lists
+# libv4lconvert.so.0 in its own DT_NEEDED - so dropping it is correct here and
+# -lv4l2 resolves cleanly. libv4lconvert.h is not shipped: it needs
+# <sys/videoio.h>, which base does not provide, so it could not compile anyway.
+#
+# The version tracks the mirror tag; libv4l2's public API has been frozen for
+# years, so it need not match base's build to the micro the way lcms2 did - the
+# compile-and-link check against base's .so is the real guarantee.
+
+build() {
+    :   # nothing to compile; the header is shipped from the pinned tarball
+}
+
+stage() {
+    # Find the headers by path, not by the archive's mangled top directory.
+    local inc
+    inc=$(dirname "$(find . -path '*/lib/include/libv4l2.h' | head -1)")
+    install -d "$STAGE"/usr/include
+    install -m644 "$inc/libv4l2.h"       "$STAGE"/usr/include/libv4l2.h
+    install -m644 "$inc/libv4l-plugin.h" "$STAGE"/usr/include/libv4l-plugin.h
+
+    install -d "$STAGE"/usr/lib/pkgconfig
+    cat > "$STAGE"/usr/lib/pkgconfig/libv4l2.pc <<'PC'
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: libv4l2
+Description: v4l2 device access library
+URL: https://linuxtv.org/
+Version: 1.30.1
+Libs: -L${libdir} -lv4l2
+Cflags: -I${includedir}
+PC
+}

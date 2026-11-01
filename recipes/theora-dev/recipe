@@ -1,0 +1,52 @@
+name=theora-dev
+version=1.2.0
+release=1
+summary="Headers and pkg-config files for the libtheora that athenadria-base already ships"
+homepage=https://www.theora.org/
+license="BSD-3-Clause"
+
+sources=(https://downloads.xiph.org/releases/theora/libtheora-${version}.tar.xz)
+sha256=(ebdf77a8f5c0a8f7a9e42323844fa09502b34eb1d1fece7b5f54da41fe2122ec)
+watch=index:https://downloads.xiph.org/releases/theora/
+
+# WHY THIS PACKAGE EXISTS
+#
+# athenadria-base ships libtheora.so.1, libtheoradec.so.2 and libtheoraenc.so.2
+# with no headers and no .pc files. gst-plugins-base and anything that muxes
+# Theora video want them.
+#
+# Dev files only, like lcms2-dev: base owns the three libraries. This package
+# ships only /usr/include/theora and theora.pc / theoradec.pc / theoraenc.pc.
+#
+# The version is measured, not chosen: base's libtheora is SONAME .1 with a
+# .so.1.4.1 debug name, libtheoradec is SONAME .2, libtheoraenc SONAME .2, and
+# the library reports "theora 1.2.0". 1.1.1 (the previous release) is soname
+# .1/.2 too but a different micro ABI, so the headers must be 1.2.0.
+#
+# theora.pc carries "Requires: ogg >= 1.3.4"; base ships ogg.pc, so pkg-config
+# resolves it. configure needs ogg's headers, which base also ships
+# (/usr/include/ogg/ogg.h), so this builds on the installed system.
+
+build() {
+    # Tarball unpacks to libtheora-$version, not theora-dev-$version.
+    cd libtheora-$version
+    ./configure --prefix=/usr \
+        --disable-examples \
+        --disable-oggtest \
+        --disable-vorbistest \
+        --disable-sdltest
+    make
+}
+
+stage() {
+    cd libtheora-$version
+    make install DESTDIR="$STAGE"
+
+    # Keep /usr/include/theora and the three .pc files; drop the libraries
+    # (base owns them) and the docs/spec.
+    rm -rf "$STAGE"/usr/lib/libtheora.so*    "$STAGE"/usr/lib/libtheora.la    "$STAGE"/usr/lib/libtheora.a    \
+           "$STAGE"/usr/lib/libtheoradec.so* "$STAGE"/usr/lib/libtheoradec.la "$STAGE"/usr/lib/libtheoradec.a \
+           "$STAGE"/usr/lib/libtheoraenc.so* "$STAGE"/usr/lib/libtheoraenc.la "$STAGE"/usr/lib/libtheoraenc.a \
+           "$STAGE"/usr/bin \
+           "$STAGE"/usr/share
+}

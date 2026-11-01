@@ -1,0 +1,43 @@
+name=mpg123-dev
+version=1.33.7
+release=1
+summary="Headers and pkg-config files for the mpg123 libraries that athenadria-base already ships"
+homepage=https://www.mpg123.de/
+license="LGPL-2.1-only"
+
+sources=(https://www.mpg123.de/download/mpg123-${version}.tar.bz2)
+sha256=(31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee)
+watch=index:https://www.mpg123.de/download/
+
+# WHY THIS PACKAGE EXISTS
+#
+# athenadria-base ships libmpg123.so.0, libout123.so.0 and libsyn123.so.0 with
+# no headers and no .pc files. gst-plugins and anything that decodes MP3 want
+# libmpg123; libout123/libsyn123 round out the family base already carries.
+#
+# Dev files only, like lcms2-dev: base owns the three libraries. This package
+# ships only fmt123.h / mpg123.h / out123.h / syn123.h and the three .pc files.
+#
+# The version is measured, not chosen: base's libmpg123 is SONAME .0 with a
+# .so.0.49.4 debug name and the library reports "1.33.7".
+#
+# The .pc files carry no Requires, so nothing else is needed to resolve them.
+
+build() {
+    cd mpg123-$version
+    ./configure --prefix=/usr
+    make
+}
+
+stage() {
+    cd mpg123-$version
+    make install DESTDIR="$STAGE"
+
+    # Keep the four headers and the three .pc files; drop the libraries base
+    # owns and the mpg123/out123 command-line tools and man pages.
+    rm -rf "$STAGE"/usr/lib/libmpg123.so* "$STAGE"/usr/lib/libmpg123.la "$STAGE"/usr/lib/libmpg123.a \
+           "$STAGE"/usr/lib/libout123.so* "$STAGE"/usr/lib/libout123.la "$STAGE"/usr/lib/libout123.a \
+           "$STAGE"/usr/lib/libsyn123.so* "$STAGE"/usr/lib/libsyn123.la "$STAGE"/usr/lib/libsyn123.a \
+           "$STAGE"/usr/bin \
+           "$STAGE"/usr/share
+}

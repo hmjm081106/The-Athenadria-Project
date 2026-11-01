@@ -1,0 +1,65 @@
+name=lame-dev
+version=3.100
+release=1
+summary="Header and pkg-config file for the LAME that athenadria-base already ships"
+homepage=https://lame.sourceforge.io/
+license="LGPL-2.0-only"
+
+sources=(https://downloads.sourceforge.net/project/lame/lame/3.100/lame-${version}.tar.gz)
+sha256=(ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e)
+watch=sourceforge:lame
+
+# WHY THIS PACKAGE EXISTS
+#
+# athenadria-base ships libmp3lame.so.0 with no header and no .pc file, so
+# nothing can be built against LAME. gst-plugins and anything that encodes MP3
+# wants it.
+#
+# Dev files only, like lcms2-dev: base owns the library. This package ships
+# /usr/include/lame/lame.h and a lame.pc.
+#
+# LAME is the one codec here that ships NO pkg-config file upstream - it never
+# had one - so stage() writes a lame.pc by hand. Consumers that look for LAME
+# via pkg-config (meson's dependency('lame') fallback, some configure scripts)
+# then find it; -lmp3lame still works directly as it always did.
+#
+# The version is measured, not chosen: base's libmp3lame is SONAME .0 with a
+# .so.0.0.0 debug name - that is LAME 3.100, the only release in the 3.100
+# series and the last LAME release.
+
+build() {
+    cd lame-$version
+    # --disable-frontend keeps the `lame` command-line tool (base's) from being
+    # built; only the library, header and the (hand-written) .pc matter here.
+    ./configure --prefix=/usr --disable-frontend
+    make
+}
+
+stage() {
+    cd lame-$version
+    make install DESTDIR="$STAGE"
+
+    # Drop the library (base owns it) and the static/libtool archives.
+    rm -rf "$STAGE"/usr/lib/libmp3lame.so* \
+           "$STAGE"/usr/lib/libmp3lame.la  \
+           "$STAGE"/usr/lib/libmp3lame.a   \
+           "$STAGE"/usr/bin \
+           "$STAGE"/usr/share
+
+    # LAME ships no .pc upstream; write one that points at base's library.
+    install -d "$STAGE"/usr/lib/pkgconfig
+    cat > "$STAGE"/usr/lib/pkgconfig/lame.pc <<'PC'
+prefix=/usr
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: lame
+Description: LAME ain't an MP3 encoder
+URL: https://lame.sourceforge.io/
+Version: 3.100
+Libs: -L${libdir} -lmp3lame
+Libs.private: -lm
+Cflags: -I${includedir}
+PC
+}
