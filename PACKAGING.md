@@ -234,3 +234,67 @@ alongside `recipes/dejavu-fonts/recipe` (install files) and
 `recipes/dosbox-staging/recipe` (fetch, patch six upstream defects, meson
 build, DESTDIR install). Between them they cover most of what a recipe ever
 has to do.
+
+---
+
+## Reproducibility: the stage-0 seed, and rebuilding everything above it
+
+The goal is that a clean clone of this repository, plus a small pinned seed,
+can rebuild Athenadria's package set from verified sources and prove the result
+matches. That splits into two tiers.
+
+### Stage 0 — the seed (not yet buildable from this repo)
+
+Eleven installed packages have **no recipe here**, so they cannot be rebuilt
+from the tree. They are the reproducibility boundary — the "stage 0" seed that
+everything else is built on top of:
+
+| package | why it is a seed, not a recipe |
+|---|---|
+| `athenadria-base` | the original LFS root, ~62k files in one archive; never had a recipe. Being carved down package by package (`curl`, `bibletime` already out). |
+| `blender`, `libreoffice` | very large GUI apps adopted as built binaries |
+| `go`, `node`, `jdk21`, `jdk25` | language toolchains adopted as binaries |
+| `openssh` | adopted binary — a core daemon, so the best near-term candidate to promote to a real recipe |
+| `linux-firmware`, `fakeroot`, `nvidia-src` | adopted binaries (`nvidia-src` is inert on the AMD box) |
+
+Their exact archives are pinned in `STAGE0.sha256sums` (sha256 of each
+`.mnv.zst` as installed). Verify a seed cache against it with:
+
+```sh
+cd /var/cache/minerva/packages && sha256sum -c /path/to/STAGE0.sha256sums
+```
+
+**These artifacts belong off-box**, not in git (they total ~4.3 GB). Keep a
+copy somewhere durable; the checksums here are what make a given copy
+trustworthy as the seed.
+
+### Everything else — rebuilt from recipes, in order, from pinned sources
+
+The other ~335 packages each have a recipe here, and (once Phase 1 of the
+digest work lands) a pinned `sha256` for every remote source, so a rebuild
+fetches exactly the bytes the system was built from. `tools/rebuild-all.sh`
+drives it: it asks Minerva's cascade planner for the dependency order and
+builds each recipe into a fresh cache, from the committed recipes only.
+
+```sh
+tools/rebuild-all.sh            # plan + build every non-seed recipe, in order
+tools/rebuild-all.sh --plan     # just print the build order and stop
+```
+
+The reproducibility procedure, end to end:
+
+```
+1. clone this repo
+2. install the stage-0 seed, verified against STAGE0.sha256sums
+3. tools/rebuild-all.sh
+4. minerva verify   # the result should match the running system
+```
+
+### Honest status
+
+Tier 2 (rebuild-above-seed) is the achievable part and what the current work
+targets. Tier 1 — making `athenadria-base` itself reproducible rather than a
+seed — is the long carve: split base into real recipes, and/or script the LFS
+bootstrap that produces it. Until then, "reproducible" means *reproducible
+above a pinned, checksummed seed*, which is stated plainly here rather than
+overclaimed.
