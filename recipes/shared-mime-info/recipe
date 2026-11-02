@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/${version}/shared-mime-info-${version}.tar.gz)
+sha256=(c837dbb89a6b0bfc163c76cc69e9ae9b8b1e4136defc405d26f918d95cd95189)
 watch=index:https://gitlab.freedesktop.org/xdg/shared-mime-info/-/archive/2.4/
 
 

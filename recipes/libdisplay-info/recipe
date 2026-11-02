@@ -6,6 +6,7 @@ homepage=https://gitlab.freedesktop.org/emersion/libdisplay-info
 license="MIT"
 
 sources=(https://gitlab.freedesktop.org/emersion/libdisplay-info/-/archive/${version}/libdisplay-info-${version}.tar.gz)
+sha256=(9817dee2cb4c43e30fea6ec0d2d49f968fc4a7f3175c1e4fc66e0f5bed22877d)
 watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/emersion%2Flibdisplay-info/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
 
 build() {
