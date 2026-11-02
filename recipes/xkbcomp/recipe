@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/app/xkbcomp-${version}.tar.xz)
+sha256=(2ac31f26600776db6d9cd79b3fcd272263faebac7eb85fb2f33c7141b8486060)
 watch=index:https://www.x.org/archive/individual/app/
 
 

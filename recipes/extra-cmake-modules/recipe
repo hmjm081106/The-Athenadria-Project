@@ -6,6 +6,7 @@ homepage=https://kde.org
 license="custom"
 
 sources=(https://download.kde.org/stable/frameworks/6.30/extra-cmake-modules-${version}.tar.xz)
+sha256=(22c9f7ff930dae7329faebf2942d2424f4a298c43bb3f11e217be6b12f227f6e)
 watch=index:https://download.kde.org/stable/frameworks/6.30/
 
 

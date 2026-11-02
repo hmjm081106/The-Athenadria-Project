@@ -6,6 +6,7 @@ homepage=https://www.wxwidgets.org/
 license="custom"
 
 sources=(https://github.com/wxWidgets/wxWidgets/releases/download/v${version}/wxWidgets-${version}.tar.bz2)
+sha256=(81b09d6dd9f1ed9301f8c55a968a488d0491f264dc2bab19a7e407ac67009482)
 watch=github:wxWidgets/wxWidgets
 
 

@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libXfont2-${version}.tar.xz)
+sha256=(f042a370666815e7b941e9b7019024755bd1c6c2954afbfa515af378251799e2)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

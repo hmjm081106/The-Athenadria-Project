@@ -5,6 +5,7 @@ summary="A configuration file parser library"
 license="ISC"
 
 sources=(https://github.com/libconfuse/libconfuse/releases/download/v${version}/confuse-${version}.tar.gz)
+sha256=(d98a793f4cafc1b3c18e2509ba54f6cb9ac6291b181bcda152dc987cb78f43ec)
 watch=github:libconfuse/libconfuse
 
 

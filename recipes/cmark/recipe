@@ -6,6 +6,7 @@ homepage=https://github.com/commonmark/cmark
 license="custom"
 
 sources=(https://codeload.github.com/commonmark/cmark/tar.gz/refs/tags/${version})
+sha256=(f9bc5ca38bcb0b727f0056100fac4d743e768872e3bacec7746de28f5700d697)
 watch=github:commonmark/cmark
 
 

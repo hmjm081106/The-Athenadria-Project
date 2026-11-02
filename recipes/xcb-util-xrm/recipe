@@ -5,6 +5,7 @@ summary="XCB utility functions for the X resource manager"
 license="MIT"
 
 sources=(https://github.com/Airblader/xcb-util-xrm/archive/refs/tags/v${version}.tar.gz)
+sha256=(9d4a66c7366abb4840f6f822c613e1776c5898235358de728ba4554263fa0783)
 watch=github:Airblader/xcb-util-xrm
 
 

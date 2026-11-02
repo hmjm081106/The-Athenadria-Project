@@ -6,6 +6,7 @@ homepage=https://git.zx2c4.com/wireguard-go/
 license="MIT"
 
 sources=(https://git.zx2c4.com/wireguard-go/snapshot/wireguard-go-${version}.tar.xz)
+sha256=(c7eeffb13e5eb43b93e54a21d78dd71414771af9e07112da5275690493695c9c)
 watch=index:https://git.zx2c4.com/wireguard-go/refs/tags
 
 # wg-quick creates the interface with "ip link add ... type wireguard" and, when

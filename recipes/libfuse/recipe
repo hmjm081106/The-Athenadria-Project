@@ -6,6 +6,7 @@ homepage=https://github.com/libfuse/libfuse
 license="LGPL"
 
 sources=(https://github.com/libfuse/libfuse/archive/refs/tags/fuse-${version}.tar.gz)
+sha256=(a26f46edc8db4e2cbf1b46d36d3e18ea208871671e56434d9ceb8f7887a690d2)
 watch=github:libfuse/libfuse
 
 

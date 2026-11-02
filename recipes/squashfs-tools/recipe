@@ -6,6 +6,7 @@ homepage=https://github.com/plougher/squashfs-tools
 license="GPL-2.0-or-later"
 
 sources=(https://github.com/plougher/squashfs-tools/archive/refs/tags/${version}.tar.gz)
+sha256=(547b7b7f4d2e44bf91b6fc554664850c69563701deab9fd9cd7e21f694c88ea6)
 watch=github:plougher/squashfs-tools
 
 

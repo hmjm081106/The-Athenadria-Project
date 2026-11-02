@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/proto/xorgproto-${version}.tar.xz)
+sha256=(56898c716c0578df8a2d828c9c3e5c528277705c0484381a81960fe1a67668e8)
 watch=index:https://www.x.org/archive/individual/proto/
 
 

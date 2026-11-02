@@ -10,6 +10,7 @@ license="GPL-3.0-or-later"
 # grub-mkrescue fails with "`mformat` invocation failed" after doing all the
 # other work, which is a confusing place to find out.
 sources=(https://ftp.gnu.org/gnu/mtools/mtools-${version}.tar.gz)
+sha256=(10cd1111da87bf2400a380c1639a6cba8bfb937a24f9c51f5f88d393ae5f6f76)
 watch=https://ftp.gnu.org/gnu/mtools/
 
 build() {

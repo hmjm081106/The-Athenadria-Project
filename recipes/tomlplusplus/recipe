@@ -6,6 +6,7 @@ homepage=https://marzer.github.io/tomlplusplus/
 license="custom"
 
 sources=(https://codeload.github.com/marzer/tomlplusplus/tar.gz/refs/tags/v${version})
+sha256=(8517f65938a4faae9ccf8ebb36631a38c1cadfb5efa85d9a72e15b9e97d25155)
 watch=github:marzer/tomlplusplus
 
 

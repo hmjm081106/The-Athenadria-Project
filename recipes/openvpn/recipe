@@ -6,6 +6,7 @@ homepage=https://openvpn.net/
 license="GPL-2.0"
 
 sources=(https://github.com/OpenVPN/openvpn/releases/download/v${version}/openvpn-${version}.tar.gz)
+sha256=(3ab8f48fd6c26d49ba2333a092433949afdb5c85c0e6a1ff265784fbc04a2463)
 watch=index:https://github.com/OpenVPN/openvpn/releases
 
 # 2.7 rather than 2.6: this system has OpenSSL 4, which 2.6 does not build

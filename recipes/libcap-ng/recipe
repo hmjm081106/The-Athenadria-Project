@@ -6,6 +6,7 @@ homepage=https://people.redhat.com/sgrubb/libcap-ng/
 license="LGPL-2.1"
 
 sources=(https://people.redhat.com/sgrubb/libcap-ng/libcap-ng-${version}.tar.gz)
+sha256=(3ba5294d1cbdfa98afaacfbc00b6af9ed2b83e8a21817185dfd844cc8c7ac6ff)
 watch=index:https://people.redhat.com/sgrubb/libcap-ng/
 
 build() {

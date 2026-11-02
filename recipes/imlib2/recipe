@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://sourceforge.net/projects/enlightenment/files/imlib2-src/${version}/imlib2-${version}.tar.gz/download)
+sha256=(f78ffbb340c66a580f25d68f0cd9a22c1cc8b63de14c315d323f938213e7b47a)
 watch=index:https://sourceforge.net/projects/enlightenment/files/imlib2-src/1.9.1/imlib2-1.9.1.tar.gz/
 
 

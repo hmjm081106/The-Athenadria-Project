@@ -6,6 +6,7 @@ homepage=https://icu.unicode.org
 license="custom"
 
 sources=(https://github.com/unicode-org/icu/releases/download/release-${version}/icu4c-${version}-sources.tgz)
+sha256=(3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0)
 watch=github:unicode-org/icu
 
 

@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libxcvt-${version}.tar.xz)
+sha256=(a929998a8767de7dfa36d6da4751cdbeef34ed630714f2f4a767b351f2442e01)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

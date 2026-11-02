@@ -6,6 +6,7 @@ homepage=https://tools.suckless.org/dmenu/
 license="MIT"
 
 sources=(https://dl.suckless.org/tools/dmenu-${version}.tar.gz)
+sha256=(8fbace2a0847aa80fe861066b118252dcc7b4ca0a0a8f3a93af02da8fb6cd453)
 watch=index:https://dl.suckless.org/tools/
 
 

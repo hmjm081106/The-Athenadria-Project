@@ -6,6 +6,7 @@ homepage=https://sourceware.org/lvm2/
 license="custom"
 
 sources=(https://github.com/lvmteam/lvm2/archive/refs/tags/v${version//./_}.tar.gz)
+sha256=(af2969dd2dff34663bb6f5777b8636f17956e5403c8d809231009fdea9dc46d8)
 watch=github:lvmteam/lvm2
 # Upstream tags are v2_03_39 - underscores, not dots - so the source URL and
 # the extracted directory both derive from ${version//./_}. The repo also

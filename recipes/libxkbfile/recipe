@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libxkbfile-${version}.tar.xz)
+sha256=(7f71884e5faf56fb0e823f3848599cf9b5a9afce51c90982baeb64f635233ebf)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

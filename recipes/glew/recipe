@@ -6,6 +6,7 @@ homepage=https://github.com/nigels-com/glew
 license="custom"
 
 sources=(https://sourceforge.net/projects/glew/files/glew/${version}/glew-${version}.tgz/download)
+sha256=(ef11f58b50843e6ca990b46888a10f939c3109eeb32764420b3028e8f0cbb265)
 watch=index:https://sourceforge.net/projects/glew/files/glew/2.2.0/glew-2.2.0.tgz/
 
 

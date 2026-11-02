@@ -5,6 +5,7 @@ summary="Netscape Portable Runtime"
 license="MPL-2.0"
 
 sources=(https://ftp.mozilla.org/pub/nspr/releases/v${version}/src/nspr-${version}.tar.gz)
+sha256=(c0c1884c627f3db7a783f7c7314c695226b2043696791d15519e7e0578c19bdc)
 watch=index:https://ftp.mozilla.org/pub/nspr/releases/v4.40/src/
 
 

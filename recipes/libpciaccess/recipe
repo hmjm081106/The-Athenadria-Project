@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libpciaccess-${version}.tar.xz)
+sha256=(3c55aa86c82e54a4e3109786f0463530d53b36b6d1cfd14616454f985dd2aa43)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

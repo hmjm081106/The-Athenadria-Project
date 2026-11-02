@@ -6,6 +6,7 @@ homepage=https://fukuchi.org/works/qrencode/
 license="custom"
 
 sources=(https://codeload.github.com/fukuchi/libqrencode/tar.gz/refs/tags/v${version})
+sha256=(5385bc1b8c2f20f3b91d258bf8ccc8cf62023935df2d2676b5b67049f31a049c)
 watch=github:fukuchi/libqrencode
 
 

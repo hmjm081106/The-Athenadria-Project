@@ -6,6 +6,7 @@ homepage=https://www.rust-lang.org/
 license="MIT"
 
 sources=(https://static.rust-lang.org/dist/2026-09-03/rust-${version}-x86_64-unknown-linux-gnu.tar.gz)
+sha256=(24ba1338a2d35c5a3247936546429e163fa674d726102af18bdf624582c57aea)
 watch=index:https://static.rust-lang.org/dist/2026-09-03/
 
 

@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://github.com/hughsie/libxmlb/archive/refs/tags/${version}.tar.gz)
+sha256=(b5efb78fc8033672826532e0e81e159dd3b01be7e8c3616e2dfefefc66d28ed6)
 watch=github:hughsie/libxmlb
 
 

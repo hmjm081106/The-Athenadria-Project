@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libXfixes-${version}.tar.xz)
+sha256=(39f115d72d9c5f8111e4684164d3d68cc1fd21f9b27ff2401b08fddfc0f409ba)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

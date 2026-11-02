@@ -6,6 +6,7 @@ homepage=https://github.com/xdbob/xss-lock
 license="custom"
 
 sources=(https://github.com/xdbob/xss-lock/archive/refs/heads/${version}.tar.gz)
+sha256=(b4de4af4864be4b790d7a6b59e88ccbce6bcff91077a6925ec97b0ab993685f7)
 # No watch: this builds master on purpose. The only release, 0.3.0 (2014),
 # predates fixes on master, so "upgrading" to it would go backwards.
 

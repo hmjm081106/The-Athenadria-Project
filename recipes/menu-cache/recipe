@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://sourceforge.net/projects/lxde/files/menu-cache/1.1/menu-cache-${version}.tar.xz/download)
+sha256=(c5a55082218a79bc632900eeb5a9039210d054116d898e69461546d083ce5c8c)
 watch=index:https://sourceforge.net/projects/lxde/files/menu-cache/1.1/menu-cache-1.1.0.tar.xz/
 
 

@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(http://dist.schmorp.de/libev/libev-${version}.tar.gz)
+sha256=(507eb7b8d1015fbec5b935f34ebed15bf346bed04a11ab82b8eee848c4205aea)
 watch=index:http://dist.schmorp.de/libev/
 
 

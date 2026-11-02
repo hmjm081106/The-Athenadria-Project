@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/driver/xf86-video-fbdev-${version}.tar.xz)
+sha256=(9c2bc0fb9af092804138e8d5cb5627cabf2919ef60f0d1544a95c4ac2047f387)
 watch=index:https://www.x.org/archive/individual/driver/
 
 

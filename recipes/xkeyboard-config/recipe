@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://xorg.freedesktop.org/archive/individual/data/xkeyboard-config-${version}.tar.gz)
+sha256=(8cf3cc94ba5ce146ecca1d5874c996a507872f076edba7c559ae2ce502382f0b)
 watch=index:https://xorg.freedesktop.org/archive/individual/data/
 
 

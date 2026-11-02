@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://sourceforge.net/projects/libpng/files/libpng16/${version}/libpng-${version}.tar.xz/download)
+sha256=(eb07de6fd760a2466893256ff160009c32999f734d8b2743e3931bc2064020c4)
 watch=index:https://sourceforge.net/projects/libpng/files/libpng16/1.6.58/libpng-1.6.58.tar.xz/
 
 

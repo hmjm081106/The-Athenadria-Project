@@ -6,6 +6,7 @@ homepage=https://hyperrealm.github.io/libconfig/
 license="custom"
 
 sources=(https://codeload.github.com/hyperrealm/libconfig/tar.gz/refs/tags/v${version})
+sha256=(8e71983761b08c65b15b769b3ec1d980036c461fdfd415c7183378a4b3eac8f4)
 watch=github:hyperrealm/libconfig
 
 

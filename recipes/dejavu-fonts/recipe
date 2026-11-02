@@ -5,6 +5,7 @@ summary="DejaVu fonts"
 license="custom"
 
 sources=(https://sourceforge.net/projects/dejavu/files/dejavu/${version}/dejavu-fonts-ttf-${version}.tar.bz2/download)
+sha256=(e154abb79758f29d10fec16b79777f124f904f54f9d1f9469d4eda60812d63b3)
 watch=index:https://sourceforge.net/projects/dejavu/files/dejavu/2.37/dejavu-fonts-ttf-2.37.tar.bz2/
 
 

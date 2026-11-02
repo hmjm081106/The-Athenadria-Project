@@ -6,6 +6,7 @@ homepage=https://www.avahi.org/
 license="LGPL-2.1"
 
 sources=(https://github.com/avahi/avahi/releases/download/v${version}/avahi-${version}.tar.gz)
+sha256=(060309d7a333d38d951bc27598c677af1796934dbd98e1024e7ad8de798fedda)
 watch=index:https://github.com/avahi/avahi/releases
 
 # Client libraries only: libsdlo.so / libsduilo.so (LibreOffice Impress and Draw)

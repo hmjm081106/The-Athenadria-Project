@@ -6,6 +6,7 @@ homepage=https://github.com/pantoniou/libfyaml
 license="MIT"
 
 sources=(https://github.com/pantoniou/libfyaml/archive/refs/tags/v${version}.tar.gz)
+sha256=(2d016379a69f6cf6beaf06d12bcefe1ad1784bab28fbb41a6fa8d49d25f1bc0a)
 watch=github:pantoniou/libfyaml
 
 

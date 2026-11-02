@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://github.com/i3/i3/archive/refs/tags/${version}.tar.gz)
+sha256=(c4bc2a40796caf40e98deb968c26a48e2ed6e240d40384d4d0f68b4136b11cef)
 watch=github:i3/i3
 
 

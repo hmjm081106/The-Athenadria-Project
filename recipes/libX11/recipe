@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libX11-${version}.tar.xz)
+sha256=(69606f485c2c07c14ef64f75b7bb326d48587af33795d9ab3e607c0b5f94f11c)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

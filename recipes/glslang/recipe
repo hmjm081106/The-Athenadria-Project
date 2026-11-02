@@ -6,6 +6,7 @@ homepage=https://example.invalid
 license="custom"
 
 sources=(https://github.com/KhronosGroup/glslang/archive/refs/tags/${version}.tar.gz)
+sha256=(9c09b901149c729df745057dafa815278aaa101b84d2b6e14f16a42de52f97f2)
 watch=github:KhronosGroup/glslang
 
 

@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://xorg.freedesktop.org/archive/individual/app/xsetroot-${version}.tar.xz)
+sha256=(1315a3f7e9abe06357363b93461e272601f67225ce0bc075c430cce35073362b)
 watch=index:https://xorg.freedesktop.org/archive/individual/app/
 
 

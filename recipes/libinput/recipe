@@ -6,6 +6,7 @@ homepage=https://www.freedesktop.org/wiki/Software/libinput/
 license="MIT"
 
 sources=(https://gitlab.freedesktop.org/libinput/libinput/-/archive/${version}/libinput-${version}.tar.gz)
+sha256=(b20355654b8bcb6bc06a9ac892a256eafea13a6845f7eaed1f21ab5b1371809d)
 watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/libinput%2Flibinput/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
 
 # documentation needs sphinx and doxygen; debug-gui needs GTK4, which is not

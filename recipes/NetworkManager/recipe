@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/archive/${version}/NetworkManager-${version}.tar.gz)
+sha256=(a33fc2b873254985011be56a754945ac6840b9995816e3e3eb3d9d1edcd1261a)
 watch=index:https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/archive/1.58.1/
 
 

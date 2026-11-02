@@ -6,6 +6,7 @@ homepage=https://clucene.sourceforge.net
 license="custom"
 
 sources=(https://codeload.github.com/Distrotech/clucene-core/tar.gz/refs/tags/clucene-src-${version})
+sha256=(549b826c68757b5793891526ce69bc475e3d1cb8cbbe6cf3725824b4cfdd7da7)
 watch=github:Distrotech/clucene-core
 
 

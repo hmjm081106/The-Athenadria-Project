@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://codeload.github.com/yshui/picom/tar.gz/refs/tags/v${version})
+sha256=(db9791a54255742c924ef82a6a882042636d61de0fa61bc14c5e56279cf5791c)
 watch=github:yshui/picom
 
 

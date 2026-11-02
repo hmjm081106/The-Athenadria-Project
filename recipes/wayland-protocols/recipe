@@ -6,6 +6,7 @@ homepage=https://wayland.freedesktop.org/
 license="MIT"
 
 sources=(https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/${version}/downloads/wayland-protocols-${version}.tar.xz)
+sha256=(6f19fdce4c00d58e28ee5bfa3e078d7953ab805c9296c90bc2890b5a6a650c54)
 watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/wayland%2Fwayland-protocols/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
 
 # Pure XML and pkg-config files - nothing is compiled. Tests want wayland-scanner

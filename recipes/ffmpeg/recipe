@@ -6,6 +6,7 @@ homepage=https://ffmpeg.org/
 license="GPL-3.0-or-later"
 
 sources=(https://ffmpeg.org/releases/ffmpeg-${version}.tar.xz)
+sha256=(8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e)
 watch=index:https://ffmpeg.org/releases/
 
 

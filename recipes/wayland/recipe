@@ -6,6 +6,7 @@ homepage=https://wayland.freedesktop.org/
 license="MIT"
 
 sources=(https://gitlab.freedesktop.org/wayland/wayland/-/releases/${version}/downloads/wayland-${version}.tar.xz)
+sha256=(d342bcaf8738a98be45eb3e83e9070cf581e6eb1eea32d9567dd266054a2fad7)
 watch="cmd:curl -s 'https://gitlab.freedesktop.org/api/v4/projects/wayland%2Fwayland/repository/tags?per_page=20' | grep -oE '\"name\":\"[0-9.]+\"' | head -1 | tr -dc '0-9.'"
 
 # documentation=false avoids doxygen, xsltproc and the docbook stack, none of

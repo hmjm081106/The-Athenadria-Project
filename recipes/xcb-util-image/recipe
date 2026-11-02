@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://xcb.freedesktop.org/dist/xcb-util-image-${version}.tar.xz)
+sha256=(ccad8ee5dadb1271fd4727ad14d9bd77a64e505608766c4e98267d9aede40d3d)
 watch=index:https://xcb.freedesktop.org/dist/
 
 

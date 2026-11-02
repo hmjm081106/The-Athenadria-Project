@@ -6,6 +6,7 @@ homepage=https://github.com/cdown/clipmenu
 license="custom"
 
 sources=(https://codeload.github.com/cdown/clipmenu/tar.gz/refs/tags/${version})
+sha256=(15830429dbe78da8168e71c6e1cc9fccf5c4d03ebae8ccefb0a5dbaa98adbbb8)
 watch=github:cdown/clipmenu
 
 

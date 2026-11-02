@@ -6,6 +6,7 @@ homepage=https://www.wireguard.com/
 license="custom"
 
 sources=(https://git.zx2c4.com/wireguard-tools/snapshot/wireguard-tools-${version}.tar.xz)
+sha256=(61f520e7c1664ae9301fa36a2b8e90cf4680887a71f456c290d5d8b879f1e2e6)
 watch=index:https://git.zx2c4.com/wireguard-tools/snapshot/
 
 

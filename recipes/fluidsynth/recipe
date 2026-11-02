@@ -18,6 +18,7 @@ license="LGPL-2.1"
 # it is used as a library. alsa stays on because it costs nothing and the
 # system has it.
 sources=(https://github.com/FluidSynth/fluidsynth/archive/refs/tags/v${version}.tar.gz)
+sha256=(3d258a3bf97cc20c59eeebfe62c2432fae88adda74d3ad098681c76e0ebf446b)
 watch=github:FluidSynth/fluidsynth
 
 build() {

@@ -6,6 +6,7 @@ homepage=https://www.freedesktop.org/wiki/Software/xdg-utils/
 license="MIT"
 
 sources=(https://gitlab.freedesktop.org/xdg/xdg-utils/-/archive/v${version}/xdg-utils-v${version}.tar.gz)
+sha256=(ee5368523132d94735a496caa55452ecfbfbbd083868dfa8bc4201047dd9a2ad)
 watch=index:https://gitlab.freedesktop.org/xdg/xdg-utils/-/tags
 
 _scripts="xdg-desktop-menu xdg-desktop-icon xdg-mime xdg-icon-resource xdg-open xdg-email xdg-screensaver xdg-settings"

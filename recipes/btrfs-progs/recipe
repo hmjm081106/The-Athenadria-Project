@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://cdn.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/btrfs-progs-v${version}.tar.xz)
+sha256=(d1f55cc2971398c9142eaa79d203e63d586a3b4b867f956664a1d68322cd4e34)
 watch=index:https://cdn.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/
 
 

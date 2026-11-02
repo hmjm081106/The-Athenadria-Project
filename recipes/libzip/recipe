@@ -6,6 +6,7 @@ homepage=https://example.invalid
 license="custom"
 
 sources=(https://github.com/nih-at/libzip/releases/download/v${version}/libzip-${version}.tar.gz)
+sha256=(82e9f2f2421f9d7c2466bbc3173cd09595a88ea37db0d559a9d0a2dc60dc722e)
 watch=github:nih-at/libzip
 
 

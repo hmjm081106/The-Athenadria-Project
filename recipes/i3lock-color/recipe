@@ -6,6 +6,7 @@ homepage=https://github.com/Raymo111/i3lock-color
 license="custom"
 
 sources=(https://codeload.github.com/Raymo111/i3lock-color/tar.gz/refs/tags/${version})
+sha256=(46f15cbbf339873266e014f70b5e1ec02177f0295302b615a7bd85bef40d8ad2)
 watch=github:Raymo111/i3lock-color
 
 

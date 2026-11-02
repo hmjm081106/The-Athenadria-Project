@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.kernel.org/pub/linux/bluetooth/bluez-${version}.tar.xz)
+sha256=(26bdcf2cebd7310c6f598850606b037ef0c515fe6608ebc54d22c50c4c32b35f)
 watch=index:https://www.kernel.org/pub/linux/bluetooth/
 
 

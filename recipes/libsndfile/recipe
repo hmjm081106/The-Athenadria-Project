@@ -6,6 +6,7 @@ homepage=https://libsndfile.github.io/libsndfile/
 license="custom"
 
 sources=(https://codeload.github.com/libsndfile/libsndfile/tar.gz/refs/tags/${version})
+sha256=(ffe12ef8add3eaca876f04087734e6e8e029350082f3251f565fa9da55b52121)
 watch=github:libsndfile/libsndfile
 
 

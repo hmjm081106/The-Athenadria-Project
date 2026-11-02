@@ -6,6 +6,7 @@ homepage=https://alacritty.org/
 license="Apache-2.0"
 
 sources=(https://github.com/alacritty/alacritty/archive/refs/tags/v${version}.tar.gz)
+sha256=(38d6527d346cda5c6049332a1f3338a89ea66cd7981b54d4c3ce801b392496f8)
 watch=github:alacritty/alacritty
 
 

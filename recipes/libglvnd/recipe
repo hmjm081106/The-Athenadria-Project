@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v${version}/libglvnd-v${version}.tar.gz)
+sha256=(057838c5773ddf9e7b76c7d2690e5c4b3de12f2750f9be5bdff87eba70c15a0d)
 watch=index:https://gitlab.freedesktop.org/glvnd/libglvnd/-/archive/v1.7.0/
 
 

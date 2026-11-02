@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://dri.freedesktop.org/libdrm/libdrm-${version}.tar.xz)
+sha256=(ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95)
 watch=index:https://dri.freedesktop.org/libdrm/
 
 

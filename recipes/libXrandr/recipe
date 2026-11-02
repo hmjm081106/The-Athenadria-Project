@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://www.x.org/archive/individual/lib/libXrandr-${version}.tar.xz)
+sha256=(72b922c2e765434e9e9f0960148070bd4504b288263e2868a4ccce1b7cf2767a)
 watch=index:https://www.x.org/archive/individual/lib/
 
 

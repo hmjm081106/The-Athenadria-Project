@@ -6,6 +6,7 @@ homepage=https://example.invalid
 license="custom"
 
 sources=(https://github.com/zeux/pugixml/releases/download/v${version}/pugixml-${version}.tar.gz)
+sha256=(4cee1ca4aad395170f4c7a07824f3bdd41f28316c6e1e1090a1425b278ec0b4b)
 watch=github:zeux/pugixml
 
 

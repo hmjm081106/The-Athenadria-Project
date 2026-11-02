@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/archive/v${version}/pulseaudio-v${version}.tar.gz)
+sha256=(202e95aa50dc19864207dcdbe3adeb51c5b9fa7983b0897ad722e2376247a201)
 watch=index:https://gitlab.freedesktop.org/pulseaudio/pulseaudio/-/archive/v17.0/
 
 

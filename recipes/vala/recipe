@@ -6,6 +6,7 @@ homepage=https://www.x.org/
 license="custom"
 
 sources=(https://download.gnome.org/sources/vala/0.56/vala-${version}.tar.xz)
+sha256=(5ad7cbbfcc0de61b403d6797c9ef60455bfbebd8e162aec33b5b0b097adfb9d5)
 watch=index:https://download.gnome.org/sources/vala/0.56/
 
 

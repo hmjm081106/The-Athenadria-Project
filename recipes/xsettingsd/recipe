@@ -6,6 +6,7 @@ homepage=https://github.com/derat/xsettingsd
 license="BSD-3-Clause"
 
 sources=(https://github.com/derat/xsettingsd/archive/refs/tags/v${version}.tar.gz)
+sha256=(69b5d1987608d1b5f2a0085f2f88cc55936a99b92279118e655d665ebb5e50d3)
 watch=index:https://github.com/derat/xsettingsd/releases
 
 # Without an XSETTINGS manager, GTK reads its theme once at startup, so a
