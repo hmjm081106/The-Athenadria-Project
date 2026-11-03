@@ -53,6 +53,30 @@ fi
 # mode's colors until the next restart.
 echo "$mode" > ~/.cache/daynight_current
 
+# Detect rice drift: a live Firefox chrome sheet not matching the current mode.
+# apply_rice_variant.sh otherwise runs ONLY on a transition (below), so if a
+# profile refresh/reseed rewrites a live sheet mid-mode it stays on the wrong
+# variant until the next 06:00/18:00 flip (exactly what happened 2026-11-03).
+# Any mismatch means re-assert. rice_variant is NOT a reliable signal here -- it
+# read "day" while the live userChrome.css still imported the night sheet.
+#
+# Only the profile Firefox actually launches is on screen, so only its drift may
+# trigger a re-assert -- an unused stub profile must not churn the whole desktop.
+# Active profile = [Install*] Default= in profiles.ini (authoritative for a
+# normal start), falling back to the legacy [Profile] flagged Default=1.
+_ffdir=~/.config/mozilla/firefox
+_active=$(awk '/^\[/{i=($0~/^\[Install/)} i&&/^Default=/{sub(/^Default=/,"");print;exit}' "$_ffdir/profiles.ini" 2>/dev/null)
+[ -z "$_active" ] && _active=$(awk '/^\[/{p=($0~/^\[Profile/);pa=""} p&&/^Path=/{pa=$0;sub(/^Path=/,"",pa)} p&&/^Default=1/{print pa;exit}' "$_ffdir/profiles.ini" 2>/dev/null)
+case "$_active" in /*) _chrome="$_active/chrome";; *) _chrome="$_ffdir/$_active/chrome";; esac
+
+rice_drifted=""
+if [ -n "$_active" ] && [ -d "$_chrome" ]; then
+    for _s in userChrome.css userContent.css; do
+        [ -f "$_chrome/$_s" ] && [ -f "$_chrome/$_s.$mode" ] || continue
+        cmp -s "$_chrome/$_s" "$_chrome/$_s.$mode" || rice_drifted=yes
+    done
+fi
+
 if [ "$mode" != "$previous_mode" ] && [ -n "$old_wallpaper" ]; then
     # Run the wallpaper crossfade and the rest of the rice swap at the same
     # time instead of back-to-back -- the crossfade takes a few seconds to
@@ -61,6 +85,13 @@ if [ "$mode" != "$previous_mode" ] && [ -n "$old_wallpaper" ]; then
     crossfade_pid=$!
     ~/.config/i3/scripts/apply_rice_variant.sh "$mode"
     wait "$crossfade_pid"
+elif [ -n "$rice_drifted" ]; then
+    # Same mode as the previous run, but the rice drifted out of sync -- re-assert
+    # it. No crossfade: the wallpaper is already correct for this mode. This runs
+    # at most once per drift, since apply_rice_variant.sh brings the live sheets
+    # back into step so the next tick sees no drift.
+    feh --bg-fill "$new_wallpaper"
+    ~/.config/i3/scripts/apply_rice_variant.sh "$mode"
 else
     feh --bg-fill "$new_wallpaper"
 fi
