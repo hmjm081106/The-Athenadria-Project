@@ -39,4 +39,12 @@ ${color D4AF37}󰍛 RAM${color EDE0C8}${alignr}${execi 5 ~/.config/conky/scripts
 ${color D4AF37}${membar}${color}
 ${color D4AF37}󰥕 GPU${color EDE0C8}${alignr}${execi 5 ~/.config/conky/scripts/gpu_util.sh}%  ${execi 5 ~/.config/conky/scripts/gpu_temp_f.sh}°F
 ${color D4AF37}󰣤 VRAM${color EDE0C8}${alignr}${execi 5 ~/.config/conky/scripts/vram.sh}
+
+${color D4AF37}${font JetBrainsMono Nerd Font:size=11}${alignc}SKY${font}${color}
+${color 1B3A6B}${hr 1}${color}
+${color D4AF37}Julian${color EDE0C8}${alignr}${execi 600 ~/.config/conky/scripts/sky.sh julian}
+${color D4AF37}Sun alt${color EDE0C8}${alignr}${execi 60 ~/.config/conky/scripts/sky.sh alt}
+${color D4AF37}Rise/Set${color EDE0C8}${alignr}${execi 600 ~/.config/conky/scripts/sky.sh riseset}
+${color D4AF37}Planets${color}
+${color EDE0C8}${execi 900 ~/.config/conky/scripts/sky.sh planets}
 ]]
