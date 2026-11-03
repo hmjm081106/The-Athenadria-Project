@@ -61,12 +61,35 @@ def cmd_install(args):
     leaves the earlier packages installed rather than rolling back work that
     succeeded.
     """
-    _need_root()
-    tx = transaction.Transaction(args.root)
+    if not args.dry_run:
+        _need_root()
     for target in args.target:
         archive = _resolve_archive(target, buildmod.OUTDIR)
+        tx = transaction.Transaction(args.root)
+        if args.dry_run:
+            try:
+                p = tx.plan_install(archive)
+            except (TransactionError, ValueError) as exc:
+                sys.exit(f"minerva: {exc}")
+            if p["action"] == "upgrade":
+                print(f"would upgrade {p['name']} {p['from_version']} -> {p['version']}")
+            else:
+                print(f"would install {p['name']} {p['version']}")
+            print(f"  files: +{p['added']} added, {p['replaced']} replaced, "
+                  f"{p['removed']} removed")
+            if p["conflicts"]:
+                print(f"  BLOCKED: {len(p['conflicts'])} file(s) owned by another "
+                      f"package (needs --force):")
+                for path, owner in sorted(p["conflicts"].items())[:10]:
+                    print(f"    {path}  ({owner})")
+            if p["setuid_lost"]:
+                print(f"  WARNING: would drop setuid/setgid from "
+                      f"{len(p['setuid_lost'])} file(s)")
+            if p["dependents"]:
+                print(f"  {len(p['dependents'])} package(s) link this; an soname "
+                      f"change would need them rebuilt (install refuses if so)")
+            continue
         try:
-            tx = transaction.Transaction(args.root)
             tx.install(archive, force=args.force)
         except (TransactionError, ValueError) as exc:
             sys.exit(f"minerva: {exc}")
@@ -80,7 +103,8 @@ def cmd_remove(args):
     that only depend on each other can be removed together without the guard
     objecting to a dependency that is also going.
     """
-    _need_root()
+    if not args.dry_run:
+        _need_root()
     database = db.Database(args.root)
     unmeasured = [n for n in database.names() if not database.deps(n).measured]
     if unmeasured:
@@ -89,6 +113,23 @@ def cmd_remove(args):
     removing = set(args.name)
     for name in args.name:
         tx = transaction.Transaction(args.root)
+        if args.dry_run:
+            try:
+                p = tx.plan_remove(name, keep_config=not args.purge)
+            except TransactionError as exc:
+                sys.exit(f"minerva: {exc}")
+            print(f"would remove {p['name']} {p['version']}")
+            extra = (f", {p['kept']} modified config kept" if p['kept'] else "") + \
+                    (f", {p['foreign']} left (owned by content elsewhere)" if p['foreign'] else "")
+            print(f"  files: {p['remove']} removed{extra}")
+            users = {o: s for o, s in p["users"].items() if o not in removing}
+            if users:
+                print(f"  WOULD BREAK {len(users)} package(s) that link it (needs --force):")
+                for o in sorted(users)[:15]:
+                    print(f"    {o}")
+            else:
+                print("  nothing else links it; safe to remove")
+            continue
         try:
             tx.remove(name, keep_config=not args.purge, force=args.force,
                       removing=removing)
@@ -636,6 +677,8 @@ def _add_build_commands(sub):
     i.add_argument("target", nargs="+")
     i.add_argument("--force", action="store_true",
                    help="take over conflicting files, or drop libraries others need")
+    i.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="show what would happen, change nothing")
     i.set_defaults(func=cmd_install)
 
     r = sub.add_parser("remove", help="remove an installed package")
@@ -643,6 +686,8 @@ def _add_build_commands(sub):
     r.add_argument("--purge", action="store_true", help="also remove modified config")
     r.add_argument("--force", action="store_true",
                    help="remove even if other packages link against it")
+    r.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="show what would happen, change nothing")
     r.set_defaults(func=cmd_remove)
 
     me = sub.add_parser("measure", help="record what installed packages link against")

@@ -234,6 +234,63 @@ class Transaction:
             raise TransactionError(msg)
         self._say(f"  warning: {msg}")
 
+    # -- simulation (dry-run) ----------------------------------------------
+
+    def plan_install(self, archive_path):
+        """What install() would do, computed WITHOUT writing anything: the same
+        conflict and setuid checks, the file changes, and the packages that link
+        this one (what an soname change would need rebuilt). The soname-drop
+        guard itself runs only at real install time, which refuses before it
+        writes, so the preview need not extract to measure."""
+        archive = pkg.Archive(archive_path)
+        name = archive.name
+        existing = self.database.get(name)
+        paths = [p for k, _, p in archive.records if k != pkg.KIND_DIR]
+        special = stat.S_ISUID | stat.S_ISGID
+        setuid_lost = []
+        for path, mode in archive.modes().items():
+            try:
+                live = os.lstat(self._abs(path))
+            except OSError:
+                continue
+            if stat.S_ISREG(live.st_mode) and live.st_mode & special and not mode & special:
+                setuid_lost.append(path)
+        new_paths = set(archive.paths())
+        old_paths = set(existing.paths()) if existing else set()
+        return {
+            "name": name,
+            "action": "upgrade" if existing else "install",
+            "version": archive.fullversion,
+            "from_version": existing.fullversion if existing else None,
+            "conflicts": self.database.conflicts(paths, ignoring=name),
+            "setuid_lost": setuid_lost,
+            "added": len(new_paths - old_paths),
+            "replaced": len(new_paths & old_paths),
+            "removed": len(old_paths - new_paths),
+            "dependents": self.database.dependents(name) if existing else {},
+        }
+
+    def plan_remove(self, name, keep_config=True):
+        """What remove() would do, without writing anything: the packages that
+        would break (the same guard remove enforces) and the file counts, using
+        the identical kept-config and foreign-content rules."""
+        entry = self.database.get(name)
+        if entry is None:
+            raise TransactionError(f"{name} is not installed")
+        gone = kept = foreign = 0
+        for digest, path in entry.files():
+            live = self._abs(path)
+            if keep_config and path.startswith("/etc/") and os.path.isfile(live) \
+                    and pkg.hash_file(live) != digest:
+                kept += 1
+            elif digest and os.path.isfile(live) and pkg.hash_file(live) != digest:
+                foreign += 1
+            else:
+                gone += 1
+        return {"name": name, "version": entry.fullversion,
+                "users": self.database.dependents(name),
+                "remove": gone, "kept": kept, "foreign": foreign}
+
     # -- install ------------------------------------------------------------
 
     def install(self, archive_path, force=False):
