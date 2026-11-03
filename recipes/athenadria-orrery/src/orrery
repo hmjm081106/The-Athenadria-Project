@@ -4,6 +4,7 @@
     orrery                  all nine, one line each
     orrery mars             everything about one planet, moons included
     orrery moon             the Moon's phase, lit fraction and age
+    orrery next             the next astronomical events
     orrery mars --on 2027-02-06
     orrery --on +90         ninety days from now
     orrery --json           machine-readable, for the bar or a script
@@ -362,6 +363,21 @@ def main():
         print(f"        {m['fraction'] * 100:.0f}% lit   age {m['age_days']:.1f} d   "
               f"{'waxing' if m['waxing'] else 'waning'}")
         print(f"        {m['elongation']:.1f}° from the Sun\n")
+        return 0
+
+    if a.planet and a.planet.lower() in ("next", "events"):
+        evs = O.next_events(jd_tt)
+        if a.json:
+            print(json.dumps([{"jd": round(jd, 4), "event": lab} for jd, lab in evs]))
+            return 0
+        print(f"\n  {stamp(jd_utc)}\n")
+        print("  Next astronomical events\n")
+        for jd, lab in evs[:8]:
+            loc = datetime.datetime.fromtimestamp((jd - 2440587.5) * 86400.0)
+            when = (jlib.JDate.from_gregorian(loc.year, loc.month, loc.day).iso()
+                    if HAVE_JLIB else loc.strftime("%Y-%m-%d"))
+            print(f"    {when:<13} {lab:<22} in {jd - jd_tt:4.0f} d")
+        print()
         return 0
 
     names = O.ORDER

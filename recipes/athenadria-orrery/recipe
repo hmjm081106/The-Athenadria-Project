@@ -1,6 +1,6 @@
 name=athenadria-orrery
 version=1.0
-release=3
+release=4
 summary="Planetary positions, solar time, and the circadian palette's sun"
 homepage=https://athenadria.local
 license="MIT"
@@ -14,7 +14,7 @@ license="MIT"
 options=(local)
 
 # orrery.py is the REFERENCE implementation of this system's astronomy. It
-# carries 48 self-tests and was checked against JPL Horizons (worst error 2.1
+# carries 51 self-tests and was checked against JPL Horizons (worst error 2.1
 # arcsec over 72 Galilean-moon points). athenadria-orrery3d transcribes the
 # same arithmetic into Rust so it can run per-frame, and proves the two agree;
 # that proof is meaningless if this package is not installed, so orrery3d

@@ -497,6 +497,77 @@ def course(name, jd_tt=None):
 
 
 # ---------------------------------------------------------------------------
+# Next astronomical events
+#
+# Each event is the next time an angle reaches a target: a Moon phase is the
+# Moon's elongation from the Sun at 0/90/180/270; a season is the Sun's
+# longitude at 0/90/180/270; an opposition is the Sun reaching 180 deg behind a
+# planet. All are found by the same bracket-and-bisect search the self-test uses
+# for the equinox -- no new machinery, just run forward in time.
+# ---------------------------------------------------------------------------
+
+_MOON_PHASES = [(0.0, "New Moon"), (90.0, "First Quarter"),
+                (180.0, "Full Moon"), (270.0, "Last Quarter")]
+_SEASONS = [(0.0, "March equinox"), (90.0, "June solstice"),
+            (180.0, "September equinox"), (270.0, "December solstice")]
+_OPPOSITION_PLANETS = ["Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"]
+
+
+def _wrap180(x):
+    return ((x + 180.0) % 360.0) - 180.0
+
+
+def _next_crossing(fn, jd0, step, span):
+    """Next jd > jd0 where fn (a value in [-180, 180)) rises through 0. Steps
+    forward to bracket a sign change, then bisects. The jump guard rejects the
+    wrap discontinuity, so a +180 -> -180 flip is not read as a crossing."""
+    prev = fn(jd0)
+    jd = jd0
+    end = jd0 + span
+    while jd < end:
+        nxt = jd + step
+        v = fn(nxt)
+        if prev < 0.0 <= v and (v - prev) < 180.0:
+            lo, hi = jd, nxt
+            for _ in range(60):
+                mid = (lo + hi) / 2.0
+                if fn(lo) * fn(mid) <= 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+            return (lo + hi) / 2.0
+        prev = v
+        jd = nxt
+    return None
+
+
+def next_events(jd_tt):
+    """Every tracked event's next occurrence after jd_tt, soonest first, as a
+    list of (jd_tt, label): the Moon's phases, the four seasons, and the
+    oppositions of the outer planets."""
+    out = []
+    for target, label in _MOON_PHASES:
+        jd = _next_crossing(lambda j, t=target: _wrap180(moon_longitude(j) - sun_longitude(j) - t),
+                            jd_tt, 0.25, 40.0)
+        if jd is not None:
+            out.append((jd, label))
+    for target, label in _SEASONS:
+        jd = _next_crossing(lambda j, t=target: _wrap180(sun_longitude(j) - t),
+                            jd_tt, 2.0, 370.0)
+        if jd is not None:
+            out.append((jd, label))
+    for p in _OPPOSITION_PLANETS:
+        # the Sun catches up to sit 180 deg behind the planet; written so the
+        # finder's upward crossing matches opposition's real direction
+        jd = _next_crossing(
+            lambda j, p=p: _wrap180(sun_longitude(j) + 180.0 - geocentric(p, j)["lon"]),
+            jd_tt, 2.0, 820.0)
+        if jd is not None:
+            out.append((jd, f"{p} at opposition"))
+    return sorted(out)
+
+
+# ---------------------------------------------------------------------------
 # Self-test
 #
 # Every check below is against something NOT used to build the model: a known
@@ -723,6 +794,19 @@ def _self_test():
     check("new moon illuminated fraction", nm["fraction"], 0.0, 0.01)
     check("full moon illuminated fraction", fm["fraction"], 1.0, 0.01)
     check("full moon elongation from Sun", fm["elongation"], 180.0, 2.0, "deg")
+
+    print("\n11. The event search lands on dates found independently above")
+    def _find(jd0, label):
+        for jd, lab in next_events(jd0):
+            if lab == label:
+                return jd
+        return float("nan")
+    check("next Full Moon after 2000-01-07",
+          _find(jd_of(2000, 1, 7), "Full Moon"), jd_of(2000, 1, 21, 4.73), 0.55, "d")
+    check("next March equinox after 2026-01-01",
+          _find(jd_of(2026, 1, 1), "March equinox"), jd_of(2026, 3, 20, 14.77), 0.55, "d")
+    check("next Jupiter opposition after 2026-01-01",
+          _find(jd_of(2026, 1, 1), "Jupiter at opposition"), jd_of(2026, 1, 10, 12.0), 0.6, "d")
 
     print(f"\n  {ok} passed, {fail} failed")
     return 1 if fail else 0
