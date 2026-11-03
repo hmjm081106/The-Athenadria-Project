@@ -28,6 +28,17 @@ PY
         echo '?'
     fi
     ;;
+  moon)     # the Moon's phase name + lit %; a dash until orrery ships the Moon
+    orrery moon --json 2>/dev/null | python3 -c '
+import sys, json
+try:
+    m = json.load(sys.stdin)
+    name = m["name"]; pct = m["fraction"] * 100
+    print(f"{name} {pct:.0f}%")
+except Exception:
+    print("—")
+'
+    ;;
   planets)  # one compact line per planet: heliocentric longitude + distance from Earth
     orrery --json 2>/dev/null | python3 -c '
 import sys, json
