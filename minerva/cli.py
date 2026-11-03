@@ -10,6 +10,7 @@ from . import adopt as adoptmod
 from . import cascade
 from . import graph
 from . import importer
+from . import provenance
 from . import build as buildmod
 from . import db, deps, export as exportmod, index, pkg, transaction, update
 from .recipe import RecipeError
@@ -331,6 +332,7 @@ def cmd_verify(args):
     unverifiable_pkgs = unverifiable_files = 0
     unreadable_pkgs = unreadable_files = 0
     volatile_pkgs = volatile_files = 0
+    prov_bad = unattested = 0
     for name in names:
         try:
             missing, changed, unverifiable, unreadable, volatile = \
@@ -366,6 +368,16 @@ def cmd_verify(args):
                 bits.append(f"{len(volatile)} regenerated cache(s)")
             note = f" ({', '.join(bits)})" if bits else ""
             print(f"{name}: ok{note}")
+
+        pstatus, pdetail = provenance.verify_installed(
+            os.path.join(database.path, name))
+        if pstatus == provenance.FAIL:
+            prov_bad += 1
+            print(f"{name}: provenance FAIL -- {pdetail}")
+        elif pstatus == provenance.UNATTESTED:
+            unattested += 1
+        elif args.name:
+            print(f"{name}: provenance ok ({pdetail})")
     if not args.name:
         print(f"{len(names)} package(s) checked, {bad} with problems")
         if unverifiable_files:
@@ -386,7 +398,13 @@ def cmd_verify(args):
             # actionable: re-run as root and these become real checks.
             print(f"{unreadable_files} file(s) in {unreadable_pkgs} package(s) "
                   f"could not be read; re-run as root to check them")
-    return 1 if bad else 0
+        if prov_bad:
+            print(f"{prov_bad} package(s) FAILED provenance "
+                  f"(recipe or attestation altered)")
+        if unattested:
+            print(f"{unattested} package(s) have no provenance yet "
+                  f"(built before provenance; not a fault)")
+    return 1 if (bad or prov_bad) else 0
 
 
 def cmd_adopt(args):

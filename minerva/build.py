@@ -8,13 +8,14 @@ staging directory which becomes the package root.
 """
 
 import hashlib
+import json
 import os
 import shutil
 import tarfile
 import urllib.request
 import zipfile
 
-from . import diagnose, elf, pkg
+from . import diagnose, elf, pkg, provenance
 from .recipe import Recipe, RecipeError
 
 CACHE = "/var/cache/minerva/sources"
@@ -181,7 +182,15 @@ def build(recipe_path, outdir=OUTDIR, workroot=WORK, keep=False, say=print):
 
     _lint(recipe, stage, say)
 
-    archive = pkg.create(stage, recipe.metadata(), recipe.text, outdir)
+    # Record how this package was built -- recipe, source digests, toolchain
+    # and build flags -- hashed into an input_id that two reproducible builds
+    # share. deps is empty in v1; populate it later from the measured graph.
+    env = {k: os.environ[k] for k in provenance.ENV_KEYS if k in os.environ}
+    env.setdefault("MAKEFLAGS", f"-j{os.cpu_count() or 1}")
+    prov_text = json.dumps(provenance.attest(recipe, env, deps={}), sort_keys=True)
+
+    archive = pkg.create(stage, recipe.metadata(), recipe.text, outdir,
+                         provenance_text=prov_text)
     say(f"  {os.path.basename(archive)}")
     if not keep:
         shutil.rmtree(workdir, ignore_errors=True)

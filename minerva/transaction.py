@@ -275,7 +275,8 @@ class Transaction:
             measured = self._measure(name, archive, existing, force)
 
             meta = dict(archive.meta)
-            self.database.record(name, meta, archive.records, archive.recipe)
+            self.database.record(name, meta, archive.records, archive.recipe,
+                                 provenance=archive.provenance)
             self.database.record_deps(name, measured)
             self._refresh_waiting(name, measured)
         except Exception as exc:

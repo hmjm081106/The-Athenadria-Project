@@ -72,7 +72,7 @@ def _manifest_blob(records):
     return "".join(f"{k}\t{d}\t{p}\n" for k, d, p in records).encode("utf-8")
 
 
-def create(stage, meta, recipe_text, outdir):
+def create(stage, meta, recipe_text, outdir, provenance_text=None):
     """Build an archive from a staged tree. Returns the archive path.
 
     The archive is written under a temporary name and moved into place, so
@@ -109,6 +109,8 @@ def create(stage, meta, recipe_text, outdir):
                 _add_blob(tar, "MANIFEST", _manifest_blob(records))
                 if recipe_text:
                     _add_blob(tar, "RECIPE", recipe_text.encode("utf-8"))
+                if provenance_text:
+                    _add_blob(tar, "PROVENANCE", provenance_text.encode("utf-8"))
                 tar.add(stage, arcname="root", recursive=True)
             # Explicit, so an artifact's mode does not depend on the umask
             # the build happened to run under. Every existing artifact in the
@@ -194,6 +196,7 @@ class Archive:
         self.meta = {}
         self.records = []
         self.recipe = None
+        self.provenance = None
         self._read_headers()
 
     def _read_headers(self):
@@ -206,7 +209,8 @@ class Archive:
         with tarfile.open(self.path, "r:*") as tar:
             for name, setter in (("MINERVA", self._set_meta),
                                  ("MANIFEST", self._set_manifest),
-                                 ("RECIPE", self._set_recipe)):
+                                 ("RECIPE", self._set_recipe),
+                                 ("PROVENANCE", self._set_provenance)):
                 try:
                     member = tar.extractfile(name)
                 except KeyError:
@@ -233,6 +237,10 @@ class Archive:
     def _set_recipe(self, text):
         """Keep the embedded recipe verbatim."""
         self.recipe = text
+
+    def _set_provenance(self, text):
+        """Keep the embedded provenance attestation (JSON) verbatim."""
+        self.provenance = text
 
     @property
     def name(self):

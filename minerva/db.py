@@ -254,7 +254,7 @@ class Database:
 
     # -- writing ------------------------------------------------------------
 
-    def record(self, name, meta, records, recipe=None):
+    def record(self, name, meta, records, recipe=None, provenance=None):
         """Write `name`'s record, replacing any previous one.
 
         Written to a temporary file and renamed, so an interrupted write
@@ -274,6 +274,9 @@ class Database:
         if recipe is not None:
             with open(os.path.join(base, "recipe"), "w", encoding="utf-8") as f:
                 f.write(recipe)
+        if provenance is not None:
+            with open(os.path.join(base, "provenance"), "w", encoding="utf-8") as f:
+                f.write(provenance)
 
     def record_deps(self, name, measurement):
         """Store a deps.Measurement for an installed package."""
