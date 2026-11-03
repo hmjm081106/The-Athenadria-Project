@@ -3,6 +3,7 @@
 
     orrery                  all nine, one line each
     orrery mars             everything about one planet, moons included
+    orrery moon             the Moon's phase, lit fraction and age
     orrery mars --on 2027-02-06
     orrery --on +90         ninety days from now
     orrery --json           machine-readable, for the bar or a script
@@ -350,6 +351,18 @@ def main():
 
     jd_utc = parse_when(a.on)
     jd_tt = O.jd_to_tt(jd_utc)
+
+    if a.planet and a.planet.lower() == "moon":
+        m = O.moon_phase(jd_tt)
+        if a.json:
+            print(json.dumps(m, indent=2, default=str))
+            return 0
+        print(f"\n  {stamp(jd_utc)}\n")
+        print(f"  Moon  {m['name']}")
+        print(f"        {m['fraction'] * 100:.0f}% lit   age {m['age_days']:.1f} d   "
+              f"{'waxing' if m['waxing'] else 'waning'}")
+        print(f"        {m['elongation']:.1f}° from the Sun\n")
+        return 0
 
     names = O.ORDER
     if a.planet:

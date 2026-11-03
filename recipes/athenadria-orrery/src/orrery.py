@@ -303,6 +303,69 @@ def illuminated_fraction(name, jd_tt):
     return (1.0 + math.cos(math.radians(phase_angle(name, jd_tt)))) / 2.0
 
 
+# ---------------------------------------------------------------------------
+# The Moon
+#
+# The Moon is geocentric -- it orbits Earth, not the Sun -- so the heliocentric
+# Kepler model above does not reach it. Its ecliptic longitude is the main
+# periodic terms of the ELP lunar theory (Meeus, Astronomical Algorithms ch.
+# 47); its phase is simply its elongation from the Sun, whose longitude
+# sun_longitude() already gives. This is a phase readout good to about a
+# percent of illumination, not an eclipse predictor.
+# ---------------------------------------------------------------------------
+
+SYNODIC_MONTH = 29.530588853      # mean lunation, days
+
+# (coeff in 1e-6 deg, then multipliers of D, M, M', F). Terms carrying M, the
+# Sun's mean anomaly, are scaled by E for Earth's slowly shrinking eccentricity.
+_MOON_LON_TERMS = [
+    (6288774, 0, 0, 1, 0), (1274027, 2, 0, -1, 0), (658314, 2, 0, 0, 0),
+    (213618, 0, 0, 2, 0), (-185116, 0, 1, 0, 0), (-114332, 0, 0, 0, 2),
+    (58793, 2, 0, -2, 0), (57066, 2, -1, -1, 0), (53322, 2, 0, 1, 0),
+    (45758, 2, -1, 0, 0), (-40923, 0, 1, -1, 0), (-34720, 1, 0, 0, 0),
+    (-30383, 0, 1, 1, 0), (15327, 2, 0, 0, -2), (-12528, 0, 0, 1, 2),
+    (10980, 0, 0, 1, -2), (10675, 4, 0, -1, 0), (10034, 0, 0, 3, 0),
+    (8548, 4, 0, -2, 0), (-7888, 2, 1, -1, 0), (-6766, 2, 1, 0, 0),
+    (-5163, 1, 0, -1, 0), (4987, 1, 1, 0, 0), (4036, 2, -1, 1, 0),
+    (3994, 2, 0, 2, 0), (3861, 4, 0, 0, 0), (3665, 2, 0, -3, 0),
+]
+
+
+def moon_longitude(jd_tt):
+    """Apparent geocentric ecliptic longitude of the Moon, degrees of date."""
+    T = centuries_since_j2000(jd_tt)
+    Lp = 218.3164477 + 481267.88123421 * T - 0.0015786 * T**2 + T**3 / 538841 - T**4 / 65194000
+    D = 297.8501921 + 445267.1114034 * T - 0.0018819 * T**2 + T**3 / 545868 - T**4 / 113065000
+    M = 357.5291092 + 35999.0502909 * T - 0.0001536 * T**2 + T**3 / 24490000
+    Mp = 134.9633964 + 477198.8675055 * T + 0.0087414 * T**2 + T**3 / 69699 - T**4 / 14712000
+    F = 93.2720950 + 483202.0175233 * T - 0.0036539 * T**2 - T**3 / 3526000 + T**4 / 863310000
+    E = 1.0 - 0.002516 * T - 0.0000074 * T**2
+    total = 0.0
+    for coeff, cd, cm, cmp_, cf in _MOON_LON_TERMS:
+        arg = cd * D + cm * M + cmp_ * Mp + cf * F
+        term = coeff * math.sin(math.radians(arg))
+        if cm:
+            term *= E ** abs(cm)
+        total += term
+    return (Lp + total / 1e6) % 360.0
+
+
+def moon_phase(jd_tt):
+    """The Moon's phase: its elongation from the Sun (0 = new, 180 = full), the
+    illuminated fraction, the age in days since new, a name, and whether it is
+    waxing. The fraction follows from the elongation: k = (1 - cos(elong)) / 2."""
+    elong = (moon_longitude(jd_tt) - sun_longitude(jd_tt)) % 360.0
+    names = ["New", "Waxing crescent", "First quarter", "Waxing gibbous",
+             "Full", "Waning gibbous", "Last quarter", "Waning crescent"]
+    return {
+        "elongation": elong,
+        "fraction": (1.0 - math.cos(math.radians(elong))) / 2.0,
+        "age_days": elong / 360.0 * SYNODIC_MONTH,
+        "name": names[int((elong + 22.5) % 360 // 45)],
+        "waxing": elong < 180.0,
+    }
+
+
 def apparent_diameter_arcsec(name, jd_tt):
     d = geocentric(name, jd_tt)["dist"] * AU_KM
     return 2.0 * math.degrees(math.atan(PHYSICAL[name][0] / d)) * 3600.0
@@ -651,6 +714,15 @@ def _self_test():
     ok, fail = ok + good, fail + (not good)
     print(f"  {'ok  ' if good else 'FAIL'} {'Io east of Jupiter on 2026-09-30, as JPL says':<46} "
           f"{a['offset_arcsec']:>12.1f} arcsec {a['side']}")
+
+    print("\n10. The Moon's phase at a known new moon and full moon")
+    # Meeus's reference new moon, and the total lunar eclipse (a full moon)
+    # that followed it two weeks later -- two instants whose phase is certain.
+    nm = moon_phase(jd_of(2000, 1, 6, 14.33))
+    fm = moon_phase(jd_of(2000, 1, 21, 4.73))
+    check("new moon illuminated fraction", nm["fraction"], 0.0, 0.01)
+    check("full moon illuminated fraction", fm["fraction"], 1.0, 0.01)
+    check("full moon elongation from Sun", fm["elongation"], 180.0, 2.0, "deg")
 
     print(f"\n  {ok} passed, {fail} failed")
     return 1 if fail else 0
