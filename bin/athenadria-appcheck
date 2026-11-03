@@ -12,11 +12,13 @@ more. That is the gap this tool fills.
 
   1. the launcher is real      - a .desktop entry of Type=Application with
                                  an Exec line. Type=Service and Hidden=true
-                                 entries are not launchers. Neither is one
-                                 whose TryExec is absent: that field exists
-                                 precisely so an entry can disable itself
-                                 when its program was not built, which is
-                                 correct behaviour and not a fault.
+                                 entries are not launchers, nor is a
+                                 NoDisplay=true entry with no Exec (an inert
+                                 hidden stub). Neither is one whose TryExec is
+                                 absent: that field exists precisely so an
+                                 entry can disable itself when its program was
+                                 not built, which is correct behaviour and not
+                                 a fault.
   2. the command resolves      - Exec's first word is on PATH, or is an
                                  absolute path, and is an executable file
   3. interpreters exist        - a script's #! interpreter must be present.
@@ -311,6 +313,16 @@ def check_one(path, launch=False):
         return r
     if entry.get("Hidden", "").lower() == "true":
         r.skipped = "Hidden=true"
+        return r
+
+    # A NoDisplay=true entry is hidden from menus on purpose. One that ALSO has
+    # no Exec cannot be launched by anything and handles nothing -- it is an
+    # inert registration stub (qemu.desktop ships Name+Icon+Keywords, NoDisplay
+    # and no Exec), not a broken launcher. Reporting it as a failed application
+    # was this tool's second false positive. A NoDisplay entry WITH an Exec
+    # falls through and is still checked: a hidden handler's command must resolve.
+    if entry.get("NoDisplay", "").lower() == "true" and "Exec" not in entry:
+        r.skipped = "NoDisplay=true with no Exec (hidden stub, not a launcher)"
         return r
 
     # TryExec names a binary whose ABSENCE is meant to hide the entry. Per the
