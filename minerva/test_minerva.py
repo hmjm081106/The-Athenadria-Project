@@ -10,7 +10,10 @@ No test framework, no dependencies - it is a script that prints and exits 1 on
 failure, so it works on a system where nothing else is installed.
 """
 
+import argparse
+import inspect
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -27,6 +30,7 @@ import textwrap
 # never loaded.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from minerva import build as buildmod          # noqa: E402
+from minerva import cli                         # noqa: E402
 from minerva import diagnose, pkg, version     # noqa: E402
 from minerva.recipe import Recipe, RecipeError, PHASES, _MINERVA_HELPERS  # noqa: E402
 
@@ -328,6 +332,31 @@ check("and leaves no part file either",
       str(sorted(os.listdir(_cache))))
 check("the archive written before it is untouched",
       pkg.Archive(_out).meta.get("version") == "1.0")
+
+
+# -- build --install hands cmd_install a complete Namespace -------------------
+# `minerva build --install` reuses the install path by synthesising a Namespace
+# for cmd_install by hand. When install grew a --dry-run flag, cmd_install began
+# reading args.dry_run, but that hand-built Namespace was not updated to match -
+# so `build --install` died with: 'Namespace' object has no attribute 'dry_run'.
+# This guards the whole class: whatever args cmd_install reads, build must pass.
+_captured = {}
+_orig_build, _orig_install, _orig_need_root = (
+    cli.buildmod.build, cli.cmd_install, cli._need_root)
+cli.buildmod.build = lambda *a, **k: "built.mnv.zst"   # don't really build
+cli._need_root = lambda: None                          # don't really check root
+cli.cmd_install = lambda args: _captured.update(vars(args))
+try:
+    cli.cmd_build(argparse.Namespace(
+        recipe="recipe", outdir=None, keep=False, install=True, root=None))
+finally:
+    cli.buildmod.build, cli.cmd_install, cli._need_root = (
+        _orig_build, _orig_install, _orig_need_root)
+
+_reads = set(re.findall(r"\bargs\.([a-z_]+)", inspect.getsource(_orig_install)))
+check("build --install passes cmd_install every arg it reads",
+      _reads <= set(_captured),
+      f"cmd_install reads {sorted(_reads)}, build passed {sorted(_captured)}")
 
 
 # -- summary ------------------------------------------------------------------

@@ -37,7 +37,8 @@ def cmd_build(args):
         sys.exit(f"minerva: {exc}")
     if args.install:
         _need_root()
-        cmd_install(argparse.Namespace(target=[out], root=args.root, force=False))
+        cmd_install(argparse.Namespace(
+            target=[out], root=args.root, force=False, dry_run=False))
     return 0
 
 
