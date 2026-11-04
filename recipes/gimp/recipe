@@ -1,12 +1,12 @@
 name=gimp
-version=3.2.6
+version=3.2.8
 release=1
 summary="GNU Image Manipulation Program"
 homepage=https://www.gimp.org/
 license="GPL-3.0-or-later"
 
 sources=(https://download.gimp.org/pub/gimp/v3.2/gimp-${version}.tar.xz)
-sha256=(40b15e90ad0c0c631b76da3c467ea9847fa5c24f37413ac5b492804860a28cd8)
+sha256=(16a2696cadc9e03a2ef97ccb895e062f654cb2b8211fb57074db85f26646c847)
 watch=index:https://download.gimp.org/pub/gimp/v3.2/
 
 # 3.2.6 matches the flatpak this replaces, so nothing a user already has
@@ -29,9 +29,11 @@ watch=index:https://download.gimp.org/pub/gimp/v3.2/
 # find it, which actually matched libopenjph.
 #
 # Disabled, with the reason:
-#   ilbm - needs libiff and libilbm, two packages for an Amiga format. It
-#       was enabled here first on the assumption that the plug-in had no
-#       external dependency, and meson said otherwise.
+#   ilbm - needs libiff and libilbm, two packages for an Amiga format,
+#       neither installed. It was enabled here first on the assumption that
+#       the plug-in had no external dependency, and meson said otherwise.
+#       The -Dilbm option was REMOVED upstream in 3.2.8, so it is no longer
+#       pinned below; the plug-in still cannot be built, for the same reason.
 #   heif, jpeg-xl, wmf, mng, fits, aa, xpm, ghostscript - the library is not
 #       installed and nothing else needs it.
 #   openexr - there is no system OpenEXR. The libOpenEXR and libImath here
@@ -66,7 +68,6 @@ build() {
         -Dxcursor=enabled \
         -Djpeg2000=enabled \
         -Dlinux-input=enabled \
-        -Dilbm=disabled \
         -Daa=disabled \
         -Dfits=disabled \
         -Dghostscript=disabled \
