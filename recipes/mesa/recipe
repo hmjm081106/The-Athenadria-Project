@@ -1,12 +1,12 @@
 name=mesa
-version=26.2.4
-release=2
+version=26.2.6
+release=1
 summary="mesa"
 homepage=https://www.x.org/
 license="custom"
 
 sources=(https://archive.mesa3d.org/mesa-${version}.tar.xz)
-sha256=(bce5f7fbebb934373b86c999a064d52fb5065878dc57f287f95346648ec832e9)
+sha256=(b9436b3e1a8be76fbd4823dc884f90596ab7c6ac5e1867a305e66ffccfb31a92)
 watch=index:https://archive.mesa3d.org/
 
 # RELEASE 2: THE AMD DRIVERS, WHICH ARE A BUILD-TIME DECISION
