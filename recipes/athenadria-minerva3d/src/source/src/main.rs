@@ -36,6 +36,8 @@ const C_LEAF: Color = Color::srgb(0.165, 0.675, 0.722);
 const C_ORPHAN: Color = Color::srgb(0.420, 0.447, 0.522);
 const C_TEXT: Color = Color::srgb(0.929, 0.878, 0.784);
 const C_DIM: Color = Color::srgb(0.561, 0.627, 0.737);
+const C_BREAK: Color = Color::srgb(0.851, 0.251, 0.212); // packages that would break
+const C_GONE: Color = Color::srgb(0.420, 0.129, 0.125);  // the package being removed
 
 #[derive(Resource)]
 struct Gr(Graph);
@@ -50,6 +52,9 @@ enum Focus {
     Tree,
     /// The pinned package and everything that would be rebuilt if it changed.
     Impact,
+    /// Simulate removing the pinned package: it, and the packages that link it
+    /// directly and would break - what `minerva remove` refuses over.
+    Remove,
 }
 
 #[derive(Resource, Default)]
@@ -239,8 +244,8 @@ fn setup(
 
     commands.spawn((
         Text::new(
-            "drag look    scroll zoom    hover a package    click to pin it\n\
-             d dependency tree    r rebuild impact    e edges    l labels    i isolate    esc quit",
+            "drag look   scroll zoom   hover a package   click to pin it\n\
+             d dependency tree   r rebuild impact   x simulate remove   e edges   l labels   i isolate   esc quit",
         ),
         TextFont { font_size: 11.5, ..default() },
         TextColor(C_DIM),
@@ -279,6 +284,9 @@ fn controls(
     if keys.just_pressed(KeyCode::KeyR) {
         sel.focus = if sel.focus == Focus::Impact { Focus::None } else { Focus::Impact };
     }
+    if keys.just_pressed(KeyCode::KeyX) {
+        sel.focus = if sel.focus == Focus::Remove { Focus::None } else { Focus::Remove };
+    }
 }
 
 /// Fill `sel.lit` with the pinned package's transitive tree, in whichever
@@ -292,8 +300,18 @@ fn recompute(gr: Res<Gr>, mut sel: ResMut<Sel>, mut last: Local<Option<(Option<u
     *last = Some(key);
     sel.lit.clear();
     if let (Some(p), f) = key {
-        if f != Focus::None {
-            sel.lit = gr.0.closure(p, f == Focus::Impact);
+        match f {
+            Focus::Tree => sel.lit = gr.0.closure(p, false),
+            Focus::Impact => sel.lit = gr.0.closure(p, true),
+            Focus::Remove => {
+                // removal breaks exactly the packages that link it DIRECTLY;
+                // the transitive ones keep their own files and only fail later
+                // if their direct dependency is removed too. Plus the package
+                // itself, which is the one going away.
+                sel.lit.insert(p);
+                sel.lit.extend(gr.0.rev[p].iter().copied());
+            }
+            Focus::None => {}
         }
     }
 }
@@ -314,6 +332,7 @@ fn shade(
     *last = Some(key);
     let active = sel.focus != Focus::None && sel.picked.is_some();
 
+    let removing = sel.focus == Focus::Remove;
     for (id, mh) in q.iter() {
         let Some(m) = mats.get_mut(&mh.0) else { continue };
         let base = colour(role(&gr.0.nodes[id.0]));
@@ -322,15 +341,21 @@ fn shade(
             m.base_color = base;
             m.emissive = LinearRgba::from(base) * 0.22;
         } else if sel.picked == Some(id.0) {
-            // the pinned package itself, in gold
-            m.base_color = C_CORE;
-            m.emissive = LinearRgba::from(C_CORE) * 1.0;
+            // the pinned package: gold normally, dark red when being removed
+            let (c, glow, strength) = if removing {
+                (C_GONE, C_BREAK, 0.35)
+            } else {
+                (C_CORE, C_CORE, 1.0)
+            };
+            m.base_color = c;
+            m.emissive = LinearRgba::from(glow) * strength;
         } else if sel.lit.contains(&id.0) {
-            // in the tree: its own colour, lit up
-            m.base_color = base;
-            m.emissive = LinearRgba::from(base) * 0.85;
+            // in the set: its own colour lit up, or red if it would break
+            let c = if removing { C_BREAK } else { base };
+            m.base_color = c;
+            m.emissive = LinearRgba::from(c) * 0.85;
         } else {
-            // outside the tree: sink it into the background
+            // outside the set: sink it into the background
             m.base_color = base.mix(&C_BG, 0.82);
             m.emissive = LinearRgba::BLACK;
         }
@@ -419,7 +444,9 @@ fn draw_edges(gr: Res<Gr>, sel: Res<Sel>, mut gizmos: Gizmos) {
             }
             let a = Vec3::from(gr.0.nodes[e.from].pos);
             let b = Vec3::from(gr.0.nodes[e.to].pos);
-            let c = if inset {
+            let c = if inset && sel.focus == Focus::Remove {
+                C_BREAK.with_alpha(0.9)
+            } else if inset {
                 colour(role(&gr.0.nodes[e.to])).with_alpha(0.85)
             } else {
                 Color::srgba(0.30, 0.38, 0.52, 0.03)
@@ -539,6 +566,29 @@ fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
                 Focus::Impact => s.push_str(&format!(
                     "\n\n  [r] REBUILD IMPACT\n  {deep} packages reach it\n  change it, rebuild them"
                 )),
+                Focus::Remove => {
+                    s.push_str(&format!(
+                        "\n\n  [x] SIMULATE REMOVE\n  removes {} file(s)",
+                        x.files
+                    ));
+                    let brk = &gr.0.rev[i];
+                    if brk.is_empty() {
+                        s.push_str("\n  nothing links it -\n  safe to remove");
+                    } else {
+                        s.push_str(&format!("\n  {} package(s) break:\n", brk.len()));
+                        let mut names: Vec<&str> =
+                            brk.iter().map(|&d| gr.0.nodes[d].name.as_str()).collect();
+                        names.sort_unstable();
+                        for name in names.iter().take(8) {
+                            s.push_str(&format!("  {name}\n"));
+                        }
+                        if names.len() > 8 {
+                            s.push_str(&format!("  +{} more", names.len() - 8));
+                        } else {
+                            s.pop();
+                        }
+                    }
+                }
                 Focus::None => {}
             }
             s
