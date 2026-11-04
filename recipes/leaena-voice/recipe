@@ -1,0 +1,47 @@
+name=leaena-voice
+version=1.0
+release=1
+summary="Leaena's voice: vendored piper (neural TTS) + en_GB-jenny_dioco model"
+homepage=https://github.com/rhasspy/piper
+license="MIT AND custom"
+
+# piper is VENDORED as its prebuilt Linux x86_64 binary. Building it from source
+# means building onnxruntime, which is out of scope; the binary's RUNPATH is
+# $ORIGIN, so once installed it finds its own bundled libs (libonnxruntime,
+# libpiper_phonemize, libespeak-ng) with no LD_LIBRARY_PATH. The piper bundle
+# also carries its own espeak-ng-data for phonemization.
+#
+# Three sources (minerva copies the two non-archives through as-is):
+#   1. piper bundle (tar.gz)          -> /usr/share/leaena/piper/
+#   2. en_GB-jenny_dioco-medium.onnx  -> /usr/share/leaena/models/
+#   3.   ...onnx.json  (its config)   -> /usr/share/leaena/models/
+#
+# LICENSE: piper is MIT. The en_GB-jenny_dioco voice is the Jenny (Dioco) voice;
+# check its model-card terms before any REDISTRIBUTION - fine for local use.
+#
+# NOTE: HuggingFace resolve/ URLs and the GitHub release asset are pinned by
+# sha256; if a refetch ever fails the digest, re-pin from a trusted copy.
+
+sources=(
+    https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_x86_64.tar.gz
+    https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx
+    https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx.json
+)
+sha256=(
+    a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992
+    469c630d209e139dd392a66bf4abde4ab86390a0269c1e47b4e5d7ce81526b01
+    a9a7a93a317c9a3cb6563e37eb057df9ef09c06188a8a4341b0fcb58cba54dd4
+)
+
+build() { :; }   # nothing to compile - vendored binary
+
+stage() {
+    # piper tarball unpacks to piper/ ; keep perms + the versioned .so symlinks
+    install -d "$STAGE/usr/share/leaena/piper"
+    cp -a piper/. "$STAGE/usr/share/leaena/piper/"
+
+    install -Dm644 en_GB-jenny_dioco-medium.onnx \
+        "$STAGE/usr/share/leaena/models/en_GB-jenny_dioco-medium.onnx"
+    install -Dm644 en_GB-jenny_dioco-medium.onnx.json \
+        "$STAGE/usr/share/leaena/models/en_GB-jenny_dioco-medium.onnx.json"
+}
