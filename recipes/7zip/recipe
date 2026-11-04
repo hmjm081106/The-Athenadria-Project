@@ -1,0 +1,35 @@
+name=7zip
+version=23.01
+release=1
+summary="7-Zip (7zz) - full-format command-line archiver, the 7z/zip/etc. backend"
+homepage=https://www.7-zip.org
+license="LGPL-2.1-or-later AND BSD-3-Clause AND custom"
+
+sources=(https://www.7-zip.org/a/7z2301-src.tar.xz)
+sha256=(356071007360e5a1824d9904993e8b2480b51b570e8c9faf7c0f58ebe4bf9f74)
+watch=index:https://www.7-zip.org/download.html
+
+# 7-Zip's source tarball has NO configure/meson and NO top-level directory: it
+# unpacks straight into C/ CPP/ DOC/ ... at the build root. The console tool
+# 7zz is built from CPP/7zip/Bundles/Alone2 with makefile.gcc; the shared gcc
+# mak (CPP/7zip/7zip_gcc.mak) sets O=_o, so the binary lands at _o/7zz.
+#
+# 24.x ships Windows binaries only - 23.01 is the newest published *source*
+# release (verified against 7-zip.org/download.html, 2026-11-04). 7zz is
+# command-compatible with 7z/7za, so both names are symlinked to it: xarchiver
+# and most other front ends probe for 7za/7z, not 7zz.
+
+build() {
+    cd CPP/7zip/Bundles/Alone2
+    # GCC 16's -Warray-bounds false-positives on 7-Zip's decoder base-class
+    # trick (CCoder::__as_base is a 0-length array reinterpreted onto a larger
+    # buffer), and upstream compiles with -Werror, so the build otherwise dies
+    # on a warning. Keep -Wall -Wextra, just stop promoting them to errors.
+    make -j"$(nproc)" -f makefile.gcc CFLAGS_WARN_WALL='-Wall -Wextra -Wno-error'
+}
+
+stage() {
+    install -Dm755 CPP/7zip/Bundles/Alone2/_o/7zz "$STAGE/usr/bin/7zz"
+    ln -s 7zz "$STAGE/usr/bin/7z"
+    ln -s 7zz "$STAGE/usr/bin/7za"
+}

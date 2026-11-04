@@ -1,6 +1,6 @@
 name=athenadria-rice
 version=1.0
-release=4
+release=6
 summary="Gold and lapis: the GTK theme, both icon themes, and the generators"
 homepage=https://athenadria.local
 license="MIT"
@@ -30,6 +30,11 @@ stage() {
     for t in AthenadriaGold AthenadriaLapis; do
         install -d "$STAGE/usr/share/icons/$t"
         cp -r "$_src/$t/." "$STAGE/usr/share/icons/$t/"
+        # Never OWN icon-theme.cache: it is a generated index that must be
+        # rebuilt (gtk-update-icon-cache) after every icon change, and an owned
+        # copy goes stale the instant that runs - `minerva verify` then reports
+        # it "modified". Ship the icons, regenerate the cache post-install.
+        rm -f "$STAGE/usr/share/icons/$t/icon-theme.cache"
     done
     true
 }

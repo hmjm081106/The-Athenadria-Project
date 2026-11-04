@@ -1,0 +1,32 @@
+name=xarchiver
+version=0.5.4.24
+release=1
+summary="xarchiver - GTK+3 archive manager; the GUI libfm/PCManFM calls to extract"
+homepage=https://github.com/ib/xarchiver
+license="GPL-2.0-or-later"
+
+sources=(https://github.com/ib/xarchiver/archive/refs/tags/${version}.tar.gz)
+sha256=(ac5775309820196761a7fab4355251e0e74b7fa09156db279b3a440183f97bd7)
+watch=github:ib/xarchiver
+
+# This tag tarball ships a pre-generated configure (config.guess, depcomp, ...),
+# so no autogen.sh / intltoolize is needed - a plain ./configure works. configure
+# DOES probe for intltool-merge/extract/update (all present on this box, so the
+# .desktop gets a real Name= and PCManFM will show it); it does NOT need
+# intltoolize. GTK is auto-selected (3.24). libfm already registers xarchiver in
+# /usr/share/libfm/archivers.list, so Extract / Extract-To / Compress light up in
+# the right-click menu the moment this is installed - no libfm config change.
+#
+# NOTE: GitHub /archive/ tarball checksums are usually but not contractually
+# byte-stable; if a future refetch fails sha256, re-pin from a trusted copy.
+
+build() {
+    cd $name-$version
+    ./configure --prefix=/usr --disable-static
+    make -j"$(nproc)"
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" install
+}

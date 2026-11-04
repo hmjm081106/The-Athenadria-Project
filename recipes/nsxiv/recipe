@@ -1,0 +1,35 @@
+name=nsxiv
+version=33
+release=1
+summary="nsxiv - Neo Simple X Image Viewer (Imlib2); thumbnail grid, zoom, pan"
+homepage=https://nsxiv.codeberg.page
+license="GPL-2.0-or-later"
+
+sources=(https://github.com/nsxiv/nsxiv/archive/refs/tags/v${version}.tar.gz)
+sha256=(961af5d43cb6abf8e76230100fe63d75b834b1fa8dcf6534780661e4be68b41a)
+watch=github:nsxiv/nsxiv
+
+# Chosen over viewnior/gpicview: both of those are GTK2-only and this system has
+# no GTK2. nsxiv needs only Imlib2 + X11 (+ Xft/fontconfig for the status bar) -
+# all present - so it builds with a plain make and no toolkit.
+#
+# GOTCHA 1: config.mk sets OPT_DEP_DEFAULT=1, so HAVE_LIBEXIF defaults to 1 and
+# the link would pull in -lexif; libexif is NOT installed here, so that fails.
+# Force HAVE_LIBEXIF=0. Fonts stay on (Xft/fontconfig/freetype are present).
+#
+# GOTCHA 2: the Makefile defaults CC=c99, and this system ships cc/gcc but no
+# c99 wrapper (make: c99: No such file or directory). Point CC at cc.
+#
+# install-all also drops nsxiv.desktop + hicolor icons, so it appears in
+# PCManFM's "Open With" and can be set as the default image/* handler.
+
+build() {
+    cd $name-$version
+    make -j"$(nproc)" CC=cc HAVE_LIBEXIF=0
+}
+
+stage() {
+    cd $name-$version
+    make PREFIX=/usr DESTDIR="$STAGE" CC=cc HAVE_LIBEXIF=0 install-all
+    rm -f "$STAGE/usr/share/icons/hicolor/icon-theme.cache"
+}
