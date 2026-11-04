@@ -1,5 +1,5 @@
 name=visual-studio-code
-version=1.143.1
+version=1.144.1
 release=1
 summary="Microsoft's source code editor: code editing, redefined"
 homepage=https://code.visualstudio.com
@@ -14,7 +14,7 @@ license="custom:Microsoft Software License Terms (core editor is MIT)"
 # can't be derived from ${version}, so a literal link here would go stale
 # the moment this recipe is bumped. Re-verify the sha256 at bump time.
 sources=(https://update.code.visualstudio.com/latest/linux-x64/stable)
-sha256=(48f658052e54e020a1c1be7b37ac0f9ae39f07e8ccda805c63f053cfda72b2be)
+sha256=(59d8d6f9dc2431353c453cf6a4da0faae3993e332007ab387f526332eef93fe4)
 watch="cmd:curl -fsS https://update.code.visualstudio.com/api/update/linux-x64/stable/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"productVersion\"])'"
 
 # Bundles its own private Electron/Chromium/V8 libraries under
