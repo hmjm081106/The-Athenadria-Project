@@ -23,6 +23,7 @@
 
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
+use std::collections::HashSet;
 
 mod graph;
 use graph::{load, role, Graph, Role};
@@ -39,6 +40,18 @@ const C_DIM: Color = Color::srgb(0.561, 0.627, 0.737);
 #[derive(Resource)]
 struct Gr(Graph);
 
+/// Which reachability question the pinned package is answering right now.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    /// Just the pinned package and its direct ties (the original behaviour).
+    #[default]
+    None,
+    /// The pinned package and everything it transitively NEEDS.
+    Tree,
+    /// The pinned package and everything that would be rebuilt if it changed.
+    Impact,
+}
+
 #[derive(Resource, Default)]
 struct Sel {
     /// Node under the cursor, if any.
@@ -49,6 +62,11 @@ struct Sel {
     isolate: bool,
     show_edges: bool,
     show_labels: bool,
+    /// Dependency-tree / rebuild-impact mode for the pinned package.
+    focus: Focus,
+    /// The set lit up by the current focus: the pinned node plus its whole
+    /// transitive tree. Recomputed only when `picked` or `focus` changes.
+    lit: HashSet<usize>,
 }
 
 #[derive(Component)]
@@ -125,7 +143,7 @@ fn main() {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (controls, camera, pick, draw_edges, info, labels).chain(),
+            (controls, camera, pick, recompute, shade, draw_edges, info, labels).chain(),
         )
         .run();
 }
@@ -210,7 +228,7 @@ fn setup(
     commands.spawn((
         Text::new(
             "drag look    scroll zoom    hover a package    click to pin it\n\
-             e edges    l labels    i isolate the pinned package    esc quit",
+             d dependency tree    r rebuild impact    e edges    l labels    i isolate    esc quit",
         ),
         TextFont { font_size: 11.5, ..default() },
         TextColor(C_DIM),
@@ -240,6 +258,70 @@ fn controls(
     }
     if keys.just_pressed(KeyCode::KeyI) {
         sel.isolate = !sel.isolate;
+    }
+    // d and r toggle the two reachability views; pressing the active one again,
+    // or the other, switches cleanly. They take effect once a package is pinned.
+    if keys.just_pressed(KeyCode::KeyD) {
+        sel.focus = if sel.focus == Focus::Tree { Focus::None } else { Focus::Tree };
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        sel.focus = if sel.focus == Focus::Impact { Focus::None } else { Focus::Impact };
+    }
+}
+
+/// Fill `sel.lit` with the pinned package's transitive tree, in whichever
+/// direction `focus` asks for. Guarded so the breadth-first walk runs only
+/// when the pin or the mode actually changes, not every frame.
+fn recompute(gr: Res<Gr>, mut sel: ResMut<Sel>, mut last: Local<Option<(Option<usize>, Focus)>>) {
+    let key = (sel.picked, sel.focus);
+    if *last == Some(key) {
+        return;
+    }
+    *last = Some(key);
+    sel.lit.clear();
+    if let (Some(p), f) = key {
+        if f != Focus::None {
+            sel.lit = gr.0.closure(p, f == Focus::Impact);
+        }
+    }
+}
+
+/// Brighten the packages in the focused tree and dim the rest, so the subgraph
+/// stands out of the whole. Only rewrites materials when the focus changes.
+fn shade(
+    gr: Res<Gr>,
+    sel: Res<Sel>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    q: Query<(&NodeId, &MeshMaterial3d<StandardMaterial>)>,
+    mut last: Local<Option<(Option<usize>, Focus)>>,
+) {
+    let key = (sel.picked, sel.focus);
+    if *last == Some(key) {
+        return;
+    }
+    *last = Some(key);
+    let active = sel.focus != Focus::None && sel.picked.is_some();
+
+    for (id, mh) in q.iter() {
+        let Some(m) = mats.get_mut(&mh.0) else { continue };
+        let base = colour(role(&gr.0.nodes[id.0]));
+        if !active {
+            // back to normal
+            m.base_color = base;
+            m.emissive = LinearRgba::from(base) * 0.22;
+        } else if sel.picked == Some(id.0) {
+            // the pinned package itself, in gold
+            m.base_color = C_CORE;
+            m.emissive = LinearRgba::from(C_CORE) * 1.0;
+        } else if sel.lit.contains(&id.0) {
+            // in the tree: its own colour, lit up
+            m.base_color = base;
+            m.emissive = LinearRgba::from(base) * 0.85;
+        } else {
+            // outside the tree: sink it into the background
+            m.base_color = base.mix(&C_BG, 0.82);
+            m.emissive = LinearRgba::BLACK;
+        }
     }
 }
 
@@ -301,6 +383,7 @@ fn pick(
     if mouse.just_pressed(MouseButton::Right) {
         sel.picked = None;
         sel.isolate = false;
+        sel.focus = Focus::None;
     }
     if mouse.just_pressed(MouseButton::Left) {
         if let Some(i) = sel.hover {
@@ -313,6 +396,27 @@ fn draw_edges(gr: Res<Gr>, sel: Res<Sel>, mut gizmos: Gizmos) {
     if !sel.show_edges {
         return;
     }
+
+    // In a focus view, draw the tree's own edges (both ends lit) in the colour
+    // of what they point at, and fade everything else almost to nothing.
+    if sel.focus != Focus::None && sel.picked.is_some() {
+        for e in gr.0.edges.iter() {
+            let inset = sel.lit.contains(&e.from) && sel.lit.contains(&e.to);
+            if sel.isolate && !inset {
+                continue;
+            }
+            let a = Vec3::from(gr.0.nodes[e.from].pos);
+            let b = Vec3::from(gr.0.nodes[e.to].pos);
+            let c = if inset {
+                colour(role(&gr.0.nodes[e.to])).with_alpha(0.85)
+            } else {
+                Color::srgba(0.30, 0.38, 0.52, 0.03)
+            };
+            gizmos.line(a, b, c);
+        }
+        return;
+    }
+
     let focus = sel.picked.or(sel.hover);
 
     for e in gr.0.edges.iter() {
@@ -386,6 +490,17 @@ fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
                     "\n\n  {} package(s) would\n  break without it",
                     x.indeg
                 ));
+            }
+            // the deep counts, when a reachability view is on
+            let deep = sel.lit.len().saturating_sub(1);
+            match sel.focus {
+                Focus::Tree => s.push_str(&format!(
+                    "\n\n  [d] DEPENDENCY TREE\n  needs {deep} packages\n  all the way down"
+                )),
+                Focus::Impact => s.push_str(&format!(
+                    "\n\n  [r] REBUILD IMPACT\n  {deep} packages reach it\n  change it, rebuild them"
+                )),
+                Focus::None => {}
             }
             s
         }

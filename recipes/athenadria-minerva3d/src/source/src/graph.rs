@@ -41,6 +41,33 @@ pub struct Edge {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    /// Per node, the nodes it links TO (its direct dependencies). Following
+    /// this to exhaustion is a package's whole dependency tree.
+    pub fwd: Vec<Vec<usize>>,
+    /// Per node, the nodes that link it (its direct dependents). Following
+    /// this to exhaustion is everything a change to the package would reach -
+    /// its rebuild impact.
+    pub rev: Vec<Vec<usize>>,
+}
+
+impl Graph {
+    /// Every node reachable from `start` along `fwd` (dependency tree) or
+    /// `rev` (rebuild impact), the start included. Plain breadth-first over
+    /// the measured edges; 344 nodes make it instant.
+    pub fn closure(&self, start: usize, reverse: bool) -> std::collections::HashSet<usize> {
+        let adj = if reverse { &self.rev } else { &self.fwd };
+        let mut seen = HashSet::new();
+        seen.insert(start);
+        let mut stack = vec![start];
+        while let Some(x) = stack.pop() {
+            for &y in &adj[x] {
+                if seen.insert(y) {
+                    stack.push(y);
+                }
+            }
+        }
+        seen
+    }
 }
 
 fn read_meta(dir: &Path) -> (String, String) {
@@ -131,8 +158,17 @@ pub fn load() -> Graph {
         .map(|((a, b), w)| Edge { from: a, to: b, weight: w })
         .collect();
 
+    // adjacency for the reachability queries: fwd follows "needs", rev follows
+    // "needed by". Built once here so the viewer never walks the edge list.
+    let mut fwd = vec![Vec::new(); nodes.len()];
+    let mut rev = vec![Vec::new(); nodes.len()];
+    for e in &edges {
+        fwd[e.from].push(e.to);
+        rev[e.to].push(e.from);
+    }
+
     layout(&mut nodes, &edges);
-    Graph { nodes, edges }
+    Graph { nodes, edges, fwd, rev }
 }
 
 /// Fruchterman-Reingold in 3D.
