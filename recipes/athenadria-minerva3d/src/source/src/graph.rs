@@ -22,6 +22,9 @@ pub struct Node {
     pub version: String,
     pub summary: String,
     pub provides: usize,
+    /// The actual sonames this package provides, e.g. libfmt.so.11. `provides`
+    /// is just this list's length, kept separately for the common quick read.
+    pub provides_names: Vec<String>,
     pub files: usize,
     /// How many packages link THIS one: how load-bearing it is.
     pub indeg: usize,
@@ -36,6 +39,9 @@ pub struct Edge {
     /// How many distinct sonames carry this relationship. Linking through a
     /// dozen libraries is a heavier tie than linking through one.
     pub weight: usize,
+    /// The sonames that carry it: exactly which shared libraries `from` loads
+    /// out of `to`. `weight` is this list's length.
+    pub sonames: Vec<String>,
 }
 
 pub struct Graph {
@@ -48,9 +54,17 @@ pub struct Graph {
     /// this to exhaustion is everything a change to the package would reach -
     /// its rebuild impact.
     pub rev: Vec<Vec<usize>>,
+    /// (from, to) -> index into `edges`, so a specific relationship can be
+    /// looked up without scanning the edge list.
+    pub edge_at: HashMap<(usize, usize), usize>,
 }
 
 impl Graph {
+    /// The shared libraries `from` loads out of `to`, if it links it at all.
+    pub fn edge_sonames(&self, from: usize, to: usize) -> Option<&[String]> {
+        self.edge_at.get(&(from, to)).map(|&i| self.edges[i].sonames.as_slice())
+    }
+
     /// Every node reachable from `start` along `fwd` (dependency tree) or
     /// `rev` (rebuild impact), the start included. Plain breadth-first over
     /// the measured edges; 344 nodes make it instant.
@@ -100,9 +114,9 @@ pub fn load() -> Graph {
     let index: HashMap<&str, usize> =
         names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
 
-    let mut provides = vec![0usize; names.len()];
+    let mut provide_names: Vec<Vec<String>> = vec![Vec::new(); names.len()];
     let mut files = vec![0usize; names.len()];
-    let mut pairs: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut pairs: HashMap<(usize, usize), Vec<String>> = HashMap::new();
 
     for (i, name) in names.iter().enumerate() {
         let dir = Path::new(DB).join(name);
@@ -115,11 +129,11 @@ pub fn load() -> Graph {
         for line in deps.lines() {
             let mut f = line.split('\t');
             match (f.next(), f.next(), f.next()) {
-                (Some("provides"), Some(_), _) => provides[i] += 1,
-                (Some("needs"), Some(_), Some(target)) if !target.is_empty() => {
+                (Some("provides"), Some(so), _) => provide_names[i].push(so.to_string()),
+                (Some("needs"), Some(so), Some(target)) if !target.is_empty() => {
                     if let Some(&j) = index.get(target) {
                         if j != i {
-                            *pairs.entry((i, j)).or_insert(0) += 1;
+                            pairs.entry((i, j)).or_default().push(so.to_string());
                         }
                     }
                 }
@@ -144,7 +158,8 @@ pub fn load() -> Graph {
                 name: n.clone(),
                 version,
                 summary,
-                provides: provides[i],
+                provides: provide_names[i].len(),
+                provides_names: provide_names[i].clone(),
                 files: files[i],
                 indeg: indeg[i],
                 outdeg: outdeg[i],
@@ -155,20 +170,22 @@ pub fn load() -> Graph {
 
     let edges: Vec<Edge> = pairs
         .into_iter()
-        .map(|((a, b), w)| Edge { from: a, to: b, weight: w })
+        .map(|((a, b), sonames)| Edge { from: a, to: b, weight: sonames.len(), sonames })
         .collect();
 
     // adjacency for the reachability queries: fwd follows "needs", rev follows
     // "needed by". Built once here so the viewer never walks the edge list.
     let mut fwd = vec![Vec::new(); nodes.len()];
     let mut rev = vec![Vec::new(); nodes.len()];
-    for e in &edges {
+    let mut edge_at = HashMap::new();
+    for (i, e) in edges.iter().enumerate() {
         fwd[e.from].push(e.to);
         rev[e.to].push(e.from);
+        edge_at.insert((e.from, e.to), i);
     }
 
     layout(&mut nodes, &edges);
-    Graph { nodes, edges, fwd, rev }
+    Graph { nodes, edges, fwd, rev, edge_at }
 }
 
 /// Fruchterman-Reingold in 3D.

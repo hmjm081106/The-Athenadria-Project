@@ -110,6 +110,18 @@ fn radius(indeg: usize) -> f32 {
     0.30 + (indeg as f32 + 1.0).ln() * 0.34
 }
 
+/// A tidy, truncated list of shared-library names for the info panel, two
+/// spaces in, one per line, with a "+N more" tail when there are too many.
+fn soname_list(sos: &[String], max: usize) -> String {
+    let mut s: String = sos.iter().take(max).map(|n| format!("  {n}\n")).collect();
+    if sos.len() > max {
+        s.push_str(&format!("  +{} more", sos.len() - max));
+    } else {
+        s.pop(); // trailing newline
+    }
+    s
+}
+
 fn main() {
     let g = load();
     println!(
@@ -446,6 +458,29 @@ fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
     let n = gr.0.nodes.len();
     let e = gr.0.edges.len();
 
+    // a pinned package with a neighbour under the cursor: name the exact shared
+    // libraries that tie them, and which way the dependency actually runs.
+    if let (Some(p), Some(h)) = (sel.picked, sel.hover) {
+        if p != h {
+            let link = gr
+                .0
+                .edge_sonames(p, h)
+                .map(|s| (p, h, s))
+                .or_else(|| gr.0.edge_sonames(h, p).map(|s| (h, p, s)));
+            if let Some((dep, prov, sos)) = link {
+                *text = Text::new(format!(
+                    "{}\n   needs\n  {}\n\n  through {} shared librar{}:\n{}",
+                    gr.0.nodes[dep].name,
+                    gr.0.nodes[prov].name,
+                    sos.len(),
+                    if sos.len() == 1 { "y" } else { "ies" },
+                    soname_list(sos, 12),
+                ));
+                return;
+            }
+        }
+    }
+
     let which = sel.picked.or(sel.hover);
     let body = match which {
         None => {
@@ -485,6 +520,10 @@ fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
                  files       {}",
                 x.indeg, x.outdeg, x.provides, x.files
             ));
+            if !x.provides_names.is_empty() {
+                s.push_str("\n\n  shared libraries:\n");
+                s.push_str(&soname_list(&x.provides_names, 8));
+            }
             if x.indeg > 0 {
                 s.push_str(&format!(
                     "\n\n  {} package(s) would\n  break without it",
