@@ -1,6 +1,7 @@
 """Minerva's command line."""
 
 import argparse
+import json
 import os
 import signal
 import sys
@@ -11,6 +12,7 @@ from . import cascade
 from . import graph
 from . import importer
 from . import provenance
+from . import sentinel as sentinelmod
 from . import build as buildmod
 from . import db, deps, export as exportmod, index, pkg, transaction, update
 from .recipe import RecipeError
@@ -753,6 +755,451 @@ def _add_graph_commands(sub):
     df.set_defaults(func=cmd_diff)
 
 
+def cmd_sentinel_health(args):
+    """sentinel health: one read across packages, services and storage.
+
+    Read-only. `--json` prints the raw reading -- the stable contract the GTK
+    face consumes; without it, a short human summary for a terminal. Exits 1
+    when the reading finds a problem (damage, a failed unit, a full disk) so
+    it is usable from a script, 0 when the system is well.
+    """
+    data = sentinelmod.whole(args.root, quick=getattr(args, "quick", False))
+    if args.json:
+        print(json.dumps(data))
+    pk, sv, store = data["packages"], data["services"], data["storage"]
+    trouble = bool(pk["problems"] or pk["bad"] or pk["prov_fail"]
+                   or sv["failed"] or sv["user_failed"]
+                   or (store["root_pct"] is not None and store["root_pct"] >= 95))
+    if args.json:
+        return 1 if trouble else 0
+
+    # Packages
+    if pk["error"]:
+        print(f"packages : {pk['error']}")
+    elif not pk.get("integrity_checked", True):
+        line = "packages : integrity not checked (quick)"
+        if pk["updates"]:
+            line += f"; {len(pk['updates'])} update(s) available"
+        elif not pk.get("updates_error"):
+            line += "; up to date"
+        print(line)
+    else:
+        line = f"packages : {pk['checked']} checked, {pk['problems']} with problems"
+        if pk["prov_fail"]:
+            line += f", {len(pk['prov_fail'])} provenance FAIL"
+        if pk["updates"]:
+            line += f"; {len(pk['updates'])} update(s) available"
+        elif not pk.get("updates_error"):
+            line += "; up to date"
+        print(line)
+        for b in pk["bad"][:5]:
+            if "error" in b:
+                print(f"           {b['name']}: {b['error']}")
+            else:
+                print(f"           {b['name']}: {b['missing']} missing, "
+                      f"{b['modified']} modified")
+    # Services
+    if sv["error"]:
+        print(f"services : {sv['error']}")
+    elif sv["failed"] or sv["user_failed"]:
+        print(f"services : {len(sv['failed'])} failed, "
+              f"{len(sv['user_failed'])} user failed")
+        for u in (sv["failed"] + sv["user_failed"])[:5]:
+            print(f"           {u}")
+    else:
+        print("services : all units healthy")
+    # Storage
+    if store["error"]:
+        print(f"storage  : {store['error']}")
+    elif store["root_pct"] is not None:
+        print(f"storage  : root {store['root_pct']}% full, "
+              f"{store['root_free_gib']} GiB free")
+
+    return 1 if trouble else 0
+
+
+def cmd_sentinel_deps(args):
+    """sentinel deps: what a package links against, measured."""
+    d = sentinelmod.deps(args.name, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if (d["error"] or d["missing"]) else 0
+    if d["error"]:
+        print(f"{args.name}: {d['error']}"); return 1
+    if not d["installed"]:
+        print(f"{args.name} is not installed"); return 1
+    if not d["measured"]:
+        print(f"{args.name} has not been measured"); return 1
+    print(f"{args.name} links against {len(d['packages'])} package(s): "
+          f"{', '.join(d['packages']) or '(none)'}")
+    if d["unowned"]:
+        print(f"  unowned: {', '.join(d['unowned'])}")
+    if d["missing"]:
+        print(f"  MISSING: {', '.join(d['missing'])}")
+    return 1 if d["missing"] else 0
+
+
+def cmd_sentinel_impact(args):
+    """sentinel impact: which installed packages link against this one."""
+    d = sentinelmod.impact(args.name, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(f"{args.name}: {d['error']}"); return 1
+    if not d["installed"]:
+        print(f"{args.name} is not installed"); return 1
+    dep = d["dependents"]
+    print(f"{len(dep)} package(s) link against {args.name}"
+          + (f": {', '.join(dep)}" if dep else " -- it stands alone"))
+    return 0
+
+
+def cmd_sentinel_integrity(args):
+    """sentinel integrity: check one package's files against their digests."""
+    d = sentinelmod.integrity(args.name, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if (d["error"] or d["missing"] or d["modified"]) else 0
+    if d["error"]:
+        print(f"{args.name}: {d['error']}"); return 1
+    if not d["installed"]:
+        print(f"{args.name} is not installed"); return 1
+    if d["missing"] or d["modified"]:
+        print(f"{args.name}: {d['missing']} missing, {d['modified']} modified")
+        return 1
+    print(f"{args.name}: intact")
+    return 0
+
+
+def cmd_sentinel_owns(args):
+    """sentinel owns: which package owns a path."""
+    d = sentinelmod.owns(args.path, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(f"{args.path}: {d['error']}"); return 1
+    print(f"{d['path']}  {d['owner'] or '(unowned)'}")
+    return 0
+
+
+def cmd_sentinel_why(args):
+    """sentinel why: who provides a soname, and who loads it."""
+    d = sentinelmod.why(args.soname, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if (d["error"] or d["unresolved"]) else 0
+    if d["error"]:
+        print(f"{args.soname}: {d['error']}"); return 1
+    print(f"{args.soname}")
+    print(f"  provided by  {', '.join(d['providers']) or 'nothing installed'}")
+    print(f"  loaded by    {len(d['loaders'])} package(s)"
+          + (f": {', '.join(d['loaders'])}" if d["loaders"] else ""))
+    if d["unresolved"]:
+        print("  UNRESOLVED -- something needs it that nothing provides")
+    return 1 if d["unresolved"] else 0
+
+
+def cmd_sentinel_stale(args):
+    """sentinel stale: installed packages by age of their newest file."""
+    d = sentinelmod.stale(args.limit, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(d["error"]); return 1
+    for p in d["packages"]:
+        print(f"  {p['days']:5d}d  {p['name']:<28} {p['version']}")
+    return 0
+
+
+def cmd_sentinel_orphans(args):
+    """sentinel orphans: library packages nothing links against."""
+    d = sentinelmod.orphans(args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(d["error"]); return 1
+    print(f"{len(d['candidates'])} candidate(s): "
+          f"{', '.join(d['candidates']) or '(none)'}")
+    print(f"  ({len(d['tools'])} tools and {len(d['plugins'])} runtime-loaded "
+          "packages excluded -- not orphans)")
+    print("Candidates, not a verdict: a dlopen() or script leaves no linkage.")
+    return 0
+
+
+def cmd_sentinel_explain(args):
+    """sentinel explain: an engineered answer about Athenadria/Minerva."""
+    query = " ".join(args.text)
+    answer = sentinelmod.explain(query)
+    if args.json:
+        print(json.dumps({"query": query, "answer": answer}))
+        return 0 if answer else 1
+    print(answer or "I do not yet understand.")
+    return 0 if answer else 1
+
+
+def cmd_sentinel_installed(args):
+    """sentinel installed: every installed package name."""
+    d = sentinelmod.installed(args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(d["error"]); return 1
+    print(f"{len(d['names'])} package(s) installed")
+    return 0
+
+
+def cmd_sentinel_timeline(args):
+    """sentinel timeline: recently installed or upgraded packages."""
+    d = sentinelmod.timeline(args.limit, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(d["error"]); return 1
+    now = time.time()
+    for c in d["changes"]:
+        days = int((now - c["epoch"]) / 86400)
+        print(f"  {days:5d}d  {c['name']:<28} {c['version']}")
+    return 0
+
+
+def cmd_sentinel_preview(args):
+    """sentinel preview: what an upgrade of a package would involve."""
+    d = sentinelmod.upgrade_preview(args.name, args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(f"{args.name}: {d['error']}"); return 1
+    if not d["installed"]:
+        print(f"{args.name} is not installed"); return 1
+    if not d["available"]:
+        print(f"{args.name} is current; nothing to upgrade"); return 0
+    a = d["available"]
+    print(f"{args.name}: {a['current']} -> {a['latest']}; "
+          f"{len(d['dependents'])} package(s) link against it")
+    return 0
+
+
+def cmd_sentinel_apply(args):
+    """sentinel apply: upgrade a package and verify it (gated -- needs root).
+
+    The control plane's one repair action for now, kept deliberately narrow:
+    upgrade a single named package to its newest version, then verify it landed
+    intact. Needs root; the PASSWORD gate lives in the act layer that invokes
+    this, not here. No --force -- if the upgrade would break a dependent,
+    Minerva refuses and we report it honestly. Emits a `RESULT OK/FAIL <detail>`
+    line the face parses, or --json. This is where diagnosis becomes repair,
+    inside the package manager.
+    """
+    _need_root()
+    name = args.name
+    out = {"name": name, "ok": False, "stage": None, "detail": ""}
+    if not db.Database(args.root).installed(name):
+        out["stage"], out["detail"] = "check", "not installed"
+        return _apply_report(args, out)
+    try:
+        update.upgrade(name, None, root=args.root, install=True)
+    except (RecipeError, TransactionError, ValueError, OSError) as exc:
+        det = str(exc) or "upgrade failed"
+        out["stage"], out["detail"] = "upgrade", det.splitlines()[-1][:200]
+        return _apply_report(args, out)
+    try:
+        missing, changed, *_ = transaction.verify(args.root, name)
+    except TransactionError as exc:
+        out["stage"], out["detail"] = "verify", (str(exc) or "verify failed")[:200]
+        return _apply_report(args, out)
+    if missing or changed:
+        out["stage"] = "verify"
+        out["detail"] = (f"{len(missing)} missing, {len(changed)} modified "
+                         "after upgrade")
+        return _apply_report(args, out)
+    out["ok"], out["detail"] = True, "upgraded and verified"
+    return _apply_report(args, out)
+
+
+def _apply_report(args, out):
+    """Print the apply outcome: a RESULT line for the face, or --json."""
+    if getattr(args, "json", False):
+        print(json.dumps(out))
+    else:
+        print(f"RESULT {'OK' if out['ok'] else 'FAIL'} {out['detail']}")
+    return 0 if out["ok"] else 1
+
+
+def _cached_archive(name, fullversion):
+    """The cached archive for an EXACT installed version, or None.
+
+    Lives in `buildmod.OUTDIR` (/var/cache/minerva/packages), named
+    <name>-<fullversion>.mnv[.zst]. Matched by prefix so the compression
+    suffix does not matter, and pinned to the installed version so fix can
+    never restore a package to the wrong one.
+    """
+    base = f"{name}-{fullversion}{pkg.EXT}"
+    outdir = buildmod.OUTDIR
+    if not os.path.isdir(outdir):
+        return None
+    cands = sorted(f for f in os.listdir(outdir) if f.startswith(base))
+    return os.path.join(outdir, cands[-1]) if cands else None
+
+
+def cmd_sentinel_fix(args):
+    """sentinel fix: restore a damaged package from its cached archive (gated).
+
+    The literal self-repair. `verify` says a package's files no longer match
+    what Minerva recorded -- changed, missing, corrupted, or tampered. `fix`
+    reinstalls that EXACT version from its cached archive, which overwrites the
+    bad files with the recorded-correct ones (atomically, with rollback), then
+    verifies the result. Needs root. It does NOT rebuild: if the archive is not
+    cached it says so rather than guessing. `RESULT OK/FAIL`, or --json (which
+    also carries the before/after damage counts).
+    """
+    _need_root()
+    name = args.name
+    out = {"name": name, "ok": False, "stage": None, "detail": "",
+           "before": None, "after": None}
+    entry = db.Database(args.root).get(name)
+    if entry is None:
+        out["stage"], out["detail"] = "check", "not installed"
+        return _apply_report(args, out)
+
+    try:
+        missing, changed, *_ = transaction.verify(args.root, name)
+    except TransactionError as exc:
+        out["stage"], out["detail"] = "verify", (str(exc) or "verify failed")[:200]
+        return _apply_report(args, out)
+    out["before"] = {"missing": len(missing), "modified": len(changed)}
+    if not missing and not changed:
+        out["ok"], out["stage"] = True, "check"
+        out["detail"] = "already intact; nothing to fix"
+        return _apply_report(args, out)
+
+    archive = _cached_archive(name, entry.fullversion)
+    if archive is None:
+        out["stage"] = "restore"
+        out["detail"] = (f"no cached archive for {name} {entry.fullversion} to "
+                         "restore from (it would need a rebuild)")
+        return _apply_report(args, out)
+
+    try:
+        transaction.Transaction(args.root).install(archive, force=False)
+    except (TransactionError, ValueError, OSError) as exc:
+        det = str(exc) or "restore failed"
+        out["stage"], out["detail"] = "restore", det.splitlines()[-1][:200]
+        return _apply_report(args, out)
+
+    try:
+        missing2, changed2, *_ = transaction.verify(args.root, name)
+    except TransactionError as exc:
+        out["stage"], out["detail"] = "verify", (str(exc) or "verify failed")[:200]
+        return _apply_report(args, out)
+    out["after"] = {"missing": len(missing2), "modified": len(changed2)}
+    if missing2 or changed2:
+        out["stage"] = "verify"
+        out["detail"] = (f"still {len(missing2)} missing, {len(changed2)} "
+                         "modified after restore")
+        return _apply_report(args, out)
+
+    out["ok"], out["stage"] = True, "done"
+    out["detail"] = (f"restored from cache; repaired {out['before']['missing']} "
+                     f"missing and {out['before']['modified']} modified file(s)")
+    return _apply_report(args, out)
+
+
+def _add_sentinel_commands(sub):
+    """Sentinel: the system reading and tending to itself.
+
+    `minerva sentinel` is the control-plane front door -- the package manager
+    as the organ that watches the whole machine, not just packages. These are
+    read-only; acting on what they find is a separate, authorized step.
+    """
+    sen = sub.add_parser("sentinel",
+                         help="the system's own health, across every subsystem")
+    sensub = sen.add_subparsers(dest="sentinel_command", required=True)
+
+    h = sensub.add_parser(
+        "health", help="one reading: packages, services and storage")
+    h.add_argument("--json", action="store_true",
+                   help="machine-readable output (the face's stable contract)")
+    h.add_argument("--quick", action="store_true",
+                   help="skip the ~26s integrity scan; services, storage and "
+                        "updates only (for frequent background checks)")
+    h.set_defaults(func=cmd_sentinel_health)
+
+    # The package domain in depth -- measured reads about one package/path/soname.
+    de = sensub.add_parser("deps", help="what a package links against, measured")
+    de.add_argument("name")
+    de.add_argument("--json", action="store_true")
+    de.set_defaults(func=cmd_sentinel_deps)
+
+    im = sensub.add_parser("impact", help="what links against this package")
+    im.add_argument("name")
+    im.add_argument("--json", action="store_true")
+    im.set_defaults(func=cmd_sentinel_impact)
+
+    ig = sensub.add_parser("integrity", help="is this package intact? (read-only)")
+    ig.add_argument("name")
+    ig.add_argument("--json", action="store_true")
+    ig.set_defaults(func=cmd_sentinel_integrity)
+
+    ow = sensub.add_parser("owns", help="which package owns a path")
+    ow.add_argument("path")
+    ow.add_argument("--json", action="store_true")
+    ow.set_defaults(func=cmd_sentinel_owns)
+
+    wy = sensub.add_parser("why", help="who provides a soname, and who loads it")
+    wy.add_argument("soname", help="e.g. libpng16.so.16")
+    wy.add_argument("--json", action="store_true")
+    wy.set_defaults(func=cmd_sentinel_why)
+
+    st = sensub.add_parser("stale", help="packages by age of their newest file")
+    st.add_argument("--limit", type=int, default=10)
+    st.add_argument("--json", action="store_true")
+    st.set_defaults(func=cmd_sentinel_stale)
+
+    orp = sensub.add_parser("orphans", help="library packages nothing links against")
+    orp.add_argument("--json", action="store_true")
+    orp.set_defaults(func=cmd_sentinel_orphans)
+
+    ex = sensub.add_parser("explain", help="an engineered answer about the system")
+    ex.add_argument("text", nargs="+", help="the question, in plain words")
+    ex.add_argument("--json", action="store_true")
+    ex.set_defaults(func=cmd_sentinel_explain)
+
+    inst = sensub.add_parser("installed", help="every installed package name")
+    inst.add_argument("--json", action="store_true")
+    inst.set_defaults(func=cmd_sentinel_installed)
+
+    tl = sensub.add_parser("timeline", help="recently installed/upgraded packages")
+    tl.add_argument("--limit", type=int, default=12)
+    tl.add_argument("--json", action="store_true")
+    tl.set_defaults(func=cmd_sentinel_timeline)
+
+    pv = sensub.add_parser("preview", help="what an upgrade of a package involves")
+    pv.add_argument("name")
+    pv.add_argument("--json", action="store_true")
+    pv.set_defaults(func=cmd_sentinel_preview)
+
+    # The one mutating command: diagnosis becoming repair. Gated by needing
+    # root; the password prompt lives in the act layer that invokes it.
+    ap = sensub.add_parser(
+        "apply", help="upgrade a package and verify it (needs root)")
+    ap.add_argument("name")
+    ap.add_argument("--json", action="store_true")
+    ap.set_defaults(func=cmd_sentinel_apply)
+
+    fx = sensub.add_parser(
+        "fix", help="restore a damaged package from its cached archive (needs root)")
+    fx.add_argument("name")
+    fx.add_argument("--json", action="store_true")
+    fx.set_defaults(func=cmd_sentinel_fix)
+
+
 def _add_inspect_commands(sub):
     """Looking at what is installed, and checking it is still what was
     installed."""
@@ -834,8 +1281,8 @@ def build_parser():
     """The full argument parser, with every subcommand registered.
 
     Separate from main() so a test can ask what the command line accepts
-    without running anything, and so the 23 subcommands are declared in five
-    topical groups instead of one 145-line run. Adding a command then has an
+    without running anything, and so the subcommands are declared in six
+    topical groups instead of one long run. Adding a command then has an
     obvious home, and reading one group does not mean reading all of them.
     """
     p = argparse.ArgumentParser(
@@ -844,8 +1291,8 @@ def build_parser():
     p.add_argument("--root", default="/", help="operate on an alternate root")
     sub = p.add_subparsers(dest="command", required=True)
     for register in (_add_build_commands, _add_graph_commands,
-                     _add_inspect_commands, _add_adopt_commands,
-                     _add_upstream_commands):
+                     _add_sentinel_commands, _add_inspect_commands,
+                     _add_adopt_commands, _add_upstream_commands):
         register(sub)
     return p
 

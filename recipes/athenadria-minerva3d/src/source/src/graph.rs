@@ -213,10 +213,12 @@ fn layout(nodes: &mut [Node], edges: &[Edge]) {
         let y = 1.0 - t * 2.0;
         let r = (1.0 - y * y).max(0.0).sqrt();
         let th = golden * i as f32;
-        node.pos = [th.cos() * r * 30.0, y * 30.0, th.sin() * r * 30.0];
+        node.pos = [th.cos() * r * 50.0, y * 50.0, th.sin() * r * 50.0];
     }
 
-    let area = 60.0f32;
+    // Wider spacing so a focused package stands clear of the cluster rather
+    // than being buried in it (was 60).
+    let area = 100.0f32;
     let k = area / (n as f32).cbrt();
     let mut temp = area * 0.12;
     let iterations = 320;

@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from minerva import build as buildmod          # noqa: E402
 from minerva import cli                         # noqa: E402
 from minerva import diagnose, pkg, version     # noqa: E402
+from minerva import sentinel                    # noqa: E402
 from minerva.recipe import Recipe, RecipeError, PHASES, _MINERVA_HELPERS  # noqa: E402
 
 PASS, FAIL = [], []
@@ -357,6 +358,191 @@ _reads = set(re.findall(r"\bargs\.([a-z_]+)", inspect.getsource(_orig_install)))
 check("build --install passes cmd_install every arg it reads",
       _reads <= set(_captured),
       f"cmd_install reads {sorted(_reads)}, build passed {sorted(_captured)}")
+
+
+# -- sentinel: the control-plane reading --------------------------------------
+# Sentinel reports the system to itself, and the one promise that makes it worth
+# trusting is that it fails honest: an unreadable subsystem becomes an `error`,
+# never a crash and never a fabricated "all clear". The `whole()` dict is also a
+# contract the GTK face consumes by `--json`, so dropping a domain is a break.
+print("\nsentinel")
+
+# storage on a path that does not exist must report an error, not raise.
+_store = sentinel.storage("/no/such/path/at/all")
+check("storage fails honest on an unreadable path",
+      _store["error"] and _store["root_pct"] is None,
+      f"got {_store}")
+
+# systemd unaskable (no bus, no binary) -> error set, lists stay empty, no raise.
+_orig_sysctl = sentinel._systemctl
+sentinel._systemctl = lambda args: None
+try:
+    _sv = sentinel.services()
+finally:
+    sentinel._systemctl = _orig_sysctl
+check("services fails honest when systemd cannot be queried",
+      _sv["error"] and _sv["failed"] == [] and _sv["user_failed"] == [],
+      f"got {_sv}")
+
+# A failed update read must not hide a good integrity read. With an empty db
+# (fast, hermetic) and outdated() raising, packages() still returns cleanly and
+# records the update failure separately.
+class _EmptyDB:
+    path = tempfile.mkdtemp()
+    def names(self):
+        return []
+
+_orig_DB, _orig_outdated = sentinel.db.Database, sentinel.update.outdated
+sentinel.db.Database = lambda root: _EmptyDB()
+sentinel.update.outdated = lambda root: (_ for _ in ()).throw(RuntimeError("no net"))
+try:
+    _pk = sentinel.packages()
+finally:
+    sentinel.db.Database, sentinel.update.outdated = _orig_DB, _orig_outdated
+check("packages keeps a clean integrity read when the update read fails",
+      _pk["error"] is None and _pk.get("updates_error") == "no net"
+      and _pk["checked"] == 0,
+      f"got {_pk}")
+
+# whole() must carry every domain -- the stable shape the face depends on.
+_orig_p, _orig_s, _orig_t = sentinel.packages, sentinel.services, sentinel.storage
+sentinel.packages = lambda root="/", quick=False: "P"
+sentinel.services = lambda root="/": "S"
+sentinel.storage  = lambda root="/": "T"
+try:
+    _w = sentinel.whole()
+finally:
+    sentinel.packages, sentinel.services, sentinel.storage = _orig_p, _orig_s, _orig_t
+check("whole() aggregates packages, services and storage",
+      _w == {"packages": "P", "services": "S", "storage": "T"},
+      f"got {_w}")
+
+# sentinel apply is the one MUTATING command -- diagnosis becoming repair. The
+# upgrade and verify are mocked so the test never touches the real system; what
+# is checked is the gate logic and the OK/FAIL outcome the face depends on.
+_calls = []
+class _ApplyDB:
+    def __init__(self, root): pass
+    def installed(self, n):
+        return n != "ghost"
+
+_orig = (cli._need_root, cli.db.Database, cli.update.upgrade, cli.transaction.verify)
+cli._need_root = lambda: None
+cli.db.Database = lambda root: _ApplyDB(root)
+try:
+    def _ns(name):
+        return argparse.Namespace(name=name, root="/", json=False)
+
+    cli.update.upgrade = lambda name, to, root=None, install=True: _calls.append(name)
+    cli.transaction.verify = lambda root, name: ([], [], [], [], [])
+    rc_ok = cli.cmd_sentinel_apply(_ns("rsync"))
+
+    cli.update.upgrade = lambda *a, **k: (_ for _ in ()).throw(
+        cli.TransactionError("would break 3 dependents"))
+    rc_upfail = cli.cmd_sentinel_apply(_ns("rsync"))
+
+    cli.update.upgrade = lambda *a, **k: None
+    cli.transaction.verify = lambda root, name: (["/usr/bin/x"], [], [], [], [])
+    rc_badverify = cli.cmd_sentinel_apply(_ns("rsync"))
+
+    _calls.clear()
+    cli.update.upgrade = lambda name, *a, **k: _calls.append(name)
+    rc_ghost = cli.cmd_sentinel_apply(_ns("ghost"))
+finally:
+    cli._need_root, cli.db.Database, cli.update.upgrade, cli.transaction.verify = _orig
+
+check("sentinel apply returns 0 when upgrade and verify are clean", rc_ok == 0)
+check("sentinel apply returns 1 when the upgrade refuses/raises", rc_upfail == 1)
+check("sentinel apply returns 1 when verify finds damage after upgrade",
+      rc_badverify == 1)
+check("sentinel apply refuses an uninstalled package WITHOUT upgrading",
+      rc_ghost == 1 and _calls == [])
+
+# sentinel fix is the self-repair: restore a damaged package from its cached
+# archive. Mocked end to end -- verify, the archive lookup, and the reinstall --
+# so nothing is touched. What matters: it restores ONLY when damaged AND an
+# archive exists, and reports honestly otherwise.
+_restored = []
+class _FixEntry:
+    fullversion = "1.0-1"
+class _FixDB:
+    def __init__(self, root): pass
+    def get(self, n):
+        return None if n == "ghost" else _FixEntry()
+class _FixTx:
+    def __init__(self, root): pass
+    def install(self, archive, force=False):
+        _restored.append(archive)
+
+_CLEAN = ([], [], [], [], [])
+_DAMAGED = (["/usr/bin/x"], [], [], [], [])
+_fix_orig = (cli._need_root, cli.db.Database, cli.transaction.verify,
+             cli.transaction.Transaction, cli._cached_archive)
+cli._need_root = lambda: None
+cli.db.Database = lambda root: _FixDB(root)
+cli.transaction.Transaction = lambda root: _FixTx(root)
+try:
+    def _fns(name):
+        return argparse.Namespace(name=name, root="/", json=False)
+
+    _restored.clear(); _seq = [_CLEAN]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    cli._cached_archive = lambda n, v: "/cache/x.mnv.zst"
+    _clean_ok = (cli.cmd_sentinel_fix(_fns("rsync")) == 0 and _restored == [])
+
+    _restored.clear(); _seq = [_DAMAGED, _CLEAN]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    _fixed = (cli.cmd_sentinel_fix(_fns("rsync")) == 0 and len(_restored) == 1)
+
+    _restored.clear(); _seq = [_DAMAGED]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    cli._cached_archive = lambda n, v: None
+    _noarch = (cli.cmd_sentinel_fix(_fns("rsync")) == 1 and _restored == [])
+
+    _restored.clear(); _seq = [_DAMAGED, _DAMAGED]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    cli._cached_archive = lambda n, v: "/cache/x.mnv.zst"
+    _still = (cli.cmd_sentinel_fix(_fns("rsync")) == 1 and len(_restored) == 1)
+
+    _restored.clear()
+    _ghost = (cli.cmd_sentinel_fix(_fns("ghost")) == 1 and _restored == [])
+finally:
+    (cli._need_root, cli.db.Database, cli.transaction.verify,
+     cli.transaction.Transaction, cli._cached_archive) = _fix_orig
+
+check("sentinel fix does nothing when the package is already intact", _clean_ok)
+check("sentinel fix restores from cache and confirms the repair", _fixed)
+check("sentinel fix refuses honestly when no archive is cached", _noarch)
+check("sentinel fix reports FAIL when damage remains after restore", _still)
+check("sentinel fix refuses an uninstalled package", _ghost)
+
+# Every sentinel subcommand stays wired to its handler. Guards against one
+# being dropped from the group, or losing its `func`, in a future edit -- the
+# --json output of these is the contract the face depends on.
+_wired = {
+    ("sentinel", "health"):            cli.cmd_sentinel_health,
+    ("sentinel", "deps", "x"):         cli.cmd_sentinel_deps,
+    ("sentinel", "impact", "x"):       cli.cmd_sentinel_impact,
+    ("sentinel", "integrity", "x"):    cli.cmd_sentinel_integrity,
+    ("sentinel", "owns", "/x"):        cli.cmd_sentinel_owns,
+    ("sentinel", "why", "libx.so"):    cli.cmd_sentinel_why,
+    ("sentinel", "stale"):             cli.cmd_sentinel_stale,
+    ("sentinel", "orphans"):           cli.cmd_sentinel_orphans,
+    ("sentinel", "explain", "hi"):     cli.cmd_sentinel_explain,
+    ("sentinel", "installed"):         cli.cmd_sentinel_installed,
+    ("sentinel", "timeline"):          cli.cmd_sentinel_timeline,
+    ("sentinel", "preview", "x"):      cli.cmd_sentinel_preview,
+    ("sentinel", "apply", "x"):        cli.cmd_sentinel_apply,
+    ("sentinel", "fix", "x"):          cli.cmd_sentinel_fix,
+}
+_wrong = []
+for _argv, _fn in _wired.items():
+    try:
+        if cli.parse_args(list(_argv)).func is not _fn:
+            _wrong.append("/".join(_argv) + " wrong handler")
+    except SystemExit:
+        _wrong.append("/".join(_argv) + " did not parse")
+check("every sentinel subcommand parses to its handler", not _wrong, str(_wrong))
 
 
 # -- summary ------------------------------------------------------------------

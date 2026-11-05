@@ -1,0 +1,42 @@
+#!/usr/bin/python3 -I
+"""A minimal GTK askpass for `sudo -A`.
+
+sudo runs this (as the invoking user) to obtain the password: we show a
+dialog, print the typed password to stdout and exit 0. Cancel or Escape
+exits non-zero so sudo aborts and nothing privileged runs. The prompt text
+sudo passes as argv[1] is shown, so the person sees what they are approving.
+"""
+import sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+
+prompt = sys.argv[1] if len(sys.argv) > 1 else "Password:"
+
+dlg = Gtk.Dialog(title="Leaena needs your authorization")
+dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+dlg.add_button("Authorize", Gtk.ResponseType.OK)
+dlg.set_default_response(Gtk.ResponseType.OK)
+dlg.set_keep_above(True)
+
+box = dlg.get_content_area()
+box.set_spacing(8)
+box.set_border_width(12)
+box.add(Gtk.Label(label=prompt))
+entry = Gtk.Entry()
+entry.set_visibility(False)
+entry.set_invisible_char("•")
+entry.set_activates_default(True)
+box.add(entry)
+dlg.show_all()
+
+code = dlg.run()
+password = entry.get_text()
+dlg.destroy()
+while Gtk.events_pending():      # let the window finish closing before exit
+    Gtk.main_iteration()
+
+if code == Gtk.ResponseType.OK:
+    sys.stdout.write(password + "\n")
+    sys.exit(0)
+sys.exit(1)

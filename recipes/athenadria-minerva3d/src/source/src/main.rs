@@ -127,6 +127,19 @@ fn soname_list(sos: &[String], max: usize) -> String {
     s
 }
 
+/// When launched with MINERVA3D_FOCUS=<package>, open already pinned on that
+/// package with its dependency tree lit -- the exact state a click produces,
+/// so the viewer can be told which package to show. Leaena uses this to ask
+/// the question and show the answer in one gesture. An unknown name is ignored
+/// (the whole graph opens), which keeps the launcher honest and harmless.
+fn focus_from_env(gr: Res<Gr>, mut sel: ResMut<Sel>) {
+    let Ok(target) = std::env::var("MINERVA3D_FOCUS") else { return };
+    if let Some(i) = gr.0.nodes.iter().position(|n| n.name == target) {
+        sel.picked = Some(i);
+        sel.focus = Focus::Tree;   // "everything it NEEDS" = what it depends on
+    }
+}
+
 fn main() {
     let g = load();
     println!(
@@ -157,7 +170,7 @@ fn main() {
             show_labels: true,
             ..default()
         })
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, focus_from_env))
         .add_systems(
             Update,
             (controls, camera, pick, recompute, shade, draw_edges, info, labels).chain(),
@@ -202,7 +215,7 @@ fn setup(
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(0.0, 30.0, 90.0).looking_at(Vec3::ZERO, Vec3::Y),
-        OrbitCam { dist: 95.0, yaw: 0.0, pitch: 0.35 },
+        OrbitCam { dist: 150.0, yaw: 0.0, pitch: 0.35 },
     ));
 
     commands

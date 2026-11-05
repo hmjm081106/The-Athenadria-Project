@@ -1,0 +1,63 @@
+#!/usr/bin/python3 -I
+"""Sentinel's privileged apply helper -- the ONLY code Leaena runs as root.
+
+    sudo /usr/lib/leaena/sentinel-apply upgrade <package>
+
+Whitelisted verbs only; the package name is strictly validated; no shell is
+used anywhere. It performs the change with Minerva, verifies the result, and
+prints ONE structured status line for Leaena to read:
+
+    RESULT OK <message>      (exit 0)
+    RESULT FAIL <message>    (exit 1)
+
+It refuses anything it does not recognise and never passes --force -- if an
+upgrade would break dependents, Minerva refuses and we report that honestly.
+Installed root:root mode 0755, so the user it acts for cannot rewrite it.
+Run isolated (-I): no user site-packages, no PYTHON* env, no cwd on path.
+"""
+import sys
+import re
+import subprocess
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+# The verbs Leaena may ask for, each mapped to the control-plane command it
+# gates. Both need root and both are reported through one RESULT contract.
+VERBS   = {"upgrade": "apply", "fix": "fix"}
+MINERVA = "/usr/bin/minerva"
+
+
+def emit(status, msg):
+    print(f"RESULT {status} {msg}")
+    sys.exit(0 if status == "OK" else 1)
+
+
+def mn(*args):
+    return subprocess.run([MINERVA, *args], capture_output=True, text=True)
+
+
+def main():
+    if len(sys.argv) != 3:
+        emit("FAIL", "usage: sentinel-apply <verb> <package>")
+    verb, pkg = sys.argv[1], sys.argv[2]
+    if verb not in VERBS:
+        emit("FAIL", f"unknown verb: {verb}")
+    if len(pkg) > 64 or not NAME_RE.match(pkg):
+        emit("FAIL", "invalid package name")
+
+    # The act itself lives in the control plane now: `minerva sentinel apply`
+    # upgrades a package, `minerva sentinel fix` restores a damaged one -- each
+    # verifies and prints the RESULT line. This helper's job is only to GATE
+    # it: whitelist the verb, validate the name, and run it as root. We relay
+    # its RESULT verbatim so the face reads one contract either way.
+    r = mn("sentinel", VERBS[verb], pkg)    # root; non-interactive; no --force
+    line = next((l for l in (r.stdout or "").splitlines()
+                 if l.startswith("RESULT ")), None)
+    if line:
+        print(line)
+        sys.exit(r.returncode)
+    detail = (r.stderr or r.stdout).strip().splitlines()
+    emit("FAIL", (detail[-1] if detail else "apply failed")[:200])
+
+
+if __name__ == "__main__":
+    main()

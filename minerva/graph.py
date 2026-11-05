@@ -47,15 +47,15 @@ def _files_needing(paths, soname, root="/"):
     return hits
 
 
-def why(soname, root="/", say=print):
-    """Who provides `soname` and who loads it, measured not declared.
+def why_data(soname, root="/"):
+    """Who provides `soname` and who loads it, as plain data (no printing).
 
-    The question behind "can I remove this": a library with a provider and
-    no loaders is dead weight, and one with loaders and no provider is a
-    system that will not start something.
+    Returns {soname, providers:[names], needers:{name: resolved}} where
+    `resolved` is the package the loader's need was satisfied by, or
+    db.UNOWNED / db.MISSING. `why()` formats this; so does Sentinel. One walk,
+    one source of truth.
     """
     database = db.Database(root)
-
     providers, needers = [], {}
     for name in database.names():
         d = database.deps(name)
@@ -63,6 +63,19 @@ def why(soname, root="/", say=print):
             providers.append(name)
         if soname in d.needs:
             needers[name] = d.needs[soname]
+    return {"soname": soname, "providers": sorted(providers), "needers": needers}
+
+
+def why(soname, root="/", say=print):
+    """Who provides `soname` and who loads it, measured not declared.
+
+    The question behind "can I remove this": a library with a provider and
+    no loaders is dead weight, and one with loaders and no provider is a
+    system that will not start something.
+    """
+    data = why_data(soname, root)
+    providers, needers = data["providers"], data["needers"]
+    database = db.Database(root)          # for the per-loader file detail below
 
     say(f"{soname}")
     if providers:
@@ -352,11 +365,12 @@ def orphans(root="/", safe=False, say=print):
 
 # -- stale -------------------------------------------------------------------
 
-def stale(root="/", limit=25, say=print):
-    """Installed packages ordered by the age of their newest file.
+def stale_data(root="/"):
+    """Every installed package with the mtime of its newest file, oldest first.
 
-    A proxy for "when was this last built", which matters on a from-source
-    system where nothing expires on its own.
+    Returns a sorted list of (newest_mtime, name, version). `stale()` formats
+    and truncates this; Sentinel reads the same list. A proxy for "when was
+    this last built", which matters on a from-source system.
     """
     database = db.Database(root)
     prefix = root.rstrip("/")
@@ -378,6 +392,16 @@ def stale(root="/", limit=25, say=print):
             rows.append((newest, name, pkg.fullversion))
 
     rows.sort()
+    return rows
+
+
+def stale(root="/", limit=25, say=print):
+    """Installed packages ordered by the age of their newest file.
+
+    A proxy for "when was this last built", which matters on a from-source
+    system where nothing expires on its own.
+    """
+    rows = stale_data(root)
     now = time.time()
     say(f"{len(rows)} package(s) by age of their newest installed file "
         f"(oldest build first):")

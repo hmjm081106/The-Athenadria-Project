@@ -1,0 +1,54 @@
+name=leaena
+version=1.0
+release=1
+summary="Leaena: the visible face of Athenadria Sentinel"
+homepage=https://athenadria.local
+license="GPL-3.0"
+
+# Installs into /usr/local: Leaena is one of Athenadria's own tools, not part
+# of the packaged base, and /usr/local is where this system keeps its own
+# software (same as orrery, minerva3d). The lint refuses /usr/local without
+# this, since an accidental stray install there cannot declare itself.
+options=(local)
+
+# Leaena is only the FACE. Her brain is the package manager -- she speaks by
+# shelling out to `minerva sentinel ... --json` -- and her voice is the
+# separate `leaena-voice` package (piper + the model, under /usr/share/leaena).
+# Her poses install beside that voice. This recipe installs no logic, only the
+# GTK script, the art, and a .desktop; the act layer (the root helper that lets
+# her APPLY an upgrade) is installed separately by tools/install-act-layer.sh,
+# on purpose, because it grants a privilege and should be a conscious choice.
+_src=/var/lib/minerva/recipes/leaena/src
+
+build() { :; }   # nothing to compile -- a GTK3 Python script and PNG art
+
+stage() {
+    install -Dm755 "$_src/leaena" "$STAGE/usr/local/bin/leaena"
+
+    for p in idle talking greet idea thinking alert stop; do
+        install -Dm644 "$_src/poses/$p.png" \
+            "$STAGE/usr/share/leaena/poses/$p.png"
+    done
+
+    # App icon (square, transparent-padded from her idle pose), the sizes a
+    # hicolor theme expects, so the .desktop's Icon=leaena resolves.
+    for s in 16 22 24 32 48 64 128 256; do
+        install -Dm644 "$_src/icons/leaena-$s.png" \
+            "$STAGE/usr/share/icons/hicolor/${s}x${s}/apps/leaena.png"
+    done
+
+    install -Dm644 /dev/stdin "$STAGE/usr/share/applications/leaena.desktop" <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=Leaena
+GenericName=System Sentinel
+Comment=Athenadria's companion -- the face of the self-tending system
+Exec=leaena
+Icon=leaena
+Terminal=false
+Categories=System;Utility;
+Keywords=sentinel;minerva;assistant;athenadria;
+StartupNotify=false
+DESK
+    true
+}

@@ -1,0 +1,902 @@
+#!/usr/bin/env python3
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+import os, sys, re, json, subprocess, shutil, threading, warnings
+from datetime import datetime
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+from jlib import JDate                         # Athenadria's Julian calendar
+
+# Her brain is the package manager. Leaena holds no system logic of her own:
+# every fact she speaks comes from `minerva sentinel ... --json`, the control
+# plane's own reading. If this face crashes, Sentinel inside Minerva is
+# untouched; if Minerva is unreachable, she says so plainly rather than
+# inventing an answer. That subprocess boundary IS the layering.
+MINERVA = os.environ.get("LEAENA_MINERVA", "minerva")
+
+
+def ask(*args, timeout=300):
+    """Run `minerva sentinel <args> --json` and return the parsed dict.
+
+    Fail honest: a missing minerva, a non-zero crash with no JSON, or
+    unreadable output becomes a bare {"error": ...}, so the caller speaks an
+    honest failure and never a fabricated answer. A command that found a
+    problem still prints its JSON (exit 1), so a non-zero code alone is not
+    treated as failure -- only the absence of parseable output is.
+    """
+    try:
+        p = subprocess.run([MINERVA, "sentinel", *args, "--json"],
+                           capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return {"error": "the package manager is not reachable"}
+    except subprocess.TimeoutExpired:
+        return {"error": "the reading timed out"}
+    out = (p.stdout or "").strip()
+    if not out:
+        return {"error": (p.stderr or "no output").strip()}
+    try:
+        return json.loads(out)
+    except ValueError:
+        return {"error": "unreadable output from the package manager"}
+
+HOME = os.path.expanduser("~")
+# Poses: the installed location first (the `leaena` package puts them here,
+# beside the voice the `leaena-voice` package installs), falling back to the
+# dev folder so the face still runs from a checkout before it is packaged.
+PIC = "/usr/share/leaena/poses"
+if not os.path.isdir(PIC):
+    PIC = f"{HOME}/Downloads/Leaena Phases"       # dev fallback
+POSES = {name: f"{PIC}/{name}.png" for name in
+         ("idle", "talking", "greet", "idea", "thinking", "alert", "stop")}
+HEIGHT = 360
+
+# --- Voice (installed by the leaena-voice package) ---
+PIPER  = "/usr/share/leaena/piper/piper"
+MODEL  = "/usr/share/leaena/models/en_GB-jenny_dioco-medium.onnx"
+EDATA  = "/usr/share/leaena/piper/espeak-ng-data"
+LENGTH = "1.3"
+WAV    = "/tmp/leaena-speech.wav"
+# Her name is written "Leaena" but spoken "Leayna" (the locked pronunciation).
+PRONUNCIATION = {"Leaena": "Leayna"}
+
+GREETING = "At your service, master. I am Leaena, and your system is in order."
+
+# --- Act layer (installed by tools/install-act-layer.sh) ---
+HELPER  = "/usr/lib/leaena/sentinel-apply"   # the only thing she runs as root
+ASKPASS = "/usr/lib/leaena/askpass"          # GUI password dialog for sudo -A
+
+# When she answers a dependency question she can also SHOW it: minerva3d is the
+# same ELF-measured graph in three dimensions. She opens it focused on the
+# package in question, via MINERVA3D_FOCUS (a startup hook in the Rust viewer).
+MINERVA3D = "/usr/local/bin/minerva3d"
+
+# Autonomous upkeep: she checks the system on her own and speaks up ONLY when
+# something is genuinely wrong -- never to nag about routine updates. The light
+# check (services + disk) is ~0.25s so it runs often; the full integrity scan
+# is ~26s so it runs rarely. She is an always-on process: efficiency matters.
+AUTO_FIRST  = 180       # first quiet check, a few minutes after she starts
+LIGHT_EVERY = 900       # services + storage + updates, every 15 minutes
+FULL_EVERY  = 21600     # + the integrity scan, every 6 hours
+
+
+class Leaena(Gtk.Window):
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        # set_wmclass is deprecated in GTK3 but it is still the only way to set
+        # WM_CLASS, which i3's `for_window [class="Leaena"]` and picom match on.
+        # Keep it; just silence the one-line deprecation notice on startup.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            self.set_wmclass("Leaena", "Leaena")   # picom/i3 match on this
+        self.set_decorated(False)
+        self.set_app_paintable(True)
+        self.set_keep_above(True)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+
+        screen = self.get_screen()
+        vis = screen.get_rgba_visual()
+        if vis:
+            self.set_visual(vis)                   # RGBA -> real transparency
+        self.connect("draw", self._clear_bg)       # transparent window backdrop
+
+        # Load every pose once, all scaled to the same height.
+        self.images = {
+            name: GdkPixbuf.Pixbuf.new_from_file_at_scale(path, -1, HEIGHT, True)
+            for name, path in POSES.items()
+        }
+        self.current     = "idle"
+        self.rest        = "idle"   # closed-mouth pose she returns to when done
+        self.speaking    = False
+        self.player      = None
+        self._quit_after = False    # dismiss: quit once the farewell finishes
+        self._scanning   = False    # a Sentinel check is in flight
+        self._pkgs       = set()    # installed package names, for impact queries
+        self._pending    = None     # (verb, pkg) awaiting the user's yes/no
+        self._last_alarm = None     # last autonomous alert, so she does not nag
+        threading.Thread(target=self._load_pkgs, daemon=True).start()
+
+        # Layout: her picture on top, a chat box underneath.
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.add(box)
+
+        self.area = Gtk.DrawingArea()
+        self.area.set_size_request(self.images["idle"].get_width(), HEIGHT)
+        self.area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.area.connect("draw", self.on_draw)
+        self.area.connect("button-press-event", self.on_click)
+        box.pack_start(self.area, True, True, 0)
+
+        self.entry = Gtk.Entry()
+        self.entry.set_placeholder_text("talk to Leaena…")
+        self.entry.connect("activate", self.on_chat)   # fires on Enter
+        box.pack_start(self.entry, False, False, 0)
+
+        self._apply_style()
+        GLib.timeout_add(600, self._greet_once)        # greet shortly after shown
+
+        # Watch over the system on her own -- a cheap check often, the full
+        # integrity scan rarely. She only speaks when something is wrong.
+        GLib.timeout_add_seconds(AUTO_FIRST, self._auto_first)
+        GLib.timeout_add_seconds(LIGHT_EVERY, lambda: self._auto_check(full=False))
+        GLib.timeout_add_seconds(FULL_EVERY, lambda: self._auto_check(full=True))
+
+    def _apply_style(self):
+        # Dress her chat box in Athenadria's own palette -- lapis on pale sand,
+        # gold-bright when focused, turquoise selection -- the same colours the
+        # i3 rice uses, so she belongs to the desktop rather than sitting on it.
+        css = b"""
+        entry {
+            background: rgba(247, 231, 193, 0.92);   /* pale sand */
+            color: #0E1E3D;                          /* deep lapis ink */
+            border: 2px solid #1B3A6B;               /* lapis */
+            border-radius: 10px;
+            padding: 6px 10px;
+            caret-color: #1B3A6B;
+        }
+        entry:focus      { border-color: #2E6FBF; }  /* gold-bright */
+        entry selection  { background: #1E8B94; color: #F7E7C1; }  /* turquoise */
+        """
+        provider = Gtk.CssProvider()
+        provider.load_from_data(css)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    # --- drawing ---
+    def _clear_bg(self, widget, cr):
+        cr.set_operator(1); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
+        return False
+
+    def on_draw(self, widget, cr):
+        cr.set_operator(1); cr.set_source_rgba(0, 0, 0, 0); cr.paint()   # SOURCE
+        cr.set_operator(2)                                               # OVER
+        Gdk.cairo_set_source_pixbuf(cr, self.images[self.current], 0, 0)
+        cr.paint()
+        return False
+
+    def set_pose(self, name):
+        self.current = name
+        self.area.queue_draw()
+
+    # --- interaction ---
+    def on_click(self, widget, event):
+        # Leaena is locked to her corner -- left-click no longer drags her.
+        # TODO (later): right-click -> menu
+        return True
+
+    def on_chat(self, entry):
+        text = entry.get_text().strip()
+        entry.set_text("")
+        if text:
+            self.respond(text)
+
+    def respond(self, text):
+        t = text.lower()
+        words = set(re.findall(r"[a-z']+", t))
+        has = lambda *ws: any(w in words for w in ws)      # whole-word match
+        phrase = lambda *ps: any(p in t for p in ps)       # literal phrase
+
+        # Arguments some questions carry: a filesystem path, or a soname.
+        m_path = re.search(r"/[^\s?]+", text)
+        path   = m_path.group(0) if m_path else None
+        m_so   = re.search(r"[A-Za-z0-9_][\w+.-]*\.so(?:\.[0-9]+)*", text)
+        soname = m_so.group(0) if m_so else None
+
+        # An action is awaiting approval -- this answer is the yes/no.
+        if self._pending:
+            verb, pkg = self._pending
+            if has("yes", "yep", "yeah", "yup", "proceed", "confirm", "ok",
+                   "okay", "sure", "do") or phrase("go ahead", "do it"):
+                self._pending = None
+                self.run_apply(verb, pkg)
+            elif has("no", "nope", "cancel", "stop", "leave", "never") \
+                    or phrase("never mind", "nevermind"):
+                self._pending = None
+                self.say("idle", "As you wish, master. I shall leave it untouched.")
+            else:
+                self.say("thinking", "Forgive me, master. Shall I proceed? A yes, or a no?")
+            return
+
+        if has("date", "day", "today"):
+            self.say("idea", "Today is " + JDate.today().format("%A %d %B %Y")
+                     + ", by the Julian calendar.")
+        elif has("time"):
+            now = datetime.now()
+            self.say("idea", now.strftime("The time is %-I:%M %p."))
+        elif (has("fix", "repair", "restore", "mend")
+              and self._find_pkg(t)
+              and not (words & {"is", "are", "safe", "depend", "depends",
+                                "impact", "about", "what", "which", "can",
+                                "should", "will", "does", "why", "how",
+                                "need", "needs"})):
+            self.request_fix(self._find_pkg(t))       # imperative -> repair
+        elif (has("update", "updates", "updated", "updating", "upgrade",
+                  "upgrades", "upgraded", "upgrading", "apply")
+              and self._find_pkg(t)
+              and not (words & {"is", "are", "safe", "depend", "depends",
+                                "impact", "about", "what", "which", "can",
+                                "should", "will", "does", "why", "how",
+                                "need", "needs"})):
+            self.request_apply(self._find_pkg(t))     # imperative -> upgrade
+        elif (path
+              and (has("owns", "own", "owner", "belongs", "part", "provides",
+                       "provide")
+                   or phrase("which package", "what package", "who owns",
+                             "belongs to"))):
+            self.run_owns(path)                       # a path -> who owns it
+        elif (soname
+              and (has("why", "loads", "load", "loaded", "provides", "provide",
+                       "uses", "using")
+                   or phrase("why is", "what loads", "who provides"))):
+            self.run_why(soname)                      # exact soname -> trace it
+        elif (self._find_pkg(t)
+              and (phrase("built on", "built from", "dependencies of")
+                   or has("dependencies")
+                   or (phrase("what does")
+                       and has("need", "needs", "require", "requires", "depend",
+                               "depends", "use", "uses", "link", "links")
+                       and not has("affect", "affects")))):
+            self.run_deps(self._find_pkg(t))          # what PKG is built on
+        elif ((has("impact", "depend", "depends", "affect", "affects", "link",
+                   "links", "linked", "touch", "about", "update", "updates",
+                   "updated", "updating", "upgrade", "upgrades", "upgraded",
+                   "upgrading", "outdated", "loaded", "load", "loads",
+                   "provides", "provide", "uses", "using")
+               or phrase("safe to"))
+              and self._find_pkg(t)):
+            self.run_impact(self._find_pkg(t))        # what is built on PKG
+        elif (has("orphan", "orphans", "orphaned", "unused", "unlinked")
+              or phrase("nothing uses", "nothing links", "dead weight")):
+            self.run_orphans()                        # libraries nothing links
+        elif (has("stale", "oldest")
+              or phrase("last built", "been rebuilt", "needs rebuilding",
+                        "how old", "longest since")):
+            self.run_stale()                          # by age of newest file
+        elif (has("health", "sentinel", "scan", "problem", "problems",
+                  "integrity", "update", "updates", "updated", "updating",
+                  "upgrade", "upgrades", "upgraded", "upgrading", "outdated")
+              or phrase("diagnos", "are we ok", "are you ok", "everything ok",
+                        "check the system", "need updating", "needs updating")):
+            self.run_health()
+        elif (has("changed", "change", "changes", "recent", "recently",
+                  "history", "timeline", "lifeline", "happened", "lately")
+              or phrase("what's new", "whats new", "what is new")):
+            self.run_timeline()
+        elif (has("status", "vitals", "system", "doing")
+              or phrase("how am i", "how's my", "how is my")):
+            self.say("thinking", self._status_line())
+        elif has("hello", "hi", "hey", "greetings"):
+            self.say("greet", "You called, master. It is good to see you.", rest="greet")
+        elif phrase("who are you", "your name", "what are you"):
+            self.say("greet", "I am Leaena, your devoted Maidservant, master.", rest="greet")
+        elif has("goodbye", "bye", "dismiss", "leave", "hide") or phrase("go away"):
+            self._quit_after = True
+            self.say("stop", "As you wish, master. Call, and I shall return.", rest="stop")
+        else:
+            self.run_explain(t)                # an expert question?
+
+    def _status_line(self):
+        du = shutil.disk_usage("/")
+        disk = round(du.used / du.total * 100)
+        mem_used = None
+        try:
+            info = {}
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    k, v = line.split(":", 1)
+                    info[k] = int(v.split()[0])   # kB
+            mem_used = round((1 - info["MemAvailable"] / info["MemTotal"]) * 100)
+        except Exception:
+            pass
+        with open("/proc/uptime") as f:
+            secs = float(f.read().split()[0])
+        h, m = int(secs // 3600), int((secs % 3600) // 60)
+        up = (f"{h} hours and {m} minutes" if h else f"{m} minutes")
+        line = f"Your root disk is {disk} percent full. "
+        if mem_used is not None:
+            line += f"Memory is at {mem_used} percent. "
+        line += f"It has been in your service for {up}, master."
+        return line
+
+    def say(self, intro_pose, text, rest="idle"):
+        # Show a pose for a beat, then speak (resting on `rest` between words).
+        self.set_pose(intro_pose)
+        GLib.timeout_add(450, lambda: (self.speak(text, rest=rest), False)[1])
+
+    # --- Sentinel: engineered self-diagnosis (read-only, off the UI thread) ---
+    def run_health(self):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")        # she is examining the system
+        threading.Thread(target=self._scan_worker, daemon=True).start()
+
+    def _scan_worker(self):
+        # Runs in a worker thread -- no GTK calls here. Hand the result back
+        # to the main loop via idle_add, which is the only thread-safe bridge.
+        data = ask("health")
+        GLib.idle_add(self._health_done, data)
+
+    def _health_done(self, data):
+        self._scanning = False
+        text, alarmed = self._health_summary(data)
+        self.say("alert" if alarmed else "idle", text)
+        return False   # idle_add: run once
+
+    def _health_summary(self, data):
+        # The whole-system reading: packages, services and storage, from
+        # `minerva sentinel health`. A bare transport error has only "error".
+        if list(data.keys()) == ["error"]:
+            return ("Forgive me, master. I could not reach the package manager. "
+                    + data["error"]), True
+        pk = data.get("packages", {})
+        sv = data.get("services", {})
+        st = data.get("storage", {})
+        parts, alarmed = [], False
+        # Packages: integrity, provenance, updates
+        if pk.get("error"):
+            parts.append("I could not complete the integrity check.")
+            alarmed = True
+        else:
+            if pk.get("problems"):
+                alarmed = True
+                names = ", ".join(b.get("name", "?") for b in pk.get("bad", [])[:3])
+                parts.append(f"{pk['problems']} packages have integrity "
+                             f"problems: {names}.")
+            else:
+                parts.append(f"All {pk.get('checked', 0)} packages passed "
+                             "integrity. Nothing is damaged.")
+            if pk.get("prov_fail"):
+                alarmed = True
+                parts.append(f"{len(pk['prov_fail'])} failed provenance.")
+            ups = pk.get("updates", [])
+            if ups:
+                names = ", ".join(u["name"] for u in ups[:3])
+                parts.append(f"{len(ups)} update{'s' if len(ups) != 1 else ''} "
+                             f"available: {names}.")
+            elif not pk.get("updates_error"):
+                parts.append("Everything is up to date.")
+        # Services
+        if sv.get("error"):
+            parts.append("I could not read the services.")
+        else:
+            failed = (sv.get("failed") or []) + (sv.get("user_failed") or [])
+            if failed:
+                alarmed = True
+                parts.append(f"{len(failed)} service{'s' if len(failed) != 1 else ''} "
+                             f"failed: {', '.join(failed[:3])}.")
+            else:
+                parts.append("All services are healthy.")
+        # Storage
+        if st.get("root_pct") is not None:
+            pct = st["root_pct"]
+            if pct >= 95:
+                alarmed = True
+                parts.append(f"The disk is nearly full, at {pct} percent.")
+            else:
+                parts.append(f"The disk is {pct} percent full.")
+        lead = "Master, attend. " if alarmed else "At your command, master. "
+        return lead + " ".join(parts), alarmed
+
+    # --- Sentinel: impact / compatibility read (understand before repair) ---
+    def _load_pkgs(self):
+        names = ask("installed").get("names", [])
+        GLib.idle_add(lambda: (self._pkgs.update(names), False)[1])
+
+    def _find_pkg(self, text):
+        # Match a real installed package name in what was typed (last wins).
+        if not self._pkgs:
+            return None
+        toks = re.findall(r"[a-z0-9][\w.+-]*", text.lower())
+        low = {p.lower(): p for p in self._pkgs}
+        for tok in reversed(toks):
+            if tok in low:
+                return low[tok]
+        return None
+
+    def run_impact(self, name):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        self._show_in_3d(name)                        # mention a package -> see it
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._impact_done, ask("impact", name)),
+            daemon=True).start()
+
+    def _impact_done(self, data):
+        self._scanning = False
+        self.say(*self._impact_summary(data))
+        return False
+
+    def _impact_summary(self, data):
+        name = data.get("name", "that package")
+        if data.get("error"):
+            return "thinking", f"Forgive me, master. I could not analyse {name}."
+        if not data["installed"]:
+            return "thinking", f"I find no package called {name} installed, master."
+        deps = data["dependents"]
+        if not deps:
+            return "idle", (f"{name} stands alone, master. Nothing installed "
+                            "links against it, so updating or removing it is safe.")
+        n = len(deps)
+        shown = ", ".join(deps[:4])
+        tail = "" if n <= 4 else f", and {n - 4} more"
+        pose = "alert" if n >= 5 else "idle"
+        return pose, (f"Master, {n} packages link against {name}: {shown}{tail}. "
+                      "A major version change would require rebuilding them, "
+                      "which Minerva can do with cascade.")
+
+    # --- Sentinel: the measured graph (deps / why / owns / orphans / stale) ---
+    # Each runs its read in a worker and hands the result back via idle_add,
+    # exactly like health and impact. The summaries speak facts Minerva
+    # measured from the real ELF objects -- never a guess, and never a
+    # fabricated "all clear": an error says so plainly.
+    def _show_in_3d(self, pkg):
+        # Open the package in minerva3d, focused on `pkg`. Best-effort and
+        # non-blocking: if the viewer is absent or already open, stay quiet.
+        # Until the Rust side reads MINERVA3D_FOCUS it opens the whole graph;
+        # once it does, it lands centred on this package.
+        if not os.path.exists(MINERVA3D):
+            return
+        try:
+            if subprocess.run(["pgrep", "-x", "minerva3d"],
+                             capture_output=True).returncode == 0:
+                return                              # one is already open
+            env = dict(os.environ)
+            env["MINERVA3D_FOCUS"] = pkg
+            subprocess.Popen([MINERVA3D], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    def run_deps(self, name):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        self._show_in_3d(name)                       # tell her, and show her
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._deps_done, ask("deps", name)),
+            daemon=True).start()
+
+    def _deps_done(self, data):
+        self._scanning = False
+        self.say(*self._deps_summary(data))
+        return False
+
+    def _deps_summary(self, d):
+        name = d.get("name", "that package")
+        if d.get("error"):
+            return "thinking", f"Forgive me, master. I could not read what {name} depends on."
+        if not d["installed"]:
+            return "thinking", f"I find no package called {name} installed, master."
+        if not d["measured"]:
+            return "thinking", (f"I have not yet measured {name}, master, so I "
+                                "cannot say what it links against.")
+        if d["missing"]:
+            libs = ", ".join(d["missing"][:3])
+            return "alert", (f"Master, {name} needs libraries nothing on the "
+                             f"system provides: {libs}. That is a defect.")
+        pkgs = d["packages"]
+        if not pkgs:
+            return "idle", f"{name} links against nothing, master. It stands on its own."
+        n = len(pkgs)
+        listed = ", ".join(pkgs)
+        return "idea", (f"This is {name}, master. It is built upon {n} "
+                        f"package{'s' if n != 1 else ''}: {listed}. Its "
+                        "dependency tree is lit before you.")
+
+    def run_why(self, soname):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._why_done, ask("why", soname)),
+            daemon=True).start()
+
+    def _why_done(self, data):
+        self._scanning = False
+        self.say(*self._why_summary(data))
+        return False
+
+    def _why_summary(self, w):
+        so = w.get("soname", "that library")
+        if w.get("error"):
+            return "thinking", f"Forgive me, master. I could not trace {so}."
+        prov, load = w["providers"], w["loaders"]
+        if not prov and not load:
+            return "idle", f"Nothing installed provides or loads {so}, master."
+        pose, parts = "idle", ["Master."]
+        parts.append(f"{so} is provided by {', '.join(prov)}." if prov
+                     else f"Nothing installed provides {so}.")
+        if load:
+            n = len(load)
+            shown = ", ".join(load[:4])
+            tail = "" if n <= 4 else f", and {n - 4} more"
+            parts.append(f"It is loaded by {n} package{'s' if n != 1 else ''}: "
+                         f"{shown}{tail}.")
+            if w["unresolved"]:
+                pose = "alert"
+                parts.append("Something needs it that nothing provides. "
+                             "That is a defect.")
+        else:
+            parts.append("Nothing loads it, so it may be dead weight.")
+        return pose, " ".join(parts)
+
+    def run_owns(self, path):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._owns_done, ask("owns", path)),
+            daemon=True).start()
+
+    def _owns_done(self, data):
+        self._scanning = False
+        self.say(*self._owns_summary(data))
+        return False
+
+    def _owns_summary(self, o):
+        if o.get("error"):
+            return "thinking", f"Forgive me, master. I could not look up {o.get('path', 'that path')}."
+        if o["owner"]:
+            return "idea", f"That belongs to {o['owner']}, master. {o['path']}."
+        return "idle", (f"{o['path']} is owned by no package, master. It was "
+                        "generated, or put there outside Minerva.")
+
+    def run_orphans(self):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._orphans_done, ask("orphans")),
+            daemon=True).start()
+
+    def _orphans_done(self, data):
+        self._scanning = False
+        self.say(*self._orphans_summary(data))
+        return False
+
+    def _orphans_summary(self, o):
+        if o["error"]:
+            return "thinking", "Forgive me, master. I could not analyse what is orphaned."
+        c = o["candidates"]
+        if not c:
+            return "idle", ("No library stands unused, master. Everything "
+                            "installed is linked by something, or loaded at runtime.")
+        n = len(c)
+        shown = ", ".join(c[:5])
+        tail = "" if n <= 5 else f", and {n - 5} more"
+        return "idea", (f"Master, {n} librar{'ies' if n != 1 else 'y'} that "
+                        f"nothing links against: {shown}{tail}. These are "
+                        "candidates to remove, not a verdict. I cannot see a "
+                        "runtime load, so confirm with me before removing any.")
+
+    def run_stale(self):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._stale_done,
+                                         ask("stale", "--limit", "10")),
+            daemon=True).start()
+
+    def _stale_done(self, data):
+        self._scanning = False
+        self.say(*self._stale_summary(data))
+        return False
+
+    def _stale_summary(self, s):
+        if s["error"]:
+            return "thinking", "Forgive me, master. I could not read when packages were last built."
+        pk = s["packages"]
+        if not pk:
+            return "idle", "I have no build-age record to report, master."
+        oldest = pk[0]                 # minerva stale lists oldest build first
+        others = ", ".join(p["name"] for p in pk[1:4])
+        extra = f" Then {others}." if others else ""
+        return "idea", (f"The longest since a rebuild is {oldest['name']}, master, "
+                        f"{oldest['days']} days ago.{extra}")
+
+    # --- Sentinel: expertise -- an engineered answer about the system ---
+    def run_explain(self, query):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._explain_done,
+                                         ask("explain", *(query.split() or ["help"]))),
+            daemon=True).start()
+
+    def _explain_done(self, data):
+        self._scanning = False
+        answer = data.get("answer")
+        if answer:
+            self.say("idea", answer)
+        else:
+            self.say("thinking", "Forgive me, master. I do not yet understand.")
+        return False
+
+    # --- Sentinel: Lifeline -- what changed, and when (dated in Julian) ---
+    def run_timeline(self):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._timeline_done,
+                                         ask("timeline", "--limit", "12")),
+            daemon=True).start()
+
+    def _timeline_done(self, data):
+        self._scanning = False
+        self.say(*self._timeline_summary(data))
+        return False
+
+    def _timeline_summary(self, data):
+        if data["error"]:
+            return "thinking", "Forgive me, master. I could not read the change history."
+        changes = data["changes"]
+        if not changes:
+            return "idle", "I have no record of recent changes, master."
+        # Group consecutive changes by Julian day, keeping newest first.
+        groups = []
+        for c in changes:
+            day = JDate.from_timestamp(c["epoch"]).format("%A %d %B")
+            if groups and groups[-1][0] == day:
+                groups[-1][1].append(c["name"])
+            else:
+                groups.append([day, [c["name"]]])
+        parts = []
+        for day, names in groups[:2]:
+            shown = ", ".join(names[:4])
+            more = "" if len(names) <= 4 else f", and {len(names) - 4} more"
+            parts.append(f"On {day}: {shown}{more}.")
+        return "idea", "The most recent changes, master. " + " ".join(parts)
+
+    # --- Sentinel: act -- preview + authorize + apply + verify (gated) ---
+    def request_apply(self, pkg):
+        if self._scanning or self._pending:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._apply_preview_done,
+                                         ask("preview", pkg)),
+            daemon=True).start()
+
+    def _apply_preview_done(self, p):
+        self._scanning = False
+        name = p.get("name", "that package")
+        if p.get("error") or "name" not in p:
+            self.say("thinking", f"Forgive me, master. I could not prepare an update for {name}.")
+        elif not p["installed"]:
+            self.say("thinking", f"I find no package called {name} installed, master.")
+        elif not os.path.exists(HELPER):
+            self.say("thinking", "My repair tools are not installed yet, master, "
+                     "so I cannot change the system. The act layer must be "
+                     "installed first.")
+        elif not p["available"]:
+            self.say("idle", f"{name} is already current, master. There is "
+                     "nothing to update.")
+        else:
+            cur, new = p["available"]["current"], p["available"]["latest"]
+            if p["dependents"]:
+                risk = (f" {len(p['dependents'])} packages link against it and "
+                        "may need rebuilding afterward.")
+                pose = "alert"
+            else:
+                risk = " Nothing else links against it, so it is safe."
+                pose = "idea"
+            self._pending = ("upgrade", name)
+            self.say(pose, f"I can update {name} from {cur} to {new}, master.{risk} "
+                     "Only command me: yes to proceed, or no to leave it.")
+        return False
+
+    # --- Sentinel: repair -- detect the damage, then restore (gated) ---
+    def request_fix(self, pkg):
+        if self._scanning or self._pending:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._fix_preview_done, pkg,
+                                         ask("integrity", pkg)),
+            daemon=True).start()
+
+    def _fix_preview_done(self, pkg, d):
+        self._scanning = False
+        if d.get("error") or "installed" not in d:
+            self.say("thinking", f"Forgive me, master. I could not check {pkg}.")
+        elif not d["installed"]:
+            self.say("thinking", f"I find no package called {pkg} installed, master.")
+        elif not os.path.exists(HELPER):
+            self.say("thinking", "My repair tools are not installed yet, master, "
+                     "so I cannot change the system. The act layer must be "
+                     "installed first.")
+        elif not (d["missing"] or d["modified"]):
+            self.say("idle", f"{pkg} is intact, master. There is nothing to repair.")
+        else:
+            self._pending = ("fix", pkg)
+            self.say("alert", f"{pkg} has {d['missing']} missing and "
+                     f"{d['modified']} modified file or files, master. I can "
+                     "restore it from its cached archive. Shall I mend it? Yes "
+                     "to repair, or no to leave it.")
+        return False
+
+    def run_apply(self, verb, pkg):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        word = "Mending" if verb == "fix" else "Updating"
+        self.speak(f"{word} {pkg} now, master. A moment, if you please.")
+        threading.Thread(target=self._apply_worker, args=(verb, pkg),
+                         daemon=True).start()
+
+    def _apply_worker(self, verb, pkg):
+        # Runs the one root helper through sudo -A; the GUI askpass gets the
+        # password. No shell, fixed argv. Whatever happens, hand a line back.
+        env = dict(os.environ)
+        env["SUDO_ASKPASS"] = ASKPASS
+        try:
+            action = "repairing" if verb == "fix" else "updating"
+            p = subprocess.run(
+                ["sudo", "-A", "-p", f"Authorize {action} {pkg}",
+                 HELPER, verb, pkg],
+                capture_output=True, text=True, env=env, timeout=1800)
+            out = (p.stdout or "") + (p.stderr or "")
+        except Exception as e:
+            out = f"RESULT FAIL {e}"
+        GLib.idle_add(self._apply_done, pkg, out)
+
+    def _apply_done(self, pkg, out):
+        self._scanning = False
+        line = next((l for l in out.splitlines() if l.startswith("RESULT ")), None)
+        if line is None:
+            # sudo never ran the helper -- password cancelled or auth failed.
+            self.say("thinking", f"As you wish, master. The change to {pkg} was "
+                     "not authorized.")
+        elif line.startswith("RESULT OK"):
+            # Relay the control plane's own words (upgraded / restored / ...).
+            detail = line[len("RESULT OK"):].strip()
+            msg = (f"It is done, master. {pkg}: {detail}." if detail
+                   else f"It is done, master. {pkg} is taken care of.")
+            self.say("greet", msg, rest="idle")
+        else:
+            reason = line[len("RESULT FAIL"):].strip()
+            self.say("alert", f"Forgive me, master. I could not finish {pkg}. {reason}")
+        return False
+
+    # --- autonomous upkeep: she watches, and speaks up on her own ---
+    def _auto_first(self):
+        self._auto_check(full=False)       # one quiet check soon after startup
+        return False                       # one-shot
+
+    def _auto_check(self, full):
+        # A quiet background check. Skips while she is busy, and never sets
+        # _scanning, so it never blocks what you are doing. `full` adds the
+        # ~26s integrity scan; the light check is services + storage + updates.
+        if self.speaking or self._scanning or self._pending:
+            return True
+        args = ("health",) if full else ("health", "--quick")
+        threading.Thread(
+            target=lambda: GLib.idle_add(self._auto_done, ask(*args)),
+            daemon=True).start()
+        return True                        # keep the repeating timer alive
+
+    def _auto_done(self, data):
+        if self.speaking or self._scanning or self._pending:
+            return False                   # busy now; next interval will catch it
+        key, alert = self._auto_alert(data)
+        if alert and key != self._last_alarm:
+            self._last_alarm = key         # a new problem -> say it once
+            self.say("alert", alert)
+        elif not alert:
+            self._last_alarm = None        # all clear -> a recurrence re-alerts
+        return False
+
+    def _auto_alert(self, data):
+        # (state_key, spoken_alert|None). Only GENUINE problems -- damage, a
+        # failed service, a near-full disk -- never routine updates.
+        if not isinstance(data, dict) or data.get("error"):
+            return "err", None             # stay quiet on a transport error
+        pk = data.get("packages") or {}
+        sv = data.get("services") or {}
+        st = data.get("storage") or {}
+        problems = []
+        bad = [b["name"] for b in pk.get("bad", [])
+               if b.get("missing") or b.get("modified")]
+        if bad:
+            problems.append(f"{len(bad)} package{'s' if len(bad) != 1 else ''} "
+                            f"with integrity problems, including {bad[0]}")
+        failed = (sv.get("failed") or []) + (sv.get("user_failed") or [])
+        if failed:
+            problems.append(f"{len(failed)} failed "
+                            f"service{'s' if len(failed) != 1 else ''}")
+        pct = st.get("root_pct")
+        if pct is not None and pct >= 90:
+            problems.append(f"the disk {pct} percent full")
+        if not problems:
+            return "clear", None
+        return ("|".join(sorted(problems)),
+                "Forgive the interruption, master. " + "; ".join(problems) +
+                ". Command me to look closer, or to repair.")
+
+    def _greet_once(self):
+        self.set_pose("greet")
+        GLib.timeout_add(500, lambda: (self.speak(GREETING), False)[1])
+        return False   # run once
+
+    # --- voice: swap to talking, synth + play, animate mouth, back to idle ---
+    def speak(self, text, rest="idle"):
+        if self.speaking:
+            return
+        self.rest = rest
+        for written, spoken in PRONUNCIATION.items():
+            text = text.replace(written, spoken)
+        try:
+            subprocess.run(
+                [PIPER, "--model", MODEL, "--espeak_data", EDATA,
+                 "--length_scale", LENGTH, "--sentence_silence", "0.3",
+                 "--output_file", WAV],
+                input=text.encode(),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        except Exception as e:
+            print("voice failed:", e)
+            self.set_pose(self.rest)
+            return
+        self.speaking = True
+        self.player   = subprocess.Popen(["aplay", "-q", WAV])
+        self.set_pose("talking")
+        GLib.timeout_add(350, self._mouth)       # lip flap
+        GLib.timeout_add(150, self._check_done)  # watch for aplay to finish
+
+    def _mouth(self):
+        if not self.speaking:
+            return False
+        self.set_pose(self.rest if self.current == "talking" else "talking")
+        return True
+
+    def _check_done(self):
+        if self.player and self.player.poll() is None:
+            return True      # still speaking -> keep polling
+        self.speaking = False
+        self.set_pose(self.rest)
+        if self._quit_after:
+            Gtk.main_quit()
+        return False
+
+
+win = Leaena()
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+Gtk.main()

@@ -35,7 +35,8 @@ a module grows an import this list does not allow.
 |---|---|---|---|
 | `update.py` | 261 | build, db, pkg, watch, version | Bump a recipe's version, refetch, rebuild, install. |
 | `cascade.py` | 188 | build, db, deps, graph, index, transaction | Rebuild a package **and everything that links it**, as one transaction. |
-| `cli.py` | 806 | everything | Argument parsing and output. Nothing clever lives here. The 23 subcommands are declared in five topical groups; `build_parser()` assembles them and `main()` is five lines. |
+| `sentinel.py` | 155 | db, transaction, update, provenance | The system reading **itself**, through its package manager: integrity, provenance, failed services, disk. `minerva sentinel`. Read-only; the control plane's senses. |
+| `cli.py` | 949 | everything | Argument parsing and output. Nothing clever lives here. The subcommands are declared in six topical groups; `build_parser()` assembles them and `main()` is five lines. |
 
 ## Where to look when something breaks
 
