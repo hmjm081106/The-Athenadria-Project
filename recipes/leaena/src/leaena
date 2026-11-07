@@ -143,26 +143,30 @@ class Leaena(Gtk.Window):
         GLib.timeout_add_seconds(FULL_EVERY, lambda: self._auto_check(full=True))
 
     def _apply_style(self):
-        # Dress her chat box in Athenadria's own palette -- lapis on pale sand,
-        # gold-bright when focused, turquoise selection -- the same colours the
-        # i3 rice uses, so she belongs to the desktop rather than sitting on it.
+        # Dress her chat box in Athenadria's own palette -- lapis ink on pale
+        # sand, a gold edge that brightens to amber-gold when focused, turquoise
+        # selection. (The rice's $gold holds lapis by DAY; these are the real
+        # metallic-gold values, the NIGHT palette -- read values, not names.)
+        # The provider sits at USER priority on purpose: the GTK theme styles
+        # `entry`, and at APPLICATION priority the theme wins and no border shows.
         css = b"""
         entry {
             background: rgba(247, 231, 193, 0.92);   /* pale sand */
             color: #0E1E3D;                          /* deep lapis ink */
-            border: 2px solid #1B3A6B;               /* lapis */
+            border: 2px solid #D4AF37;               /* gold */
             border-radius: 10px;
             padding: 6px 10px;
-            caret-color: #1B3A6B;
+            caret-color: #D4AF37;                    /* gold */
         }
-        entry:focus      { border-color: #2E6FBF; }  /* gold-bright */
+        entry:focus      { border-color: #F2C744;                 /* bright gold */
+                           box-shadow: 0 0 6px rgba(242,199,68,0.6); }
         entry selection  { background: #1E8B94; color: #F7E7C1; }  /* turquoise */
         """
         provider = Gtk.CssProvider()
         provider.load_from_data(css)
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            Gtk.STYLE_PROVIDER_PRIORITY_USER)
 
     # --- drawing ---
     def _clear_bg(self, widget, cr):

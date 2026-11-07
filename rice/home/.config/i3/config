@@ -43,6 +43,12 @@ smart_gaps on
 # which can leave the window blank/glitched.
 for_window [class="^Minecraft"] floating enable, resize set 854 480, move position center
 
+# Leaena: Athenadria's Sentinel face. Pin her to the bottom-right corner --
+# borderless, sticky (she follows across workspaces). On 1920x1080 her 240x400
+# window sits ~20px off the right edge and ~50px above the bottom (clear of the
+# polybar). Without this rule i3 drops her mid-screen; keep it here.
+for_window [class="Leaena"] floating enable, border none, sticky enable, move position 1660 px 630 px
+
 # Keybindings cheat sheet: a pinned Conky widget (bottom-left), autostarted
 # below alongside the system-stats widget and also toggleable on demand via
 # ~/.config/i3/scripts/keybinds_help.sh. Uses own_window_type=override, same
@@ -66,6 +72,11 @@ exec --no-startup-id ~/.config/i3/scripts/daynight.sh
 
 # Compositor (shadows, transparency, fading)
 exec --no-startup-id picom --config ~/.config/picom/picom.conf
+
+# Leaena: Athenadria's Sentinel face -- part of the system, always on. Start
+# her after the compositor so her transparency works from the first frame; the
+# for_window [class="Leaena"] rule above pins her to the bottom-right corner.
+exec --no-startup-id leaena
 
 # Start XDG autostart .desktop files using dex. See also
 # https://wiki.archlinux.org/index.php/XDG_Autostart

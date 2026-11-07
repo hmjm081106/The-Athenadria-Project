@@ -19,10 +19,13 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 STORE=/var/lib/minerva/recipes/leaena
 
 echo "== syncing recipe + source into the Minerva store =="
-install -d "$STORE/src/poses"
+install -d "$STORE/src/poses" "$STORE/src/icons"
 install -m644 "$REPO/recipe"        "$STORE/recipe"
 install -m755 "$REPO/src/leaena"    "$STORE/src/leaena"
 install -m644 "$REPO/src/poses/"*.png "$STORE/src/poses/"
+# The recipe's stage() installs the app icon in eight hicolor sizes from
+# src/icons; without this sync the build dies at the first missing leaena-16.png.
+install -m644 "$REPO/src/icons/"*.png "$STORE/src/icons/"
 
 echo "== building and installing (build is a no-op; stage installs) =="
 minerva build "$STORE/recipe" --install
