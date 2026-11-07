@@ -3,6 +3,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 import os, sys, re, json, signal, subprocess, shutil, threading, warnings
+import fcntl                                    # single-instance lock
 import cairo                                    # for her input-shape (click-through)
 from datetime import datetime
 
@@ -974,6 +975,15 @@ class Leaena(Gtk.Window):
             self.hide()                # her face withdraws; the process watches on
         return False
 
+
+# Single instance: a second face would just stack in her corner. Hold an
+# exclusive lock; if another face already has it, bow out at once. The keeper
+# relaunches whichever face exits, so only ever one is alive.
+_single_lock = open(f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/leaena.single.lock", "w")
+try:
+    fcntl.flock(_single_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
 
 win = Leaena()
 win.connect("destroy", Gtk.main_quit)
