@@ -39,10 +39,23 @@ def main():
     if len(sys.argv) != 3:
         emit("FAIL", "usage: sentinel-apply <verb> <package>")
     verb, pkg = sys.argv[1], sys.argv[2]
-    if verb not in VERBS:
+    if verb not in VERBS and verb != "update":
         emit("FAIL", f"unknown verb: {verb}")
     if len(pkg) > 64 or not NAME_RE.match(pkg):
         emit("FAIL", "invalid package name")
+
+    if verb == "update":
+        # Blessed update: rebuild the package at its CURRENT recipe version --
+        # the maintainer-vetted baseline -- carrying any dependents, atomically.
+        # This is NOT an upstream chase (see LIFECYCLE.md); no --force.
+        r = mn("cascade", pkg)
+        if r.returncode != 0:
+            detail = (r.stderr or r.stdout).strip().splitlines()
+            emit("FAIL", (detail[-1] if detail else "update failed")[:200])
+        v = mn("verify", pkg)
+        if v.returncode == 0 and "ok" in (v.stdout or "").lower():
+            emit("OK", f"{pkg} updated to its blessed version")
+        emit("FAIL", f"{pkg} rebuilt but verify did not pass")
 
     # The act itself lives in the control plane now: `minerva sentinel apply`
     # upgrades a package, `minerva sentinel fix` restores a damaged one -- each

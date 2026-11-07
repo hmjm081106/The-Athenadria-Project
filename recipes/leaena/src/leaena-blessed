@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""List BLESSED updates: installed packages whose committed recipe
+version-release is newer than what is installed.
+
+These are the maintainer-vetted, known-good versions -- the enterprise-stable
+"update" source (see LIFECYCLE.md), NOT upstream (that is `minerva check`, which
+is informational only). One line per update:
+
+    <name>\t<installed>\t<blessed>
+
+Prints nothing and exits 0 when the system is already at its blessed baseline.
+Read-only: it only compares versions, it changes nothing.
+"""
+import sys, os
+sys.path.insert(0, "/usr/lib")              # the live minerva package lives here
+from minerva import db as D, recipe as R, version as V
+
+STORE = "/var/lib/minerva/recipes"
+
+
+def blessed():
+    database = D.Database("/")
+    rows = []
+    for name in sorted(database.names()):
+        e = database.get(name)
+        if not e:
+            continue
+        rp = os.path.join(STORE, name, "recipe")
+        if not os.path.isfile(rp):
+            continue                        # no recipe in the store -> can't bless
+        try:
+            rec = R.Recipe(rp)
+        except Exception:
+            continue
+        iv, ir = e.version, str(e.release)
+        rv = rec.version
+        rr = str(rec.scalars.get("release", ir))
+        newer = V.newer(rv, iv) or (
+            rv == iv and ir.isdigit() and rr.isdigit() and int(rr) > int(ir))
+        if newer:
+            rows.append((name, f"{iv}-{ir}", f"{rv}-{rr}"))
+    return rows
+
+
+if __name__ == "__main__":
+    for name, inst, bless in blessed():
+        print(f"{name}\t{inst}\t{bless}")

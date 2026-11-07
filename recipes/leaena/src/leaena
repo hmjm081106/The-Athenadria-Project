@@ -72,6 +72,7 @@ PIDFILE = f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/leaena.pid"
 # --- Act layer (installed by tools/install-act-layer.sh) ---
 HELPER  = "/usr/lib/leaena/sentinel-apply"   # the only thing she runs as root
 ASKPASS = "/usr/lib/leaena/askpass"          # GUI password dialog for sudo -A
+BLESSED = "/usr/local/bin/leaena-blessed"    # lists vetted recipe-vs-installed updates
 
 # When she answers a dependency question she can also SHOW it: minerva3d is the
 # same ELF-measured graph in three dimensions. She opens it focused on the
@@ -280,7 +281,10 @@ class Leaena(Gtk.Window):
             if has("yes", "yep", "yeah", "yup", "proceed", "confirm", "ok",
                    "okay", "sure", "do") or phrase("go ahead", "do it"):
                 self._pending = None
-                self.run_apply(verb, pkg)
+                if verb == "update-system":
+                    self.run_system_update(pkg)    # pkg holds the blessed names
+                else:
+                    self.run_apply(verb, pkg)
             elif has("no", "nope", "cancel", "stop", "leave", "never") \
                     or phrase("never mind", "nevermind"):
                 self._pending = None
@@ -310,6 +314,14 @@ class Leaena(Gtk.Window):
                                 "should", "will", "does", "why", "how",
                                 "need", "needs"})):
             self.request_apply(self._find_pkg(t))     # imperative -> upgrade
+        elif (phrase("update the system", "update everything", "update all",
+                     "update athenadria")
+              or (has("update", "updates", "upgrade", "upgrades")
+                  and not self._find_pkg(t)
+                  and not (words & {"is", "are", "what", "which", "any",
+                                    "available", "there", "need", "needs",
+                                    "when", "how", "why", "do", "does"}))):
+            self.request_system_update()              # blessed system update
         elif (path
               and (has("owns", "own", "owner", "belongs", "part", "provides",
                        "provide")
@@ -869,6 +881,90 @@ class Leaena(Gtk.Window):
         else:
             reason = line[len("RESULT FAIL"):].strip()
             self.say("alert", f"Forgive me, master. I could not finish {pkg}. {reason}")
+        return False
+
+    # --- blessed system update (recipe-vs-installed, vetted; see LIFECYCLE.md) ---
+    def request_system_update(self):
+        if self._scanning or self._pending:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        threading.Thread(target=self._system_preview_worker, daemon=True).start()
+
+    def _system_preview_worker(self):
+        # leaena-blessed lists packages whose recipe is ahead of what's
+        # installed -- the vetted updates. Upstream (minerva check) is NOT used.
+        try:
+            p = subprocess.run([BLESSED], capture_output=True, text=True,
+                               timeout=120)
+            names = [l.split("\t")[0] for l in p.stdout.splitlines() if "\t" in l]
+            ok = (p.returncode == 0)
+        except Exception:
+            names, ok = [], False
+        GLib.idle_add(self._system_preview_done, names, ok)
+
+    def _system_preview_done(self, names, ok):
+        self._scanning = False
+        if not ok:
+            self.say("thinking", "Forgive me, master. I could not read the "
+                     "blessed updates.")
+        elif not names:
+            self.say("idle", "Athenadria is current and stable, master. "
+                     "There is nothing to update.")
+        elif not os.path.exists(HELPER):
+            self.say("thinking", f"There are {len(names)} blessed updates, "
+                     "master, but my act layer is not installed, so I cannot "
+                     "apply them.")
+        else:
+            lst = ", ".join(names[:5]) + ("…" if len(names) > 5 else "")
+            self._pending = ("update-system", names)
+            n = len(names)
+            self.say("idea", f"I can update {n} blessed package"
+                     f"{'s' if n != 1 else ''}, master: {lst}. These are "
+                     "versions you have vetted. Shall I? Yes to proceed, or no "
+                     "to leave them.")
+        return False
+
+    def run_system_update(self, names):
+        if self._scanning:
+            return
+        self._scanning = True
+        self.set_pose("thinking")
+        self.speak(f"Updating {len(names)} blessed package"
+                   f"{'s' if len(names) != 1 else ''} now, master. "
+                   "This may take a while.")
+        threading.Thread(target=self._system_update_worker, args=(names,),
+                         daemon=True).start()
+
+    def _system_update_worker(self, names):
+        env = dict(os.environ)
+        env["SUDO_ASKPASS"] = ASKPASS
+        ok, bad = [], []
+        for n in names:
+            try:
+                p = subprocess.run(
+                    ["sudo", "-A", "-p", f"Authorize updating {n}",
+                     HELPER, "update", n],
+                    capture_output=True, text=True, env=env, timeout=3600)
+                out = (p.stdout or "") + (p.stderr or "")
+                line = next((l for l in out.splitlines()
+                             if l.startswith("RESULT ")), None)
+            except Exception:
+                line = None
+            (ok if line and line.startswith("RESULT OK") else bad).append(n)
+        GLib.idle_add(self._system_update_done, ok, bad)
+
+    def _system_update_done(self, ok, bad):
+        self._scanning = False
+        if bad and ok:
+            self.say("alert", f"I updated {len(ok)}, master, but {len(bad)} "
+                     f"need your hand: {', '.join(bad)}.")
+        elif bad:
+            self.say("alert", f"Forgive me, master. {len(bad)} could not be "
+                     f"updated and need your hand: {', '.join(bad)}.")
+        else:
+            self.say("greet", f"It is done, master. All {len(ok)} updated. "
+                     "Athenadria is current and stable.", rest="idle")
         return False
 
     # --- autonomous upkeep: she watches, and speaks up on her own ---
