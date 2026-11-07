@@ -73,10 +73,12 @@ exec --no-startup-id ~/.config/i3/scripts/daynight.sh
 # Compositor (shadows, transparency, fading)
 exec --no-startup-id picom --config ~/.config/picom/picom.conf
 
-# Leaena: Athenadria's Sentinel face -- part of the system, always on. Start
-# her after the compositor so her transparency works from the first frame; the
-# for_window [class="Leaena"] rule above pins her to the bottom-right corner.
-exec --no-startup-id leaena
+# Leaena: Athenadria's Sentinel face -- part of the system, always on watch.
+# leaena-sentinel is her keeper: it relaunches her the moment she exits (crash,
+# kill, or dismissal), so a sentinel never leaves her post. Started after the
+# compositor so her transparency works from the first frame; the for_window
+# [class="Leaena"] rule above pins her to the bottom-right corner.
+exec --no-startup-id leaena-sentinel
 
 # Start XDG autostart .desktop files using dex. See also
 # https://wiki.archlinux.org/index.php/XDG_Autostart

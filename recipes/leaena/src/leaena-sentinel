@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# leaena-sentinel -- keep the Sentinel's face on watch.
+#
+# A sentinel does not leave her post. If Leaena exits for ANY reason -- a crash,
+# a kill, or being dismissed -- bring her back. This is her standing order: she
+# is to be running, always, in service of her owner.
+#
+# One watcher only (flock on the runtime dir), and a short backoff so that a
+# hard crash-loop cannot spin the CPU. Launched by i3 (exec --no-startup-id),
+# so DISPLAY and the session environment are inherited from the desktop; no
+# systemd user instance is required.
+set -u
+
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/leaena-sentinel.lock"
+exec 9>"$LOCK"
+flock -n 9 || { echo "leaena-sentinel: another watcher already holds the post" >&2; exit 0; }
+
+while :; do
+    /usr/local/bin/leaena
+    sleep 2
+done

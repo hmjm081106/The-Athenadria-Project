@@ -1,6 +1,6 @@
 name=leaena
 version=1.0
-release=1
+release=2
 summary="Leaena: the visible face of Athenadria Sentinel"
 homepage=https://athenadria.local
 license="GPL-3.0"
@@ -24,6 +24,10 @@ build() { :; }   # nothing to compile -- a GTK3 Python script and PNG art
 
 stage() {
     install -Dm755 "$_src/leaena" "$STAGE/usr/local/bin/leaena"
+
+    # Her keeper: relaunches her the moment she exits, so a sentinel never
+    # leaves her post. i3 autostarts THIS, not leaena directly.
+    install -Dm755 "$_src/leaena-sentinel" "$STAGE/usr/local/bin/leaena-sentinel"
 
     for p in idle talking greet idea thinking alert stop; do
         install -Dm644 "$_src/poses/$p.png" \
