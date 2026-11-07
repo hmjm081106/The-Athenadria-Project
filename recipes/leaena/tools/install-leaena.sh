@@ -23,6 +23,7 @@ install -d "$STORE/src/poses" "$STORE/src/icons"
 install -m644 "$REPO/recipe"        "$STORE/recipe"
 install -m755 "$REPO/src/leaena"    "$STORE/src/leaena"
 install -m755 "$REPO/src/leaena-sentinel" "$STORE/src/leaena-sentinel"
+install -m755 "$REPO/src/leaena-summon" "$STORE/src/leaena-summon"
 install -m644 "$REPO/src/poses/"*.png "$STORE/src/poses/"
 # The recipe's stage() installs the app icon in eight hicolor sizes from
 # src/icons; without this sync the build dies at the first missing leaena-16.png.

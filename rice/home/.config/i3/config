@@ -138,6 +138,9 @@ bindsym $mod+Shift+Return exec i3-sensible-terminal
 # file manager
 bindsym $mod+n exec --no-startup-id pcmanfm
 
+# Summon Leaena back after "leave me" (she withdrew her face but keeps watch).
+bindsym $mod+c exec --no-startup-id leaena-summon
+
 # kill focused window
 bindsym $mod+q kill
 bindsym $mod+Shift+q kill

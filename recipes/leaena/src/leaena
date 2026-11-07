@@ -2,7 +2,8 @@
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
-import os, sys, re, json, subprocess, shutil, threading, warnings
+import os, sys, re, json, signal, subprocess, shutil, threading, warnings
+import cairo                                    # for her input-shape (click-through)
 from datetime import datetime
 
 sys.path.insert(0, "/usr/local/lib/athenadria")
@@ -62,6 +63,10 @@ PRONUNCIATION = {"Leaena": "Leayna"}
 
 GREETING = "At your service, master. I am Leaena, and your system is in order."
 
+# She writes her pid here so an i3 keybinding can summon her (SIGUSR1) back into
+# view after "leave me". Lives in the runtime dir; cleared at logout.
+PIDFILE = f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/leaena.pid"
+
 # --- Act layer (installed by tools/install-act-layer.sh) ---
 HELPER  = "/usr/lib/leaena/sentinel-apply"   # the only thing she runs as root
 ASKPASS = "/usr/lib/leaena/askpass"          # GUI password dialog for sudo -A
@@ -110,7 +115,8 @@ class Leaena(Gtk.Window):
         self.rest        = "idle"   # closed-mouth pose she returns to when done
         self.speaking    = False
         self.player      = None
-        self._quit_after = False    # dismiss: quit once the farewell finishes
+        self._withdraw   = False    # "leave me": hide the face once the farewell ends
+        self._hidden     = False    # currently withdrawn? (she still watches)
         self._scanning   = False    # a Sentinel check is in flight
         self._pkgs       = set()    # installed package names, for impact queries
         self._pending    = None     # (verb, pkg) awaiting the user's yes/no
@@ -141,6 +147,23 @@ class Leaena(Gtk.Window):
         GLib.timeout_add_seconds(AUTO_FIRST, self._auto_first)
         GLib.timeout_add_seconds(LIGHT_EVERY, lambda: self._auto_check(full=False))
         GLib.timeout_add_seconds(FULL_EVERY, lambda: self._auto_check(full=True))
+
+        # A sentinel withdraws but never leaves. "Leave me" hides her face while
+        # she keeps watch; SIGUSR1 summons her back (an i3 keybinding sends it,
+        # finding her by the pid she writes here).
+        try:
+            with open(PIDFILE, "w") as f:
+                f.write(str(os.getpid()))
+        except OSError:
+            pass
+        with warnings.catch_warnings():        # unix_signal_add is deprecated, but
+            warnings.simplefilter("ignore")    # its replacement is not always present
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self._summon)
+
+        # BonziBuddy-style: shape her INPUT to her silhouette so clicks pass
+        # THROUGH the empty space around her to whatever is behind -- she is a
+        # figure on the desktop, not a box. Applied once she has been sized.
+        GLib.timeout_add(250, self._apply_input_shape)
 
     def _apply_style(self):
         # Dress her chat box in Athenadria's own palette -- lapis ink on pale
@@ -183,6 +206,40 @@ class Leaena(Gtk.Window):
     def set_pose(self, name):
         self.current = name
         self.area.queue_draw()
+
+    def _apply_input_shape(self):
+        # Click-through everywhere she isn't. Build a region from her figure's
+        # opaque pixels plus the chat entry, and make it her INPUT shape, so the
+        # empty corners of her window pass clicks to the window behind. Visual
+        # transparency is picom's job; this only decides where clicks land.
+        gw = self.get_window()
+        if gw is None:
+            return True                      # not realized yet -- retry
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        if w <= 1 or h <= 1:
+            return True                      # not sized yet -- retry
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        cr = cairo.Context(surface)
+        Gdk.cairo_set_source_pixbuf(cr, self.images["idle"], 0, 0)
+        cr.paint()                           # her silhouette (opaque = clickable)
+        a = self.entry.get_allocation()      # the chat box stays fully clickable
+        cr.set_source_rgba(0, 0, 0, 1)
+        cr.rectangle(a.x, a.y, a.width, a.height)
+        cr.fill()
+        surface.flush()
+        gw.input_shape_combine_region(
+            Gdk.cairo_region_create_from_surface(surface), 0, 0)
+        return False                         # done -- stop retrying
+
+    def _summon(self):
+        # SIGUSR1 from the i3 keybinding: she returns to view. She never stopped
+        # watching; she only withdrew her face.
+        self._hidden = False
+        self.show()
+        self.present()
+        self._apply_input_shape()
+        self.say("greet", "You called, master. I never left my watch.", rest="greet")
+        return GLib.SOURCE_CONTINUE          # keep the signal handler installed
 
     # --- interaction ---
     def on_click(self, widget, event):
@@ -295,9 +352,14 @@ class Leaena(Gtk.Window):
             self.say("greet", "You called, master. It is good to see you.", rest="greet")
         elif phrase("who are you", "your name", "what are you"):
             self.say("greet", "I am Leaena, your devoted Maidservant, master.", rest="greet")
-        elif has("goodbye", "bye", "dismiss", "leave", "hide") or phrase("go away"):
-            self._quit_after = True
-            self.say("stop", "As you wish, master. Call, and I shall return.", rest="stop")
+        elif phrase("i love you", "love you", "i love u"):
+            self.say("greet", "I adore you, master.", rest="greet")
+        elif (has("goodbye", "bye", "dismiss", "leave", "hide")
+              or phrase("go away", "leave me")):
+            # She withdraws her face but keeps watch -- a sentinel does not quit.
+            self._withdraw = True
+            self.say("stop", "As you wish, master. I withdraw, but I keep watch. "
+                     "Call, and I shall return.", rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
@@ -823,6 +885,9 @@ class Leaena(Gtk.Window):
         key, alert = self._auto_alert(data)
         if alert and key != self._last_alarm:
             self._last_alarm = key         # a new problem -> say it once
+            if self._hidden:               # a real problem brings her back into view
+                self._hidden = False
+                self.show(); self.present(); self._apply_input_shape()
             self.say("alert", alert)
         elif not alert:
             self._last_alarm = None        # all clear -> a recurrence re-alerts
@@ -895,8 +960,10 @@ class Leaena(Gtk.Window):
             return True      # still speaking -> keep polling
         self.speaking = False
         self.set_pose(self.rest)
-        if self._quit_after:
-            Gtk.main_quit()
+        if self._withdraw:
+            self._withdraw = False
+            self._hidden   = True
+            self.hide()                # her face withdraws; the process watches on
         return False
 
 

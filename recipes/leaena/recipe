@@ -1,6 +1,6 @@
 name=leaena
 version=1.0
-release=2
+release=3
 summary="Leaena: the visible face of Athenadria Sentinel"
 homepage=https://athenadria.local
 license="GPL-3.0"
@@ -28,6 +28,9 @@ stage() {
     # Her keeper: relaunches her the moment she exits, so a sentinel never
     # leaves her post. i3 autostarts THIS, not leaena directly.
     install -Dm755 "$_src/leaena-sentinel" "$STAGE/usr/local/bin/leaena-sentinel"
+
+    # Summoner: an i3 keybinding runs this to call her back after "leave me".
+    install -Dm755 "$_src/leaena-summon" "$STAGE/usr/local/bin/leaena-summon"
 
     for p in idle talking greet idea thinking alert stop; do
         install -Dm644 "$_src/poses/$p.png" \

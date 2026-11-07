@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Summon Leaena back into view. She withdrew her face on "leave me" but kept
+# watch; SIGUSR1 tells her to return. Bound to a key in i3 ($mod+c).
+pid=$(cat "${XDG_RUNTIME_DIR:-/tmp}/leaena.pid" 2>/dev/null) || exit 0
+[ -n "$pid" ] && kill -USR1 "$pid" 2>/dev/null
+exit 0
