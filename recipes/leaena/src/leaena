@@ -239,9 +239,15 @@ class Leaena(Gtk.Window):
         self.show()
         self.present()
         self._apply_input_shape()
-        # She returns facing you -- the front "appear" avatar -- then settles.
-        self.say("appear", "You called, master. I never left my watch.", rest="idle")
+        # She returns facing you -- hold the front "appear" avatar a clear beat
+        # so it is actually seen, THEN greet and settle to idle.
+        self.set_pose("appear")
+        GLib.timeout_add(1600, self._summon_greet)
         return GLib.SOURCE_CONTINUE          # keep the signal handler installed
+
+    def _summon_greet(self):
+        self.say("appear", "You called, master. I never left my watch.", rest="idle")
+        return False                         # one-shot
 
     # --- interaction ---
     def on_click(self, widget, event):
@@ -361,7 +367,7 @@ class Leaena(Gtk.Window):
             # She withdraws her face but keeps watch -- a sentinel does not quit.
             self._withdraw = True
             self.say("stop", "As you wish, master. I withdraw, but I keep watch. "
-                     "Call, and I shall return.", rest="stop")
+                     "Call, and I shall return. I have missed you.", rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
