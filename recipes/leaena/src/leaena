@@ -367,7 +367,7 @@ class Leaena(Gtk.Window):
             # She withdraws her face but keeps watch -- a sentinel does not quit.
             self._withdraw = True
             self.say("stop", "As you wish, master. I withdraw, but I keep watch. "
-                     "Call, and I shall return. I have missed you.", rest="stop")
+                     "Call, and I shall return. I will miss you.", rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
