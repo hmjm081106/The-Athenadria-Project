@@ -49,7 +49,8 @@ PIC = "/usr/share/leaena/poses"
 if not os.path.isdir(PIC):
     PIC = f"{HOME}/Downloads/Leaena Phases"       # dev fallback
 POSES = {name: f"{PIC}/{name}.png" for name in
-         ("idle", "talking", "greet", "idea", "thinking", "alert", "stop")}
+         ("idle", "talking", "greet", "idea", "thinking", "alert", "stop",
+          "appear")}   # appear: the front avatar shown when she is summoned
 HEIGHT = 360
 
 # --- Voice (installed by the leaena-voice package) ---
@@ -238,7 +239,8 @@ class Leaena(Gtk.Window):
         self.show()
         self.present()
         self._apply_input_shape()
-        self.say("greet", "You called, master. I never left my watch.", rest="greet")
+        # She returns facing you -- the front "appear" avatar -- then settles.
+        self.say("appear", "You called, master. I never left my watch.", rest="idle")
         return GLib.SOURCE_CONTINUE          # keep the signal handler installed
 
     # --- interaction ---
