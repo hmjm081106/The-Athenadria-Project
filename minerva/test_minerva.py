@@ -492,7 +492,7 @@ with tempfile.TemporaryDirectory() as _broot:
     class _BDB:
         _inst = {"ahead-rel": ("1.0", "1"), "ahead-ver": ("1.0", "3"),
                  "same": ("2.0", "1"), "older-recipe": ("3.0", "2"),
-                 "no-recipe": ("1.0", "1")}
+                 "no-recipe": ("1.0", "1"), "empty-recipe": ("1.0", "1")}
         def __init__(self, root): pass
         def get(self, n):
             v = self._inst.get(n)
@@ -500,15 +500,21 @@ with tempfile.TemporaryDirectory() as _broot:
     _rec("ahead-rel", "1.0", "2"); _rec("ahead-ver", "1.1", "1")
     _rec("same", "2.0", "1"); _rec("older-recipe", "2.9", "5")
     _rec("not-installed", "9.9", "1")
+    os.makedirs(os.path.join(_store, "empty-recipe"))
+    open(os.path.join(_store, "empty-recipe", "recipe"), "w").close()   # 0 bytes
     _bdb_orig = update.db.Database
     update.db.Database = _BDB
     try:
         _brows = update.blessed(_broot)
+        _blind = []
+        update.blessed(_broot, unreadable=_blind)
     finally:
         update.db.Database = _bdb_orig
 check("blessed lists exactly the installed packages whose recipe is ahead",
       _brows == [("ahead-rel", "1.0-1", "1.0-2"), ("ahead-ver", "1.0-3", "1.1-1")],
       f"got {_brows}")
+check("blessed reports an unreadable recipe as NOT CHECKED, never as current",
+      _blind == ["empty-recipe"], f"got {_blind}")
 
 # The auto-repair gate. repair_class decides what Sentinel may restore WITHOUT
 # asking, so it is proven on the cases that matter -- including the two that

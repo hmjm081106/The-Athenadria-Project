@@ -155,7 +155,7 @@ def outdated(root="/", names=None):
     return rows
 
 
-def blessed(root="/", names=None):
+def blessed(root="/", names=None, unreadable=None):
     """Installed packages whose RECIPE is ahead of what is installed.
 
     This is Athenadria's update source (see LIFECYCLE.md). A recipe's committed
@@ -166,7 +166,11 @@ def blessed(root="/", names=None):
 
     Returns a list of (name, installed, blessed) as full version-releases.
     Packages with no recipe (athenadria-base, adopted ones) are never listed:
-    there is nothing vetted to move them to.
+    there is nothing vetted to move them to. A recipe that EXISTS but cannot
+    be read is not "nothing to do" -- it is "could not check": its name is
+    appended to `unreadable` when a list is passed, so callers never turn a
+    blind spot into an all-clear (2026-11-08: spirv-tools' store recipe was
+    a 0-byte file and was silently skipped).
     """
     database = db.Database(root)
     rows = []
@@ -177,6 +181,8 @@ def blessed(root="/", names=None):
         try:
             recipe = Recipe(path)
         except (RecipeError, OSError, ValueError):
+            if unreadable is not None:
+                unreadable.append(name)
             continue
         iv, ir = entry.version, str(entry.release)
         rv, rr = recipe.version, str(recipe.release)

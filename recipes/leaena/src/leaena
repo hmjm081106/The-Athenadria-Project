@@ -474,8 +474,14 @@ class Leaena(Gtk.Window):
                 names = ", ".join(u["name"] for u in bl[:3])
                 parts.append(f"{len(bl)} blessed update{'s' if len(bl) != 1 else ''} "
                              f"ready: {names}. Say update when you wish.")
+            elif pk.get("blessed_unreadable"):
+                alarmed = True
             elif not pk.get("blessed_error"):
                 parts.append("Athenadria is at its blessed release.")
+            if pk.get("blessed_unreadable"):
+                parts.append("I could not read the recipe for "
+                             f"{', '.join(pk['blessed_unreadable'][:3])}, so I "
+                             "could not check it for updates.")
             ups = pk.get("updates", [])
             if ups:
                 parts.append(f"Upstream has moved on for {len(ups)}; that is "
@@ -915,13 +921,22 @@ class Leaena(Gtk.Window):
         d = ask("blessed", timeout=120)
         ok = not d.get("error")
         names = [u["name"] for u in d.get("updates", [])] if ok else []
-        GLib.idle_add(self._system_preview_done, names, ok)
+        GLib.idle_add(self._system_preview_done, names, ok,
+                      d.get("unreadable", []) if ok else [])
 
-    def _system_preview_done(self, names, ok):
+    def _system_preview_done(self, names, ok, unreadable=()):
         self._scanning = False
+        # A recipe she could not read is a package she did not check: say so,
+        # and never call the system current while one is unchecked.
+        blind = (f" But I could not read the recipe for {', '.join(unreadable)}, "
+                 "so I could not check it. Restore it from the repo."
+                 if unreadable else "")
         if not ok:
             self.say("thinking", "Forgive me, master. I could not read the "
                      "blessed updates.")
+        elif not names and unreadable:
+            self.say("alert", "Every package I could check is at its blessed "
+                     "version, master." + blind)
         elif not names:
             self.say("idle", "Athenadria is current and stable, master. "
                      "There is nothing to update.")
@@ -935,8 +950,8 @@ class Leaena(Gtk.Window):
             n = len(names)
             self.say("idea", f"I can update {n} blessed package"
                      f"{'s' if n != 1 else ''}, master: {lst}. These are "
-                     "versions you have vetted. Shall I? Yes to proceed, or no "
-                     "to leave them.")
+                     "versions you have vetted." + blind + " Shall I? Yes to "
+                     "proceed, or no to leave them.")
         return False
 
     def run_system_update(self, names):

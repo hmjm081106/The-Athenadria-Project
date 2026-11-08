@@ -74,12 +74,16 @@ def repair_class(name, missing, changed):
 def blessed(root="/"):
     """Blessed updates (recipe ahead of installed), for the face.
 
-    Returns {updates:[{name, current, blessed}], error}. See update.blessed.
+    Returns {updates:[{name, current, blessed}], unreadable:[names], error}.
+    `unreadable` are installed packages whose recipe could not be read, so
+    they were NOT checked -- a caller must not call the system current while
+    it is non-empty. See update.blessed.
     """
-    result = {"updates": [], "error": None}
+    result = {"updates": [], "unreadable": [], "error": None}
     try:
         result["updates"] = [{"name": n, "current": c, "blessed": b}
-                             for n, c, b in update.blessed(root)]
+                             for n, c, b in update.blessed(
+                                 root, unreadable=result["unreadable"])]
     except Exception as exc:                              # noqa: BLE001
         result["error"] = str(exc)
     return result
@@ -137,7 +141,9 @@ def packages(root="/", quick=False):
             pass          # provenance is additive; its absence is not a fault
 
     try:
-        result["blessed"] = blessed(root)["updates"]
+        bl = blessed(root)
+        result["blessed"] = bl["updates"]
+        result["blessed_unreadable"] = bl["unreadable"]
     except Exception as exc:                              # noqa: BLE001
         result["blessed_error"] = str(exc)
     try:

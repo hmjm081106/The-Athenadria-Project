@@ -22,8 +22,16 @@ in_terminal() {
 json=$(timeout 30 minerva sentinel blessed --json 2>/dev/null)
 mapfile -t rows < <(python3 -c '
 import json, sys
-for u in json.loads(sys.argv[1]).get("updates", []):
+d = json.loads(sys.argv[1])
+for u in d.get("updates", []):
     print("󰚰  %s   %s  →  %s" % (u["name"], u["current"], u["blessed"]))
+' "$json" 2>/dev/null)
+
+# Recipes that could not be read: those packages were NOT checked.
+mapfile -t blind < <(python3 -c '
+import json, sys
+for n in json.loads(sys.argv[1]).get("unreadable", []):
+    print("   NOT CHECKED: %s (recipe unreadable, restore from the repo)" % n)
 ' "$json" 2>/dev/null)
 
 # Upstream, for information only.
@@ -34,12 +42,14 @@ if [ -r "$STATUS" ]; then
 fi
 
 if [ "${#rows[@]}" -eq 0 ]; then
-    printf '%s\n' "Athenadria is current and stable" "${news[@]}" \
+    if [ "${#blind[@]}" -eq 0 ]; then head="Athenadria is current and stable"
+    else head="Every package that could be checked is current"; fi
+    printf '%s\n' "$head" "${blind[@]}" "${news[@]}" \
         | rofi_menu "Blessed updates" >/dev/null
     exit 0
 fi
 
-choice=$(printf '%s\n' "󰑓  Update all (${#rows[@]})" "${rows[@]}" "${news[@]}" \
+choice=$(printf '%s\n' "󰑓  Update all (${#rows[@]})" "${rows[@]}" "${blind[@]}" "${news[@]}" \
          | rofi_menu "Blessed updates")
 [ -n "$choice" ] || exit 0
 
@@ -48,7 +58,7 @@ case "$choice" in
         confirm=$(printf 'No\nYes\n' | rofi_menu "Apply all ${#rows[@]} blessed updates?")
         [ "$confirm" = "Yes" ] && in_terminal "sudo minerva update"
         ;;
-    *upstream:*)
+    *upstream:*|*"NOT CHECKED"*)
         exit 0                                # information, not an action
         ;;
     *)

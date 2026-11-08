@@ -1051,13 +1051,20 @@ def cmd_sentinel_blessed(args):
         return 1 if d["error"] else 0
     if d["error"]:
         print(f"blessed: {d['error']}"); return 1
-    if not d["updates"]:
-        print("Athenadria is current and stable: every package is at its "
-              "blessed version")
-        return 0
     for u in d["updates"]:
         print(f"{u['name']}  {u['current']}  ->  {u['blessed']}")
+    _say_unreadable(d["unreadable"])
+    if not d["updates"] and not d["unreadable"]:
+        print("Athenadria is current and stable: every package is at its "
+              "blessed version")
     return 0
+
+
+def _say_unreadable(names):
+    """Name the packages that could not be checked; never imply they were."""
+    if names:
+        print(f"NOT CHECKED: {len(names)} recipe(s) could not be read: "
+              f"{', '.join(names)} -- restore them from the repo")
 
 
 def cmd_update(args):
@@ -1068,10 +1075,13 @@ def cmd_update(args):
     for upstream. `upgrade` is the maintainer's tool for promoting upstream
     into a recipe; this is what everyone else runs.
     """
-    rows = update.blessed(args.root, args.name or None)
+    unreadable = []
+    rows = update.blessed(args.root, args.name or None, unreadable=unreadable)
+    _say_unreadable(unreadable)
     if not rows:
-        print("Athenadria is current and stable: every package is at its "
-              "blessed version")
+        if not unreadable:
+            print("Athenadria is current and stable: every package is at its "
+                  "blessed version")
         return 0
     for name, current, target in rows:
         print(f"{name}  {current}  ->  {target}")

@@ -14,5 +14,6 @@ out=$(timeout 30 minerva sentinel blessed --json 2>/dev/null) || { echo "?"; exi
 python3 -c '
 import json, sys
 d = json.loads(sys.argv[1])
-print("?" if d.get("error") else len(d.get("updates", [])))
+# "?" too when a recipe could not be read: that package was not checked.
+print("?" if d.get("error") or d.get("unreadable") else len(d.get("updates", [])))
 ' "$out" 2>/dev/null || echo "?"
