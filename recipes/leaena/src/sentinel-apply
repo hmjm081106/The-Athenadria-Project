@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Sentinel's privileged apply helper -- the ONLY code Leaena runs as root.
 
-    sudo /usr/lib/leaena/sentinel-apply upgrade <package>
+    sudo /usr/lib/leaena/sentinel-apply <verb> <package>
 
 Whitelisted verbs only; the package name is strictly validated; no shell is
 used anywhere. It performs the change with Minerva, verifies the result, and
@@ -21,8 +21,14 @@ import subprocess
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 # The verbs Leaena may ask for, each mapped to the control-plane command it
-# gates. Both need root and both are reported through one RESULT contract.
-VERBS   = {"upgrade": "apply", "fix": "fix"}
+# gates. All need root and all report through one RESULT contract.
+#   upgrade/update -> sentinel apply   : move to the BLESSED version (LIFECYCLE.md)
+#   fix            -> sentinel fix     : restore from cache (owner's password)
+#   autofix        -> sentinel autofix : restore, ONLY if provably safe; Minerva
+#                                        enforces that as root. The one verb
+#                                        sudoers lets her run without a password.
+VERBS   = {"upgrade": "apply", "update": "apply", "fix": "fix",
+           "autofix": "autofix"}
 MINERVA = "/usr/bin/minerva"
 
 
@@ -39,28 +45,15 @@ def main():
     if len(sys.argv) != 3:
         emit("FAIL", "usage: sentinel-apply <verb> <package>")
     verb, pkg = sys.argv[1], sys.argv[2]
-    if verb not in VERBS and verb != "update":
+    if verb not in VERBS:
         emit("FAIL", f"unknown verb: {verb}")
     if len(pkg) > 64 or not NAME_RE.match(pkg):
         emit("FAIL", "invalid package name")
 
-    if verb == "update":
-        # Blessed update: rebuild the package at its CURRENT recipe version --
-        # the maintainer-vetted baseline -- carrying any dependents, atomically.
-        # This is NOT an upstream chase (see LIFECYCLE.md); no --force.
-        r = mn("cascade", pkg)
-        if r.returncode != 0:
-            detail = (r.stderr or r.stdout).strip().splitlines()
-            emit("FAIL", (detail[-1] if detail else "update failed")[:200])
-        v = mn("verify", pkg)
-        if v.returncode == 0 and "ok" in (v.stdout or "").lower():
-            emit("OK", f"{pkg} updated to its blessed version")
-        emit("FAIL", f"{pkg} rebuilt but verify did not pass")
-
-    # The act itself lives in the control plane now: `minerva sentinel apply`
-    # upgrades a package, `minerva sentinel fix` restores a damaged one -- each
-    # verifies and prints the RESULT line. This helper's job is only to GATE
-    # it: whitelist the verb, validate the name, and run it as root. We relay
+    # The act itself lives in the control plane: `minerva sentinel apply`
+    # moves a package to its blessed version, `fix`/`autofix` restore a damaged
+    # one -- each verifies and prints the RESULT line. This helper's job is
+    # only to GATE it: whitelist the verb, validate the name, run it as root. We relay
     # its RESULT verbatim so the face reads one contract either way.
     r = mn("sentinel", VERBS[verb], pkg)    # root; non-interactive; no --force
     line = next((l for l in (r.stdout or "").splitlines()

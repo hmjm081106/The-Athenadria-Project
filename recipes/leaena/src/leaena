@@ -2,7 +2,7 @@
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
-import os, sys, re, json, signal, subprocess, shutil, threading, warnings
+import os, sys, re, json, signal, subprocess, shutil, threading, time, warnings
 import fcntl                                    # single-instance lock
 import cairo                                    # for her input-shape (click-through)
 from datetime import datetime
@@ -73,7 +73,6 @@ PIDFILE = f"{os.environ.get('XDG_RUNTIME_DIR', '/tmp')}/leaena.pid"
 # --- Act layer (installed by tools/install-act-layer.sh) ---
 HELPER  = "/usr/lib/leaena/sentinel-apply"   # the only thing she runs as root
 ASKPASS = "/usr/lib/leaena/askpass"          # GUI password dialog for sudo -A
-BLESSED = "/usr/local/bin/leaena-blessed"    # lists vetted recipe-vs-installed updates
 
 # When she answers a dependency question she can also SHOW it: minerva3d is the
 # same ELF-measured graph in three dimensions. She opens it focused on the
@@ -87,6 +86,8 @@ MINERVA3D = "/usr/local/bin/minerva3d"
 AUTO_FIRST  = 180       # first quiet check, a few minutes after she starts
 LIGHT_EVERY = 900       # services + storage + updates, every 15 minutes
 FULL_EVERY  = 21600     # + the integrity scan, every 6 hours
+REMEND_AFTER = 86400    # a package she mended that breaks again within a day
+                        # is a symptom, not damage: she asks instead of re-fixing
 
 
 class Leaena(Gtk.Window):
@@ -125,6 +126,8 @@ class Leaena(Gtk.Window):
         self._scanning   = False    # a Sentinel check is in flight
         self._pkgs       = set()    # installed package names, for impact queries
         self._pending    = None     # (verb, pkg) awaiting the user's yes/no
+        self._mended     = {}       # pkg -> when she last auto-repaired it
+        self._news       = []       # repairs made while withdrawn, told on summon
         self._last_alarm = None     # last autonomous alert, so she does not nag
         threading.Thread(target=self._load_pkgs, daemon=True).start()
 
@@ -251,7 +254,10 @@ class Leaena(Gtk.Window):
         return GLib.SOURCE_CONTINUE          # keep the signal handler installed
 
     def _summon_greet(self):
-        self.say("appear", "You called, master. I never left my watch.", rest="idle")
+        news = (" While you were away, I " + " ".join(self._news)) if self._news else ""
+        self._news = []
+        self.say("appear", "You called, master. I never left my watch." + news,
+                 rest="idle")
         return False                         # one-shot
 
     # --- interaction ---
@@ -461,13 +467,19 @@ class Leaena(Gtk.Window):
             if pk.get("prov_fail"):
                 alarmed = True
                 parts.append(f"{len(pk['prov_fail'])} failed provenance.")
+            # Blessed updates are what "update" applies; upstream releases are
+            # only news until you promote one into its recipe (LIFECYCLE.md).
+            bl = pk.get("blessed", [])
+            if bl:
+                names = ", ".join(u["name"] for u in bl[:3])
+                parts.append(f"{len(bl)} blessed update{'s' if len(bl) != 1 else ''} "
+                             f"ready: {names}. Say update when you wish.")
+            elif not pk.get("blessed_error"):
+                parts.append("Athenadria is at its blessed release.")
             ups = pk.get("updates", [])
             if ups:
-                names = ", ".join(u["name"] for u in ups[:3])
-                parts.append(f"{len(ups)} update{'s' if len(ups) != 1 else ''} "
-                             f"available: {names}.")
-            elif not pk.get("updates_error"):
-                parts.append("Everything is up to date.")
+                parts.append(f"Upstream has moved on for {len(ups)}; that is "
+                             "yours to promote, not mine to install.")
         # Services
         if sv.get("error"):
             parts.append("I could not read the services.")
@@ -795,8 +807,11 @@ class Leaena(Gtk.Window):
                      "so I cannot change the system. The act layer must be "
                      "installed first.")
         elif not p["available"]:
-            self.say("idle", f"{name} is already current, master. There is "
-                     "nothing to update.")
+            up = p.get("upstream")
+            extra = (f" Upstream has released {up['latest']}; bless it in its "
+                     "recipe when you are ready." if up else "")
+            self.say("idle", f"{name} is at its blessed version, master. There "
+                     "is nothing to update." + extra)
         else:
             cur, new = p["available"]["current"], p["available"]["latest"]
             if p["dependents"]:
@@ -807,7 +822,7 @@ class Leaena(Gtk.Window):
                 risk = " Nothing else links against it, so it is safe."
                 pose = "idea"
             self._pending = ("upgrade", name)
-            self.say(pose, f"I can update {name} from {cur} to {new}, master.{risk} "
+            self.say(pose, f"I can update {name} from {cur} to its blessed {new}, master.{risk} "
                      "Only command me: yes to proceed, or no to leave it.")
         return False
 
@@ -895,15 +910,11 @@ class Leaena(Gtk.Window):
         threading.Thread(target=self._system_preview_worker, daemon=True).start()
 
     def _system_preview_worker(self):
-        # leaena-blessed lists packages whose recipe is ahead of what's
-        # installed -- the vetted updates. Upstream (minerva check) is NOT used.
-        try:
-            p = subprocess.run([BLESSED], capture_output=True, text=True,
-                               timeout=120)
-            names = [l.split("\t")[0] for l in p.stdout.splitlines() if "\t" in l]
-            ok = (p.returncode == 0)
-        except Exception:
-            names, ok = [], False
+        # Minerva lists the packages whose recipe is ahead of what's installed
+        # -- the vetted updates. Upstream (minerva check) is NOT used.
+        d = ask("blessed", timeout=120)
+        ok = not d.get("error")
+        names = [u["name"] for u in d.get("updates", [])] if ok else []
         GLib.idle_add(self._system_preview_done, names, ok)
 
     def _system_preview_done(self, names, ok):
@@ -990,16 +1001,71 @@ class Leaena(Gtk.Window):
     def _auto_done(self, data):
         if self.speaking or self._scanning or self._pending:
             return False                   # busy now; next interval will catch it
+        repairs = self._auto_repairs(data)
+        if repairs:
+            self._scanning = True          # mending; hold other work a moment
+            threading.Thread(target=self._autofix_worker, args=(repairs, data),
+                             daemon=True).start()
+        else:
+            self._auto_report(data, [])
+        return False
+
+    def _auto_repairs(self, data):
+        # What she mends on her own: only what Minerva marked safe_fix (missing
+        # files, recompiled bytecode, never athenadria-base) -- and not a
+        # package she already mended within REMEND_AFTER.
+        if not isinstance(data, dict) or data.get("error") or not os.path.exists(HELPER):
+            return []
+        now = time.time()
+        return [b["name"] for b in (data.get("packages") or {}).get("bad", [])
+                if b.get("safe_fix")
+                and now - self._mended.get(b["name"], 0) > REMEND_AFTER]
+
+    def _autofix_worker(self, names, data):
+        # sudo -n: the autofix verb is the one NOPASSWD rule. If it is not
+        # granted, sudo fails, no RESULT comes back, and she reports it instead.
+        fixed = []
+        for n in names:
+            try:
+                p = subprocess.run(["sudo", "-n", HELPER, "autofix", n],
+                                   capture_output=True, text=True, timeout=600)
+                out = (p.stdout or "") + (p.stderr or "")
+            except Exception:
+                out = ""
+            if any(l.startswith("RESULT OK") for l in out.splitlines()):
+                fixed.append(n)
+        GLib.idle_add(self._autofix_done, names, fixed, data)
+
+    def _autofix_done(self, tried, fixed, data):
+        self._scanning = False
+        now = time.time()
+        for n in tried:
+            self._mended[n] = now          # tried once; a failure is now yours
+        pk = dict((data.get("packages") or {}))
+        pk["bad"] = [b for b in pk.get("bad", []) if b.get("name") not in fixed]
+        self._auto_report(dict(data, packages=pk), fixed)
+        return False
+
+    def _auto_report(self, data, fixed):
+        mended = ""
+        if fixed:
+            what = ", ".join(fixed)
+            mended = (f"found {what} damaged and repaired "
+                      f"{'it' if len(fixed) == 1 else 'them'} from the cache.")
         key, alert = self._auto_alert(data)
         if alert and key != self._last_alarm:
             self._last_alarm = key         # a new problem -> say it once
             if self._hidden:               # a real problem brings her back into view
                 self._hidden = False
                 self.show(); self.present(); self._apply_input_shape()
-            self.say("alert", alert)
-        elif not alert:
+            self.say("alert", (f"I {mended} " if mended else "") + alert)
+        elif mended:
+            if self._hidden:               # good news waits; withdrawn means withdrawn
+                self._news.append(mended)
+            else:
+                self.say("greet", f"Master, I {mended} All is well.", rest="idle")
+        if not alert:
             self._last_alarm = None        # all clear -> a recurrence re-alerts
-        return False
 
     def _auto_alert(self, data):
         # (state_key, spoken_alert|None). Only GENUINE problems -- damage, a

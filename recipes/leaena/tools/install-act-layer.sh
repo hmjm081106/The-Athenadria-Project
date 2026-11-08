@@ -5,8 +5,12 @@
 #     sudo bash recipes/leaena/tools/install-act-layer.sh
 #
 # What it grants: the named user may run ONE command as root -- the helper at
-# /usr/lib/leaena/sentinel-apply -- and must type their password every time
-# (no NOPASSWD). The helper itself only accepts whitelisted, validated verbs.
+# /usr/lib/leaena/sentinel-apply -- and must type their password every time,
+# with ONE exception: `sentinel-apply autofix <pkg>` runs without a password so
+# Leaena can repair on her own. That is safe because Minerva itself, as root,
+# refuses any autofix that is not provably a repair (only missing files or
+# recompiled bytecode, never athenadria-base) -- see sentinel.repair_class.
+# The helper itself only accepts whitelisted, validated verbs.
 set -euo pipefail
 
 [ "$(id -u)" -eq 0 ] || { echo "run with sudo"; exit 1; }
@@ -19,11 +23,13 @@ install -d -m 0755 "$DEST"
 install -m 0755 -o root -g root "$SRC/sentinel-apply" "$DEST/sentinel-apply"
 install -m 0755 -o root -g root "$SRC/askpass"        "$DEST/askpass"
 
-# sudoers rule -- validate in isolation before installing, so a typo can never
-# wedge sudo. A single rule line is valid sudoers syntax for `visudo -cf`.
+# sudoers rules -- validate in isolation before installing, so a typo can never
+# wedge sudo. sudo applies the LAST matching rule, so the NOPASSWD autofix line
+# must come after the general one or the password rule would shadow it.
 RULE="$USERNAME ALL=(root) /usr/lib/leaena/sentinel-apply"
+AUTO="$USERNAME ALL=(root) NOPASSWD: /usr/lib/leaena/sentinel-apply autofix *"
 TMP="$(mktemp)"
-printf '%s\n' "$RULE" > "$TMP"
+printf '%s\n%s\n' "$RULE" "$AUTO" > "$TMP"
 visudo -cf "$TMP"
 install -m 0440 -o root -g root "$TMP" /etc/sudoers.d/leaena
 rm -f "$TMP"
@@ -32,6 +38,8 @@ echo "Act layer installed:"
 echo "  helper : $DEST/sentinel-apply   (root:root 0755)"
 echo "  askpass: $DEST/askpass"
 echo "  sudoers: /etc/sudoers.d/leaena  ->  $RULE"
+echo "                                     $AUTO"
 echo
-echo "Leaena may now apply upgrades for '$USERNAME', with the password, one"
-echo "package at a time, through the helper -- and nothing else as root."
+echo "Leaena may now apply blessed updates and repairs for '$USERNAME', with the"
+echo "password, one package at a time, through the helper -- and nothing else as"
+echo "root. Provably safe repairs (autofix) need no password."

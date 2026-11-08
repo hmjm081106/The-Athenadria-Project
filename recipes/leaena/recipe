@@ -1,6 +1,6 @@
 name=leaena
 version=1.0
-release=8
+release=9
 summary="Leaena: the visible face of Athenadria Sentinel"
 homepage=https://athenadria.local
 license="GPL-3.0"
@@ -31,10 +31,6 @@ stage() {
 
     # Summoner: an i3 keybinding runs this to call her back after "leave me".
     install -Dm755 "$_src/leaena-summon" "$STAGE/usr/local/bin/leaena-summon"
-
-    # Blessed-update query: lists recipe-vs-installed (vetted) updates, the
-    # source for "update the system" (see LIFECYCLE.md). Read-only, no root.
-    install -Dm755 "$_src/leaena-blessed" "$STAGE/usr/local/bin/leaena-blessed"
 
     for p in idle talking greet idea thinking alert stop appear leave; do
         install -Dm644 "$_src/poses/$p.png" \
