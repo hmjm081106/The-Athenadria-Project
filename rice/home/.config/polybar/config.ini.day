@@ -36,7 +36,7 @@ font-0 = "JetBrainsMono Nerd Font:size=10;2"
 font-1 = "Symbols Nerd Font:size=13;3"
 font-2 = "Noto Sans Egyptian Hieroglyphs:size=11;2"
 
-modules-left = menu sep powermenu
+modules-left = menu sep athenadria sep powermenu
 modules-center = time date
 modules-right = bluetooth sep wifi sep volume sep updates sep
 
@@ -91,6 +91,16 @@ content = "󰐥"
 content-foreground = ${colors.red}
 content-padding = 1
 click-left = setsid ~/.config/polybar/scripts/powermenu.sh &
+
+[module/athenadria]
+; Call Athenadria -- clicking summons Leaena's face (leaena-summon sends her
+; SIGUSR1; she appears if she had withdrawn). Placeholder glyph: the Eye of
+; Horus, a watcher -- to be replaced by the avatar once we wire it in.
+type = custom/text
+content = "%{T3}𓂀%{T-}"
+content-foreground = ${colors.gold-bright}
+content-padding = 1
+click-left = leaena-summon &
 
 [module/i3]
 type = internal/i3
