@@ -328,16 +328,17 @@ emit_tree() {
     while IFS= read -r path; do
         rel="${path#"$src"}"; rel="${rel#/}"
         [ -z "$rel" ] && continue
-        printf '%s/%s d 755 %s %s\n' "$dst" "$rel" "$uid" "$gid" >> "$PF"
+        # pseudo names split on spaces: escape them ("Getting Started.txt")
+        printf '%s/%s d 755 %s %s\n' "$dst" "${rel// /\\ }" "$uid" "$gid" >> "$PF"
     done < <(find "$src" -mindepth 1 -type d | sort)
     while IFS= read -r path; do
         rel="${path#"$src"}"; rel="${rel#/}"
         if [ -L "$path" ]; then
-            printf '%s/%s s 777 %s %s %s\n' "$dst" "$rel" "$uid" "$gid" \
+            printf '%s/%s s 777 %s %s %s\n' "$dst" "${rel// /\\ }" "$uid" "$gid" \
                    "$(readlink "$path")" >> "$PF"
         else
             mode=$(stat -c %a "$path")
-            printf '%s/%s f %s %s %s cat %q\n' "$dst" "$rel" "$mode" \
+            printf '%s/%s f %s %s %s cat %q\n' "$dst" "${rel// /\\ }" "$mode" \
                    "$uid" "$gid" "$path" >> "$PF"
         fi
     done < <(find "$src" -mindepth 1 \( -type f -o -type l \) | sort)
@@ -373,6 +374,11 @@ else
           var/lib/systemd/coredump \
           'etc/ssh/ssh_host_*' etc/wireguard etc/NetworkManager/system-connections \
           root/.ssh root/.gnupg 'root/.*history' \
+          'root/*' 'root/.*' .cache .ollama \
+          etc/sudoers.d/zz-npw-rule 'etc/wpa_supplicant/*.conf' \
+          etc/opt/ivpn/mutable \
+          'var/lib/bluetooth/*' 'var/lib/NetworkManager/*' \
+          var/lib/ollama/.ollama var/lib/sudo var/lib/systemd/random-seed \
           "${WORK#/}" \
         2>&1 | tail -6 | sed 's/^/  /'
     [ -f "$SQUASH" ] || die "mksquashfs produced no image"
@@ -405,7 +411,14 @@ grep -qx 'squashfs-root/etc/athenadria/live-installer' "$LIST" \
     || die "the live-installer marker is missing - the installer would not start"
 for leak in 'squashfs-root/home/athenadriauser/.ssh' \
             'squashfs-root/etc/wireguard' \
-            'squashfs-root/home/athenadriauser/.config/mozilla'; do
+            'squashfs-root/home/athenadriauser/.config/mozilla' \
+            'squashfs-root/etc/sudoers.d/zz-npw-rule' \
+            'squashfs-root/etc/wpa_supplicant/wpa_supplicant-wlp6s0.conf' \
+            'squashfs-root/etc/opt/ivpn/mutable' \
+            'squashfs-root/var/lib/NetworkManager/secret_key' \
+            'squashfs-root/var/lib/ollama/.ollama/id_ed25519' \
+            'squashfs-root/.ollama' \
+            'squashfs-root/root/.mozilla'; do
     if grep -qx "$leak" "$LIST"; then
         die "SECRET LEAKED INTO THE IMAGE: ${leak#squashfs-root}"
     fi
