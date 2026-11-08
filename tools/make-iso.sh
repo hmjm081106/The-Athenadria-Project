@@ -211,7 +211,14 @@ if [ "$SYSMAP" != "/boot/System.map-${KVER}" ]; then
     # (root-only: kptr_restrict hides addresses from users). Every uniquely
     # named text symbol must sit at the same offset from _stext in both; KASLR
     # moves the base, not the layout. One mismatch means a different build.
-    python3 -I - "$SYSMAP" <<'PY' || die "System.map does not match the running kernel"
+    # The hardening sysctl sets kptr_restrict=2, which hides addresses even
+    # from root: drop it to 1 only long enough to snapshot, then put it back.
+    mkdir -p "$WORK"
+    kr=$(cat /proc/sys/kernel/kptr_restrict)
+    echo 1 > /proc/sys/kernel/kptr_restrict
+    cat /proc/kallsyms > "$WORK/kallsyms"
+    echo "$kr" > /proc/sys/kernel/kptr_restrict
+    python3 -I - "$SYSMAP" "$WORK/kallsyms" <<'PY' || die "System.map does not match the running kernel"
 import sys
 def table(lines, cols):
     seen, dup = {}, set()
@@ -224,7 +231,7 @@ def table(lines, cols):
         seen[p[2]] = int(p[0], 16)
     return {n: a for n, a in seen.items() if n not in dup}
 m = table(open(sys.argv[1]), 3)
-k = table(open("/proc/kallsyms"), 3)       # 3 columns: built-in, not modules
+k = table(open(sys.argv[2]), 3)            # 3 columns: built-in, not modules
 if not k.get("_stext"):
     sys.exit("  /proc/kallsyms shows no addresses - run as root")
 off = k["_stext"] - m["_stext"]
@@ -233,6 +240,7 @@ bad = [n for n in common if k[n] - m[n] != off]
 print(f"  {len(common)} symbols compared, {len(bad)} at a different offset")
 sys.exit(1 if bad or len(common) < 10000 else 0)
 PY
+    rm -f "$WORK/kallsyms"
 fi
 mkdir -p "$ISODIR/LiveOS" "$ISODIR/boot/grub" "$WORK"
 
@@ -446,7 +454,11 @@ echo "  grub.cfg written, label $LABEL"
 
 step "7. the ISO"
 rm -f "$OUT"
-grub-mkrescue -o "$OUT" "$ISODIR" --volid "$LABEL" 2>&1 | sed 's/^/  /'
+# -iso-level 3: plain ISO 9660 caps a file at 4GiB and squashfs.img is ~16GB.
+# Level 3 stores it in several extents; the Linux isofs driver reads those.
+# No `--` before it: grub-mkrescue hands what follows `--` to xorriso's
+# native mode, which does not know -iso-level.
+grub-mkrescue -o "$OUT" "$ISODIR" --volid "$LABEL" -iso-level 3 2>&1 | sed 's/^/  /'
 [ -f "$OUT" ] || die "grub-mkrescue produced no ISO"
 
 step "8. verify the ISO"
