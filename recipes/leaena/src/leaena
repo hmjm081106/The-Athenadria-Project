@@ -51,7 +51,8 @@ if not os.path.isdir(PIC):
     PIC = f"{HOME}/Downloads/Leaena Phases"       # dev fallback
 POSES = {name: f"{PIC}/{name}.png" for name in
          ("idle", "talking", "greet", "idea", "thinking", "alert", "stop",
-          "appear")}   # appear: the front avatar shown when she is summoned
+          "appear",    # appear: the front avatar shown when she is summoned
+          "leave")}    # leave: her back, shown as she withdraws
 HEIGHT = 360
 
 # --- Voice (installed by the leaena-voice package) ---
@@ -120,6 +121,7 @@ class Leaena(Gtk.Window):
         self.player      = None
         self._withdraw   = False    # "leave me": hide the face once the farewell ends
         self._hidden     = False    # currently withdrawn? (she still watches)
+        self._leaving    = False    # turned away, about to hide (a summon cancels it)
         self._scanning   = False    # a Sentinel check is in flight
         self._pkgs       = set()    # installed package names, for impact queries
         self._pending    = None     # (verb, pkg) awaiting the user's yes/no
@@ -237,7 +239,8 @@ class Leaena(Gtk.Window):
     def _summon(self):
         # SIGUSR1 from the i3 keybinding: she returns to view. She never stopped
         # watching; she only withdrew her face.
-        self._hidden = False
+        self._hidden  = False
+        self._leaving = False                # called back mid-turn: stay
         self.show()
         self.present()
         self._apply_input_shape()
@@ -1066,10 +1069,20 @@ class Leaena(Gtk.Window):
         self.speaking = False
         self.set_pose(self.rest)
         if self._withdraw:
+            # She turns her back -- hold the "leave" avatar a clear beat so it
+            # is actually seen, THEN her face withdraws.
             self._withdraw = False
-            self._hidden   = True
-            self.hide()                # her face withdraws; the process watches on
+            self._leaving  = True
+            self.set_pose("leave")
+            GLib.timeout_add(1600, self._finish_withdraw)
         return False
+
+    def _finish_withdraw(self):
+        if self._leaving:              # not summoned back in the meantime
+            self._leaving = False
+            self._hidden  = True
+            self.hide()                # her face withdraws; the process watches on
+        return False                   # one-shot
 
 
 # Single instance: a second face would just stack in her corner. Hold an
