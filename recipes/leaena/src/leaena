@@ -413,7 +413,12 @@ class Leaena(Gtk.Window):
     def say(self, intro_pose, text, rest="idle"):
         # Show a pose for a beat, then speak (resting on `rest` between words).
         self.set_pose(intro_pose)
-        GLib.timeout_add(450, lambda: (self.speak(text, rest=rest), False)[1])
+        self._saying = True                # queued: speak() starts in 450ms
+        def go():
+            self._saying = False
+            self.speak(text, rest=rest)
+            return False
+        GLib.timeout_add(450, go)
 
     # --- Sentinel: engineered self-diagnosis (read-only, off the UI thread) ---
     def run_health(self):
@@ -496,7 +501,7 @@ class Leaena(Gtk.Window):
                 parts.append(f"Disk nearly full, {pct} percent.")
             else:
                 parts.append(f"Disk {pct} percent.")
-        lead = "Master, problems found. " if alarmed else ""
+        lead = "Master, there is a problem. " if alarmed else ""
         return lead + " ".join(parts), alarmed
 
     # --- Sentinel: impact / compatibility read (understand before repair) ---
@@ -998,6 +1003,8 @@ class Leaena(Gtk.Window):
         updates = [] if repairs else self._auto_updates(data)
         if repairs:
             self._scanning = True          # mending; hold other work a moment
+            if not self._hidden:
+                self.say("alert", "Master, there is a problem.", rest="idle")
             threading.Thread(target=self._autofix_worker, args=(repairs, data),
                              daemon=True).start()
         elif updates:
@@ -1104,14 +1111,23 @@ class Leaena(Gtk.Window):
             if self._hidden:               # a real problem brings her back into view
                 self._hidden = False
                 self.show(); self.present(); self._apply_input_shape()
-            self.say("alert", (f"I {mended} " if mended else "") + alert)
+            self._say_when_free("alert", (f"I {mended} " if mended else "") + alert)
         elif mended:
             if self._hidden:               # good news waits; withdrawn means withdrawn
                 self._news.append(mended)
             else:
-                self.say("greet", f"I {mended}", rest="idle")
+                self._say_when_free("greet", f"I {mended}", rest="idle")
         if not alert:
             self._last_alarm = None        # all clear -> a recurrence re-alerts
+
+    def _say_when_free(self, pose, text, rest="idle"):
+        # speak() drops a line while another is playing; a report that lands
+        # mid-sentence ("there is a problem" -> "I repaired it") waits its turn.
+        if self.speaking or getattr(self, "_saying", False):
+            GLib.timeout_add(400, lambda: self._say_when_free(pose, text, rest) or False)
+        else:
+            self.say(pose, text, rest=rest)
+        return False
 
     def _auto_alert(self, data):
         # (state_key, spoken_alert|None). Called AFTER she has acted, so it
@@ -1139,7 +1155,8 @@ class Leaena(Gtk.Window):
             problems.append(f"disk {pct} percent full")
         if not problems:
             return "clear", None
-        return "|".join(sorted(problems)), "Master, " + "; ".join(problems) + "."
+        return ("|".join(sorted(problems)),
+                "Master, there is a problem. " + "; ".join(problems) + ".")
 
     def _greet_once(self):
         self.set_pose("greet")
