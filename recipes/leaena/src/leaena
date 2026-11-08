@@ -64,7 +64,7 @@ WAV    = "/tmp/leaena-speech.wav"
 # Her name is written "Leaena" but spoken "Leayna" (the locked pronunciation).
 PRONUNCIATION = {"Leaena": "Leayna"}
 
-GREETING = "At your service, master. I am Leaena, and your system is in order."
+GREETING = "Leaena online, master. The system is in order."
 
 # She writes her pid here so an i3 keybinding can summon her (SIGUSR1) back into
 # view after "leave me". Lives in the runtime dir; cleared at logout.
@@ -256,9 +256,9 @@ class Leaena(Gtk.Window):
         return GLib.SOURCE_CONTINUE          # keep the signal handler installed
 
     def _summon_greet(self):
-        news = (" While you were away, I " + " ".join(self._news)) if self._news else ""
+        news = (" While you were away, I " + " I ".join(self._news)) if self._news else ""
         self._news = []
-        self.say("appear", "You called, master. I never left my watch." + news,
+        self.say("appear", "Yes, master." + news,
                  rest="idle")
         return False                         # one-shot
 
@@ -299,17 +299,16 @@ class Leaena(Gtk.Window):
             elif has("no", "nope", "cancel", "stop", "leave", "never") \
                     or phrase("never mind", "nevermind"):
                 self._pending = None
-                self.say("idle", "As you wish, master. I shall leave it untouched.")
+                self.say("idle", "Cancelled. Nothing was changed.")
             else:
-                self.say("thinking", "Forgive me, master. Shall I proceed? A yes, or a no?")
+                self.say("thinking", "Answer yes or no.")
             return
 
         if has("date", "day", "today"):
-            self.say("idea", "Today is " + JDate.today().format("%A %d %B %Y")
-                     + ", by the Julian calendar.")
+            self.say("idea", JDate.today().format("%A %d %B %Y") + ", Julian.")
         elif has("time"):
             now = datetime.now()
-            self.say("idea", now.strftime("The time is %-I:%M %p."))
+            self.say("idea", now.strftime("%-I:%M %p."))
         elif (has("fix", "repair", "restore", "mend")
               and self._find_pkg(t)
               and not (words & {"is", "are", "safe", "depend", "depends",
@@ -381,17 +380,15 @@ class Leaena(Gtk.Window):
               or phrase("how am i", "how's my", "how is my")):
             self.say("thinking", self._status_line())
         elif has("hello", "hi", "hey", "greetings"):
-            self.say("greet", "You called, master. It is good to see you.", rest="greet")
+            self.say("greet", "Yes, master.", rest="greet")
         elif phrase("who are you", "your name", "what are you"):
-            self.say("greet", "I am Leaena, your devoted Maidservant, master.", rest="greet")
-        elif phrase("i love you", "love you", "i love u"):
-            self.say("greet", "I adore you, master.", rest="greet")
+            self.say("greet", "Leaena, the face of the Sentinel. I watch, repair and update this system.", rest="greet")
         elif (has("goodbye", "bye", "dismiss", "leave", "hide")
               or phrase("go away", "leave me")):
             # She withdraws her face but keeps watch -- a sentinel does not quit.
             self._withdraw = True
-            self.say("stop", "As you wish, master. I withdraw, but I keep watch. "
-                     "Call, and I shall return. I will miss you.", rest="stop")
+            self.say("stop", "Withdrawing. I keep watching. Call me to return.",
+                     rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
@@ -412,10 +409,10 @@ class Leaena(Gtk.Window):
             secs = float(f.read().split()[0])
         h, m = int(secs // 3600), int((secs % 3600) // 60)
         up = (f"{h} hours and {m} minutes" if h else f"{m} minutes")
-        line = f"Your root disk is {disk} percent full. "
+        line = f"Disk {disk} percent full. "
         if mem_used is not None:
-            line += f"Memory is at {mem_used} percent. "
-        line += f"It has been in your service for {up}, master."
+            line += f"Memory {mem_used} percent used. "
+        line += f"Up {up}."
         return line
 
     def say(self, intro_pose, text, rest="idle"):
@@ -447,25 +444,22 @@ class Leaena(Gtk.Window):
         # The whole-system reading: packages, services and storage, from
         # `minerva sentinel health`. A bare transport error has only "error".
         if list(data.keys()) == ["error"]:
-            return ("Forgive me, master. I could not reach the package manager. "
-                    + data["error"]), True
+            return ("I cannot reach the package manager: " + data["error"]), True
         pk = data.get("packages", {})
         sv = data.get("services", {})
         st = data.get("storage", {})
         parts, alarmed = [], False
         # Packages: integrity, provenance, updates
         if pk.get("error"):
-            parts.append("I could not complete the integrity check.")
+            parts.append("The integrity check did not complete.")
             alarmed = True
         else:
             if pk.get("problems"):
                 alarmed = True
                 names = ", ".join(b.get("name", "?") for b in pk.get("bad", [])[:3])
-                parts.append(f"{pk['problems']} packages have integrity "
-                             f"problems: {names}.")
+                parts.append(f"{pk['problems']} damaged: {names}.")
             else:
-                parts.append(f"All {pk.get('checked', 0)} packages passed "
-                             "integrity. Nothing is damaged.")
+                parts.append(f"All {pk.get('checked', 0)} packages intact.")
             if pk.get("prov_fail"):
                 alarmed = True
                 parts.append(f"{len(pk['prov_fail'])} failed provenance.")
@@ -475,39 +469,39 @@ class Leaena(Gtk.Window):
             if bl:
                 names = ", ".join(u["name"] for u in bl[:3])
                 parts.append(f"{len(bl)} blessed update{'s' if len(bl) != 1 else ''} "
-                             f"ready: {names}. Say update when you wish.")
+                             f"pending: {names}. I will apply "
+                             f"{'them' if len(bl) != 1 else 'it'}.")
             elif pk.get("blessed_unreadable"):
                 alarmed = True
             elif not pk.get("blessed_error"):
-                parts.append("Athenadria is at its blessed release.")
+                parts.append("No updates pending.")
             if pk.get("blessed_unreadable"):
-                parts.append("I could not read the recipe for "
-                             f"{', '.join(pk['blessed_unreadable'][:3])}, so I "
-                             "could not check it for updates.")
+                parts.append("Not checked, recipe unreadable: "
+                             f"{', '.join(pk['blessed_unreadable'][:3])}.")
             ups = pk.get("updates", [])
             if ups:
-                parts.append(f"Upstream has moved on for {len(ups)}; that is "
-                             "yours to promote, not mine to install.")
+                parts.append(f"{len(ups)} newer upstream version"
+                             f"{'s' if len(ups) != 1 else ''}, not blessed.")
         # Services
         if sv.get("error"):
-            parts.append("I could not read the services.")
+            parts.append("Services unreadable.")
         else:
             failed = (sv.get("failed") or []) + (sv.get("user_failed") or [])
             if failed:
                 alarmed = True
-                parts.append(f"{len(failed)} service{'s' if len(failed) != 1 else ''} "
-                             f"failed: {', '.join(failed[:3])}.")
+                parts.append(f"Failed service{'s' if len(failed) != 1 else ''}: "
+                             f"{', '.join(failed[:3])}.")
             else:
-                parts.append("All services are healthy.")
+                parts.append("Services running.")
         # Storage
         if st.get("root_pct") is not None:
             pct = st["root_pct"]
             if pct >= 95:
                 alarmed = True
-                parts.append(f"The disk is nearly full, at {pct} percent.")
+                parts.append(f"Disk nearly full, {pct} percent.")
             else:
-                parts.append(f"The disk is {pct} percent full.")
-        lead = "Master, attend. " if alarmed else "At your command, master. "
+                parts.append(f"Disk {pct} percent.")
+        lead = "Master, problems found. " if alarmed else ""
         return lead + " ".join(parts), alarmed
 
     # --- Sentinel: impact / compatibility read (understand before repair) ---
@@ -544,20 +538,19 @@ class Leaena(Gtk.Window):
     def _impact_summary(self, data):
         name = data.get("name", "that package")
         if data.get("error"):
-            return "thinking", f"Forgive me, master. I could not analyse {name}."
+            return "thinking", f"I could not analyse {name}."
         if not data["installed"]:
-            return "thinking", f"I find no package called {name} installed, master."
+            return "thinking", f"{name} is not installed."
         deps = data["dependents"]
         if not deps:
-            return "idle", (f"{name} stands alone, master. Nothing installed "
-                            "links against it, so updating or removing it is safe.")
+            return "idle", (f"Nothing links against {name}. Updating or "
+                            "removing it is safe.")
         n = len(deps)
         shown = ", ".join(deps[:4])
         tail = "" if n <= 4 else f", and {n - 4} more"
         pose = "alert" if n >= 5 else "idle"
-        return pose, (f"Master, {n} packages link against {name}: {shown}{tail}. "
-                      "A major version change would require rebuilding them, "
-                      "which Minerva can do with cascade.")
+        return pose, (f"{n} packages link against {name}: {shown}{tail}. A "
+                      "major version change rebuilds them by cascade.")
 
     # --- Sentinel: the measured graph (deps / why / owns / orphans / stale) ---
     # Each runs its read in a worker and hands the result back via idle_add,
@@ -600,24 +593,22 @@ class Leaena(Gtk.Window):
     def _deps_summary(self, d):
         name = d.get("name", "that package")
         if d.get("error"):
-            return "thinking", f"Forgive me, master. I could not read what {name} depends on."
+            return "thinking", f"I could not read what {name} depends on."
         if not d["installed"]:
-            return "thinking", f"I find no package called {name} installed, master."
+            return "thinking", f"{name} is not installed."
         if not d["measured"]:
-            return "thinking", (f"I have not yet measured {name}, master, so I "
-                                "cannot say what it links against.")
+            return "thinking", f"{name} is not measured yet, so its links are unknown."
         if d["missing"]:
             libs = ", ".join(d["missing"][:3])
-            return "alert", (f"Master, {name} needs libraries nothing on the "
-                             f"system provides: {libs}. That is a defect.")
+            return "alert", (f"Master, {name} needs libraries nothing provides: "
+                             f"{libs}. That is a defect.")
         pkgs = d["packages"]
         if not pkgs:
-            return "idle", f"{name} links against nothing, master. It stands on its own."
+            return "idle", f"{name} links against nothing."
         n = len(pkgs)
         listed = ", ".join(pkgs)
-        return "idea", (f"This is {name}, master. It is built upon {n} "
-                        f"package{'s' if n != 1 else ''}: {listed}. Its "
-                        "dependency tree is lit before you.")
+        return "idea", (f"{name} depends on {n} package{'s' if n != 1 else ''}: "
+                        f"{listed}. Shown in the 3D view.")
 
     def run_why(self, soname):
         if self._scanning:
@@ -636,11 +627,11 @@ class Leaena(Gtk.Window):
     def _why_summary(self, w):
         so = w.get("soname", "that library")
         if w.get("error"):
-            return "thinking", f"Forgive me, master. I could not trace {so}."
+            return "thinking", f"I could not trace {so}."
         prov, load = w["providers"], w["loaders"]
         if not prov and not load:
-            return "idle", f"Nothing installed provides or loads {so}, master."
-        pose, parts = "idle", ["Master."]
+            return "idle", f"Nothing installed provides or loads {so}."
+        pose, parts = "idle", []
         parts.append(f"{so} is provided by {', '.join(prov)}." if prov
                      else f"Nothing installed provides {so}.")
         if load:
@@ -651,10 +642,10 @@ class Leaena(Gtk.Window):
                          f"{shown}{tail}.")
             if w["unresolved"]:
                 pose = "alert"
-                parts.append("Something needs it that nothing provides. "
+                parts.append("Something needs it and nothing provides it. "
                              "That is a defect.")
         else:
-            parts.append("Nothing loads it, so it may be dead weight.")
+            parts.append("Nothing loads it; it may be unused.")
         return pose, " ".join(parts)
 
     def run_owns(self, path):
@@ -673,11 +664,11 @@ class Leaena(Gtk.Window):
 
     def _owns_summary(self, o):
         if o.get("error"):
-            return "thinking", f"Forgive me, master. I could not look up {o.get('path', 'that path')}."
+            return "thinking", f"I could not look up {o.get('path', 'that path')}."
         if o["owner"]:
-            return "idea", f"That belongs to {o['owner']}, master. {o['path']}."
-        return "idle", (f"{o['path']} is owned by no package, master. It was "
-                        "generated, or put there outside Minerva.")
+            return "idea", f"{o['path']} belongs to {o['owner']}."
+        return "idle", (f"No package owns {o['path']}. It was generated, or "
+                        "placed outside Minerva.")
 
     def run_orphans(self):
         if self._scanning:
@@ -695,18 +686,16 @@ class Leaena(Gtk.Window):
 
     def _orphans_summary(self, o):
         if o["error"]:
-            return "thinking", "Forgive me, master. I could not analyse what is orphaned."
+            return "thinking", "I could not analyse orphans."
         c = o["candidates"]
         if not c:
-            return "idle", ("No library stands unused, master. Everything "
-                            "installed is linked by something, or loaded at runtime.")
+            return "idle", "No unused libraries."
         n = len(c)
         shown = ", ".join(c[:5])
         tail = "" if n <= 5 else f", and {n - 5} more"
-        return "idea", (f"Master, {n} librar{'ies' if n != 1 else 'y'} that "
-                        f"nothing links against: {shown}{tail}. These are "
-                        "candidates to remove, not a verdict. I cannot see a "
-                        "runtime load, so confirm with me before removing any.")
+        return "idea", (f"{n} librar{'ies' if n != 1 else 'y'} nothing links "
+                        f"against: {shown}{tail}. Candidates only: runtime "
+                        "loads are invisible to me, so check before removing.")
 
     def run_stale(self):
         if self._scanning:
@@ -725,15 +714,15 @@ class Leaena(Gtk.Window):
 
     def _stale_summary(self, s):
         if s["error"]:
-            return "thinking", "Forgive me, master. I could not read when packages were last built."
+            return "thinking", "I could not read build ages."
         pk = s["packages"]
         if not pk:
-            return "idle", "I have no build-age record to report, master."
+            return "idle", "No build-age records."
         oldest = pk[0]                 # minerva stale lists oldest build first
         others = ", ".join(p["name"] for p in pk[1:4])
         extra = f" Then {others}." if others else ""
-        return "idea", (f"The longest since a rebuild is {oldest['name']}, master, "
-                        f"{oldest['days']} days ago.{extra}")
+        return "idea", (f"Oldest build: {oldest['name']}, {oldest['days']} "
+                        f"days.{extra}")
 
     # --- Sentinel: expertise -- an engineered answer about the system ---
     def run_explain(self, query):
@@ -752,7 +741,7 @@ class Leaena(Gtk.Window):
         if answer:
             self.say("idea", answer)
         else:
-            self.say("thinking", "Forgive me, master. I do not yet understand.")
+            self.say("thinking", "I do not understand that yet.")
         return False
 
     # --- Sentinel: Lifeline -- what changed, and when (dated in Julian) ---
@@ -773,10 +762,10 @@ class Leaena(Gtk.Window):
 
     def _timeline_summary(self, data):
         if data["error"]:
-            return "thinking", "Forgive me, master. I could not read the change history."
+            return "thinking", "I could not read the change history."
         changes = data["changes"]
         if not changes:
-            return "idle", "I have no record of recent changes, master."
+            return "idle", "No recent changes."
         # Group consecutive changes by Julian day, keeping newest first.
         groups = []
         for c in changes:
@@ -790,7 +779,7 @@ class Leaena(Gtk.Window):
             shown = ", ".join(names[:4])
             more = "" if len(names) <= 4 else f", and {len(names) - 4} more"
             parts.append(f"On {day}: {shown}{more}.")
-        return "idea", "The most recent changes, master. " + " ".join(parts)
+        return "idea", "Recent changes. " + " ".join(parts)
 
     # --- Sentinel: act -- preview + authorize + apply + verify (gated) ---
     def request_apply(self, pkg):
@@ -807,31 +796,28 @@ class Leaena(Gtk.Window):
         self._scanning = False
         name = p.get("name", "that package")
         if p.get("error") or "name" not in p:
-            self.say("thinking", f"Forgive me, master. I could not prepare an update for {name}.")
+            self.say("thinking", f"I could not prepare an update for {name}.")
         elif not p["installed"]:
-            self.say("thinking", f"I find no package called {name} installed, master.")
+            self.say("thinking", f"{name} is not installed.")
         elif not os.path.exists(HELPER):
-            self.say("thinking", "My repair tools are not installed yet, master, "
-                     "so I cannot change the system. The act layer must be "
-                     "installed first.")
+            self.say("thinking", "The act layer is not installed, so I cannot "
+                     "change the system.")
         elif not p["available"]:
             up = p.get("upstream")
-            extra = (f" Upstream has released {up['latest']}; bless it in its "
-                     "recipe when you are ready." if up else "")
-            self.say("idle", f"{name} is at its blessed version, master. There "
-                     "is nothing to update." + extra)
+            extra = (f" Upstream has {up['latest']}, not blessed." if up else "")
+            self.say("idle", f"{name} is at its blessed version." + extra)
         else:
             cur, new = p["available"]["current"], p["available"]["latest"]
             if p["dependents"]:
-                risk = (f" {len(p['dependents'])} packages link against it and "
-                        "may need rebuilding afterward.")
+                risk = (f" {len(p['dependents'])} packages link against it; "
+                        "they rebuild with it.")
                 pose = "alert"
             else:
-                risk = " Nothing else links against it, so it is safe."
+                risk = " Nothing links against it."
                 pose = "idea"
             self._pending = ("upgrade", name)
-            self.say(pose, f"I can update {name} from {cur} to its blessed {new}, master.{risk} "
-                     "Only command me: yes to proceed, or no to leave it.")
+            self.say(pose, f"{name}: {cur} to blessed {new}.{risk} Proceed? "
+                     "Yes or no.")
         return False
 
     # --- Sentinel: repair -- detect the damage, then restore (gated) ---
@@ -848,21 +834,20 @@ class Leaena(Gtk.Window):
     def _fix_preview_done(self, pkg, d):
         self._scanning = False
         if d.get("error") or "installed" not in d:
-            self.say("thinking", f"Forgive me, master. I could not check {pkg}.")
+            self.say("thinking", f"I could not check {pkg}.")
         elif not d["installed"]:
-            self.say("thinking", f"I find no package called {pkg} installed, master.")
+            self.say("thinking", f"{pkg} is not installed.")
         elif not os.path.exists(HELPER):
-            self.say("thinking", "My repair tools are not installed yet, master, "
-                     "so I cannot change the system. The act layer must be "
-                     "installed first.")
+            self.say("thinking", "The act layer is not installed, so I cannot "
+                     "change the system.")
         elif not (d["missing"] or d["modified"]):
-            self.say("idle", f"{pkg} is intact, master. There is nothing to repair.")
+            self.say("idle", f"{pkg} is intact.")
         else:
             self._pending = ("fix", pkg)
-            self.say("alert", f"{pkg} has {d['missing']} missing and "
-                     f"{d['modified']} modified file or files, master. I can "
-                     "restore it from its cached archive. Shall I mend it? Yes "
-                     "to repair, or no to leave it.")
+            edits = (" Modified files may be your own edits."
+                     if d["modified"] else "")
+            self.say("alert", f"{pkg}: {d['missing']} missing, {d['modified']} "
+                     f"modified.{edits} Restore it from the cache? Yes or no.")
         return False
 
     def run_apply(self, verb, pkg):
@@ -871,7 +856,7 @@ class Leaena(Gtk.Window):
         self._scanning = True
         self.set_pose("thinking")
         word = "Mending" if verb == "fix" else "Updating"
-        self.speak(f"{word} {pkg} now, master. A moment, if you please.")
+        self.speak(f"{word} {pkg}.")
         threading.Thread(target=self._apply_worker, args=(verb, pkg),
                          daemon=True).start()
 
@@ -896,24 +881,22 @@ class Leaena(Gtk.Window):
         line = next((l for l in out.splitlines() if l.startswith("RESULT ")), None)
         if line is None:
             # sudo never ran the helper -- password cancelled or auth failed.
-            self.say("thinking", f"As you wish, master. The change to {pkg} was "
-                     "not authorized.")
+            self.say("thinking", f"Not authorized. {pkg} is unchanged.")
         elif line.startswith("RESULT OK"):
             # Relay the control plane's own words (upgraded / restored / ...).
             detail = line[len("RESULT OK"):].strip()
-            msg = (f"It is done, master. {pkg}: {detail}." if detail
-                   else f"It is done, master. {pkg} is taken care of.")
+            msg = (f"Done. {pkg}: {detail}." if detail else f"Done. {pkg}.")
             self.say("greet", msg, rest="idle")
         else:
             reason = line[len("RESULT FAIL"):].strip()
-            self.say("alert", f"Forgive me, master. I could not finish {pkg}. {reason}")
+            self.say("alert", f"{pkg} failed: {reason}")
         return False
 
     # --- blessed system update (recipe-vs-installed, vetted; see LIFECYCLE.md) ---
     def request_system_update(self):
         if self._updating:
-            self.say("thinking", "I am applying blessed updates now, master. I "
-                     "will tell you when it is done.")
+            self.say("thinking", "Updates are already running. I will report "
+                     "when they finish.")
             return
         if self._scanning or self._pending:
             return
@@ -934,30 +917,23 @@ class Leaena(Gtk.Window):
         self._scanning = False
         # A recipe she could not read is a package she did not check: say so,
         # and never call the system current while one is unchecked.
-        blind = (f" But I could not read the recipe for {', '.join(unreadable)}, "
-                 "so I could not check it. Restore it from the repo."
-                 if unreadable else "")
+        blind = (f" Not checked, recipe unreadable: {', '.join(unreadable)}. "
+                 "Restore it from the repo." if unreadable else "")
         if not ok:
-            self.say("thinking", "Forgive me, master. I could not read the "
-                     "blessed updates.")
+            self.say("thinking", "I could not read the blessed updates.")
         elif not names and unreadable:
-            self.say("alert", "Every package I could check is at its blessed "
-                     "version, master." + blind)
+            self.say("alert", "Everything checked is current." + blind)
         elif not names:
-            self.say("idle", "Athenadria is current and stable, master. "
-                     "There is nothing to update.")
+            self.say("idle", "Athenadria is current and stable.")
         elif not os.path.exists(HELPER):
-            self.say("thinking", f"There are {len(names)} blessed updates, "
-                     "master, but my act layer is not installed, so I cannot "
-                     "apply them.")
+            self.say("thinking", f"{len(names)} blessed updates pending, but the "
+                     "act layer is not installed.")
         else:
             lst = ", ".join(names[:5]) + ("…" if len(names) > 5 else "")
             self._pending = ("update-system", names)
             n = len(names)
-            self.say("idea", f"I can update {n} blessed package"
-                     f"{'s' if n != 1 else ''}, master: {lst}. These are "
-                     "versions you have vetted." + blind + " Shall I? Yes to "
-                     "proceed, or no to leave them.")
+            self.say("idea", f"{n} blessed update{'s' if n != 1 else ''}: "
+                     f"{lst}." + blind + " Apply now? Yes or no.")
         return False
 
     def run_system_update(self, names):
@@ -965,9 +941,8 @@ class Leaena(Gtk.Window):
             return
         self._scanning = True
         self.set_pose("thinking")
-        self.speak(f"Updating {len(names)} blessed package"
-                   f"{'s' if len(names) != 1 else ''} now, master. "
-                   "This may take a while.")
+        self.speak(f"Updating {len(names)} package"
+                   f"{'s' if len(names) != 1 else ''}. This may take a while.")
         threading.Thread(target=self._system_update_worker, args=(names,),
                          daemon=True).start()
 
@@ -992,14 +967,13 @@ class Leaena(Gtk.Window):
     def _system_update_done(self, ok, bad):
         self._scanning = False
         if bad and ok:
-            self.say("alert", f"I updated {len(ok)}, master, but {len(bad)} "
-                     f"need your hand: {', '.join(bad)}.")
+            self.say("alert", f"{len(ok)} updated. Failed, unchanged: "
+                     f"{', '.join(bad)}.")
         elif bad:
-            self.say("alert", f"Forgive me, master. {len(bad)} could not be "
-                     f"updated and need your hand: {', '.join(bad)}.")
+            self.say("alert", f"Update failed, unchanged: {', '.join(bad)}.")
         else:
-            self.say("greet", f"It is done, master. All {len(ok)} updated. "
-                     "Athenadria is current and stable.", rest="idle")
+            self.say("greet", f"Done. {len(ok)} updated. Athenadria is current.",
+                     rest="idle")
         return False
 
     # --- autonomous upkeep: she watches, and speaks up on her own ---
@@ -1034,9 +1008,8 @@ class Leaena(Gtk.Window):
             self._updating = True
             if not self._hidden:
                 n = len(updates)
-                self.say("idea", f"Master, {n} blessed update{'s have' if n != 1 else ' has'} "
-                         f"arrived: {', '.join(updates[:3])}. I am applying "
-                         f"{'them' if n != 1 else 'it'} now.", rest="idle")
+                self.say("idea", f"Applying {n} blessed update{'s' if n != 1 else ''}: "
+                         f"{', '.join(updates[:3])}.", rest="idle")
             threading.Thread(target=self._autoupdate_worker, args=(updates, data),
                              daemon=True).start()
         else:
@@ -1076,8 +1049,7 @@ class Leaena(Gtk.Window):
         did = []
         if done:
             n = len(done)
-            did.append(f"updated {', '.join(done)} to {'its' if n == 1 else 'their'} "
-                       f"blessed version{'s' if n != 1 else ''}.")
+            did.append(f"updated {', '.join(done)}.")
         self._auto_report(data, did, failed)
         return False
 
@@ -1116,8 +1088,7 @@ class Leaena(Gtk.Window):
         pk["bad"] = [b for b in pk.get("bad", []) if b.get("name") not in fixed]
         did = []
         if fixed:
-            did.append(f"found {', '.join(fixed)} damaged and repaired "
-                       f"{'it' if len(fixed) == 1 else 'them'} from the cache.")
+            did.append(f"repaired {', '.join(fixed)} from the cache.")
         self._auto_report(dict(data, packages=pk), did)
         return False
 
@@ -1128,9 +1099,8 @@ class Leaena(Gtk.Window):
         if failed_updates:
             what = ", ".join(failed_updates)
             key = f"{key}|update:{what}"
-            alert = ((alert + " ") if alert else "Forgive the interruption, master. ") + (
-                f"I could not update {what}. It is unchanged, and it needs your "
-                "hand; I will not try again today.")
+            alert = ((alert + " ") if alert else "Master, ") + (
+                f"update failed for {what}, unchanged. I will not retry today.")
         if alert and key != self._last_alarm:
             self._last_alarm = key         # a new problem -> say it once
             if self._hidden:               # a real problem brings her back into view
@@ -1141,7 +1111,7 @@ class Leaena(Gtk.Window):
             if self._hidden:               # good news waits; withdrawn means withdrawn
                 self._news.append(mended)
             else:
-                self.say("greet", f"Master, I {mended} All is well.", rest="idle")
+                self.say("greet", f"I {mended}", rest="idle")
         if not alert:
             self._last_alarm = None        # all clear -> a recurrence re-alerts
 
@@ -1157,20 +1127,20 @@ class Leaena(Gtk.Window):
         bad = [b["name"] for b in pk.get("bad", [])
                if b.get("missing") or b.get("modified")]
         if bad:
-            problems.append(f"{len(bad)} package{'s' if len(bad) != 1 else ''} "
-                            f"with integrity problems, including {bad[0]}")
+            problems.append(f"{len(bad)} damaged package{'s' if len(bad) != 1 else ''}, "
+                            f"including {bad[0]}")
         failed = (sv.get("failed") or []) + (sv.get("user_failed") or [])
         if failed:
             problems.append(f"{len(failed)} failed "
                             f"service{'s' if len(failed) != 1 else ''}")
         pct = st.get("root_pct")
         if pct is not None and pct >= 90:
-            problems.append(f"the disk {pct} percent full")
+            problems.append(f"disk {pct} percent full")
         if not problems:
             return "clear", None
         return ("|".join(sorted(problems)),
-                "Forgive the interruption, master. " + "; ".join(problems) +
-                ". Command me to look closer, or to repair.")
+                "Master, " + "; ".join(problems) + ". Ask me to check or "
+                "repair.")
 
     def _greet_once(self):
         self.set_pose("greet")
