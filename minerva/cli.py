@@ -720,7 +720,16 @@ def _add_build_commands(sub):
                     help="rebuild the whole transitive closure, not just the packages that directly load a soname this provides. Almost never wanted: icu's closure is 283 packages against 9 direct, and includes two with no recipe. The closure is verified either way.")
     ca.set_defaults(func=cmd_cascade)
 
-    u = sub.add_parser("upgrade", help="rebuild at the newest upstream version")
+    up = sub.add_parser(
+        "update", help="bring the system to its blessed release: every package "
+                       "whose recipe is ahead of what is installed (LIFECYCLE.md)")
+    up.add_argument("name", nargs="*")
+    up.add_argument("--list", action="store_true",
+                    help="show what would be updated, change nothing")
+    up.set_defaults(func=cmd_update)
+
+    u = sub.add_parser("upgrade", help="maintainer: promote the newest upstream "
+                                       "version into a recipe, rebuild and install")
     u.add_argument("name", nargs="*")
     u.add_argument("--to", help="upgrade to a specific version")
     u.add_argument("--build-only", action="store_true", help="build but do not install")
@@ -987,15 +996,15 @@ def cmd_sentinel_preview(args):
 
 
 def cmd_sentinel_apply(args):
-    """sentinel apply: upgrade a package and verify it (gated -- needs root).
+    """sentinel apply: move a package to its BLESSED version (gated -- root).
 
-    The control plane's one repair action for now, kept deliberately narrow:
-    upgrade a single named package to its newest version, then verify it landed
-    intact. Needs root; the PASSWORD gate lives in the act layer that invokes
-    this, not here. No --force -- if the upgrade would break a dependent,
-    Minerva refuses and we report it honestly. Emits a `RESULT OK/FAIL <detail>`
-    line the face parses, or --json. This is where diagnosis becomes repair,
-    inside the package manager.
+    The blessed version is the one its recipe names: vetted and committed by
+    the maintainer (LIFECYCLE.md). Never upstream -- promoting a new upstream
+    release is a deliberate recipe bump, not something the system does to
+    itself. The move is a cascade: the package and what links it are rebuilt
+    in one transaction that rolls back whole if any binary is left unable to
+    resolve. Needs root; the PASSWORD gate lives in the act layer that invokes
+    this. Emits a `RESULT OK/FAIL <detail>` line the face parses, or --json.
     """
     _need_root()
     name = args.name
@@ -1003,11 +1012,21 @@ def cmd_sentinel_apply(args):
     if not db.Database(args.root).installed(name):
         out["stage"], out["detail"] = "check", "not installed"
         return _apply_report(args, out)
+    rows = update.blessed(args.root, [name])
+    if not rows:
+        out["ok"], out["stage"] = True, "check"
+        out["detail"] = "already at its blessed version"
+        return _apply_report(args, out)
+    _, current, target = rows[0]
+    quiet = getattr(args, "json", False)
     try:
-        update.upgrade(name, None, root=args.root, install=True)
-    except (RecipeError, TransactionError, ValueError, OSError) as exc:
-        det = str(exc) or "upgrade failed"
-        out["stage"], out["detail"] = "upgrade", det.splitlines()[-1][:200]
+        cascade.run(name, root=args.root,
+                    say=(lambda m: None) if quiet else print)
+    except (cascade.CascadeError, RecipeError, TransactionError,
+            ValueError, OSError) as exc:
+        # cascade has already rolled the system back to `current`.
+        det = str(exc) or "update failed"
+        out["stage"], out["detail"] = "update", det.splitlines()[-1][:200]
         return _apply_report(args, out)
     try:
         missing, changed, *_ = transaction.verify(args.root, name)
@@ -1017,10 +1036,60 @@ def cmd_sentinel_apply(args):
     if missing or changed:
         out["stage"] = "verify"
         out["detail"] = (f"{len(missing)} missing, {len(changed)} modified "
-                         "after upgrade")
+                         "after update")
         return _apply_report(args, out)
-    out["ok"], out["detail"] = True, "upgraded and verified"
+    out["ok"] = True
+    out["detail"] = f"updated {current} to its blessed {target}, verified"
     return _apply_report(args, out)
+
+
+def cmd_sentinel_blessed(args):
+    """sentinel blessed: the vetted updates "update" would apply (read-only)."""
+    d = sentinelmod.blessed(args.root)
+    if args.json:
+        print(json.dumps(d))
+        return 1 if d["error"] else 0
+    if d["error"]:
+        print(f"blessed: {d['error']}"); return 1
+    if not d["updates"]:
+        print("Athenadria is current and stable: every package is at its "
+              "blessed version")
+        return 0
+    for u in d["updates"]:
+        print(f"{u['name']}  {u['current']}  ->  {u['blessed']}")
+    return 0
+
+
+def cmd_update(args):
+    """update: bring the system to its blessed release (LIFECYCLE.md).
+
+    Applies every package whose recipe is ahead of what is installed, each as
+    an atomic cascade. This is Athenadria's system update; it never reaches
+    for upstream. `upgrade` is the maintainer's tool for promoting upstream
+    into a recipe; this is what everyone else runs.
+    """
+    rows = update.blessed(args.root, args.name or None)
+    if not rows:
+        print("Athenadria is current and stable: every package is at its "
+              "blessed version")
+        return 0
+    for name, current, target in rows:
+        print(f"{name}  {current}  ->  {target}")
+    if args.list:
+        return 0
+    _need_root()
+    failed = []
+    for name, current, target in rows:
+        try:
+            cascade.run(name, root=args.root)
+        except (cascade.CascadeError, RecipeError, TransactionError,
+                ValueError, OSError) as exc:
+            failed.append(name)
+            print(f"{name}: {exc} (rolled back to {current})")
+    if failed:
+        sys.exit(f"minerva: {len(failed)} update(s) failed: {' '.join(failed)}")
+    print(f"{len(rows)} package(s) at their blessed version")
+    return 0
 
 
 def _apply_report(args, out):
@@ -1059,6 +1128,23 @@ def cmd_sentinel_fix(args):
     cached it says so rather than guessing. `RESULT OK/FAIL`, or --json (which
     also carries the before/after damage counts).
     """
+    return _restore(args, auto=False)
+
+
+def cmd_sentinel_autofix(args):
+    """sentinel autofix: `fix`, but only when the repair is PROVABLY safe.
+
+    The one action the act layer may run without a password, so the safety
+    rule is enforced HERE, as root, and never trusted from the caller:
+    `sentinel.repair_class` must call the damage safe (only missing files or
+    recompiled bytecode, and never athenadria-base). Anything else is refused
+    with the reason, and Sentinel asks the owner instead.
+    """
+    return _restore(args, auto=True)
+
+
+def _restore(args, auto):
+    """Shared body of fix/autofix: verify, (gate), restore, re-verify."""
     _need_root()
     name = args.name
     out = {"name": name, "ok": False, "stage": None, "detail": "",
@@ -1078,6 +1164,11 @@ def cmd_sentinel_fix(args):
         out["ok"], out["stage"] = True, "check"
         out["detail"] = "already intact; nothing to fix"
         return _apply_report(args, out)
+    if auto:
+        safe, why = sentinelmod.repair_class(name, missing, changed)
+        if not safe:
+            out["stage"], out["detail"] = "refused", f"not safe unattended: {why}"
+            return _apply_report(args, out)
 
     archive = _cached_archive(name, entry.fullversion)
     if archive is None:
@@ -1187,8 +1278,13 @@ def _add_sentinel_commands(sub):
 
     # The one mutating command: diagnosis becoming repair. Gated by needing
     # root; the password prompt lives in the act layer that invokes it.
+    bl = sensub.add_parser(
+        "blessed", help="the vetted updates `update` would apply (read-only)")
+    bl.add_argument("--json", action="store_true")
+    bl.set_defaults(func=cmd_sentinel_blessed)
+
     ap = sensub.add_parser(
-        "apply", help="upgrade a package and verify it (needs root)")
+        "apply", help="move a package to its blessed version and verify (needs root)")
     ap.add_argument("name")
     ap.add_argument("--json", action="store_true")
     ap.set_defaults(func=cmd_sentinel_apply)
@@ -1198,6 +1294,13 @@ def _add_sentinel_commands(sub):
     fx.add_argument("name")
     fx.add_argument("--json", action="store_true")
     fx.set_defaults(func=cmd_sentinel_fix)
+
+    af = sensub.add_parser(
+        "autofix", help="fix, only if the damage is provably safe to repair "
+                        "unattended (needs root)")
+    af.add_argument("name")
+    af.add_argument("--json", action="store_true")
+    af.set_defaults(func=cmd_sentinel_autofix)
 
 
 def _add_inspect_commands(sub):

@@ -27,19 +27,80 @@ from . import db, graph, knowledge, transaction, update, provenance
 from .transaction import TransactionError
 
 
+# Never repaired without the owner, whatever the damage looks like. Restoring
+# athenadria-base from its cached archive reverts the live package manager --
+# including this file -- to whatever was exported last (2026-11-07: the cached
+# base predated Sentinel, so a "repair" would have deleted Sentinel itself).
+NEVER_AUTOFIX = frozenset({"athenadria-base"})
+
+
+def _pyc_source(path):
+    """The .py a __pycache__ .pyc was compiled from, or None if not a pyc.
+
+    /usr/lib/x/__pycache__/mod.cpython-314.pyc       -> /usr/lib/x/mod.py
+    /usr/lib/x/__pycache__/mod.cpython-314.opt-1.pyc -> /usr/lib/x/mod.py
+    """
+    head, tail = os.path.split(path)
+    if os.path.basename(head) != "__pycache__" or not tail.endswith(".pyc"):
+        return None
+    return os.path.join(os.path.dirname(head), tail.split(".", 1)[0] + ".py")
+
+
+def repair_class(name, missing, changed):
+    """Is restoring `name` from its cache PROVABLY a repair? -> (safe, why).
+
+    Safe only when every damaged path is one of:
+      * missing -- a file that is gone is damage, never an intended change;
+      * a .pyc whose source .py is intact -- bytecode is derived, and the
+        archive restores the .py and .pyc as the matched pair.
+    Any other modified file may be an edit the owner meant (a deploy, a hand
+    fix), so it is NOT safe: Sentinel asks. NEVER_AUTOFIX is refused outright.
+    This is the gate for unattended repair; the root side re-checks it.
+    """
+    if name in NEVER_AUTOFIX:
+        return False, f"{name} is never repaired without you"
+    if not missing and not changed:
+        return False, "nothing is damaged"
+    damaged = set(missing) | set(changed)
+    for path in changed:
+        src = _pyc_source(path)
+        if src is None:
+            return False, f"{path} was modified, which may be intended"
+        if src in damaged:
+            return False, f"{path} changed along with its source"
+    return True, (f"{len(missing)} missing, {len(changed)} recompiled bytecode")
+
+
+def blessed(root="/"):
+    """Blessed updates (recipe ahead of installed), for the face.
+
+    Returns {updates:[{name, current, blessed}], error}. See update.blessed.
+    """
+    result = {"updates": [], "error": None}
+    try:
+        result["updates"] = [{"name": n, "current": c, "blessed": b}
+                             for n, c, b in update.blessed(root)]
+    except Exception as exc:                              # noqa: BLE001
+        result["error"] = str(exc)
+    return result
+
+
 def packages(root="/", quick=False):
     """The package domain: integrity, provenance and available updates.
 
     Integrity and provenance are exactly what `minerva verify` reports, read
     the same way (`transaction.verify` + `provenance.verify_installed`) so the
-    two can never disagree. `updates` reflects the last `minerva check`; it is
-    not a live network probe, so it is honest about what is known, not current.
+    two can never disagree. `blessed` is what "update" will apply: recipes
+    ahead of the system (see LIFECYCLE.md). `updates` is UPSTREAM, from the
+    last `minerva check` -- informational only, never applied automatically.
 
-    Returns {checked, problems, bad:[{name, missing, modified} | {name, error}],
-    prov_fail:[{name, detail}], updates:[{name, current, latest}], error}.
+    Returns {checked, problems, bad:[{name, missing, modified, safe_fix, why}
+    | {name, error}], prov_fail:[{name, detail}], blessed:[{name, current,
+    blessed}], updates:[{name, current, latest}], error}.
     """
     result = {"checked": 0, "problems": 0, "bad": [], "prov_fail": [],
-              "updates": [], "integrity_checked": not quick, "error": None}
+              "blessed": [], "updates": [], "integrity_checked": not quick,
+              "error": None}
     try:
         database = db.Database(root)
         names = list(database.names())
@@ -62,9 +123,11 @@ def packages(root="/", quick=False):
         result["checked"] += 1
         if missing or changed:
             result["problems"] += 1
+            safe, why = repair_class(name, missing, changed)
             result["bad"].append({"name": name,
                                   "missing": len(missing),
-                                  "modified": len(changed)})
+                                  "modified": len(changed),
+                                  "safe_fix": safe, "why": why})
         try:
             pstatus, pdetail = provenance.verify_installed(
                 os.path.join(database.path, name))
@@ -73,6 +136,10 @@ def packages(root="/", quick=False):
         except Exception:                                 # noqa: BLE001
             pass          # provenance is additive; its absence is not a fault
 
+    try:
+        result["blessed"] = blessed(root)["updates"]
+    except Exception as exc:                              # noqa: BLE001
+        result["blessed_error"] = str(exc)
     try:
         rows = update.outdated(root)
         result["updates"] = [{"name": n, "current": c, "latest": l}
@@ -373,22 +440,22 @@ def upgrade_preview(name, root="/"):
     """Everything needed to propose (not perform) an upgrade of `name`.
 
     Returns {name, installed, dependents:[...], available:{current,latest}|None,
-    error}. Read-only -- the preview the act layer shows before it asks for a
-    password. `available` is None when nothing newer is known.
+    upstream:{current,latest}|None, error}. Read-only -- the preview the act
+    layer shows before it asks for a password. `available` is the BLESSED
+    version (the recipe's), the only one `sentinel apply` will install; None
+    when the package is already at it. `upstream` is informational.
     """
     imp = impact(name, root)
     result = {"name": name, "installed": imp["installed"],
               "dependents": imp["dependents"], "available": None,
-              "error": imp["error"]}
+              "upstream": None, "error": imp["error"]}
     if imp["error"] or not imp["installed"]:
         return result
     try:
-        rows = update.outdated(root, name)
+        for n, cur, bl in update.blessed(root, [name]):
+            result["available"] = {"current": cur, "latest": bl}
+        for n, cur, latest in update.outdated(root, [name]):
+            result["upstream"] = {"current": cur, "latest": latest}
     except Exception as exc:                              # noqa: BLE001
         result["error"] = str(exc)
-        return result
-    for n, cur, latest in rows:
-        if n == name:
-            result["available"] = {"current": cur, "latest": latest}
-            break
     return result

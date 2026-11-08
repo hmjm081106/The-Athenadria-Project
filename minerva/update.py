@@ -155,6 +155,37 @@ def outdated(root="/", names=None):
     return rows
 
 
+def blessed(root="/", names=None):
+    """Installed packages whose RECIPE is ahead of what is installed.
+
+    This is Athenadria's update source (see LIFECYCLE.md). A recipe's committed
+    version-release is the vetted, known-good release; nothing reaches it
+    except by a maintainer bumping, testing and committing the recipe. So these
+    are safe by construction, unlike `outdated`, which is only what upstream
+    has published and is informational.
+
+    Returns a list of (name, installed, blessed) as full version-releases.
+    Packages with no recipe (athenadria-base, adopted ones) are never listed:
+    there is nothing vetted to move them to.
+    """
+    database = db.Database(root)
+    rows = []
+    for name, path in recipe_paths(root, names).items():
+        entry = database.get(name)
+        if entry is None:
+            continue
+        try:
+            recipe = Recipe(path)
+        except (RecipeError, OSError, ValueError):
+            continue
+        iv, ir = entry.version, str(entry.release)
+        rv, rr = recipe.version, str(recipe.release)
+        if vers.newer(rv, iv) or (rv == iv and ir.isdigit() and rr.isdigit()
+                                  and int(rr) > int(ir)):
+            rows.append((name, f"{iv}-{ir}", f"{rv}-{rr}"))
+    return rows
+
+
 # -- recipe rewriting -------------------------------------------------------
 
 _VERSION_LINE = re.compile(r"^(\s*version=).*$", re.MULTILINE)

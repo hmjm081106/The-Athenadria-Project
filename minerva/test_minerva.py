@@ -31,7 +31,7 @@ import textwrap
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from minerva import build as buildmod          # noqa: E402
 from minerva import cli                         # noqa: E402
-from minerva import diagnose, pkg, version     # noqa: E402
+from minerva import diagnose, pkg, update, version  # noqa: E402
 from minerva import sentinel                    # noqa: E402
 from minerva.recipe import Recipe, RecipeError, PHASES, _MINERVA_HELPERS  # noqa: E402
 
@@ -417,46 +417,128 @@ check("whole() aggregates packages, services and storage",
       _w == {"packages": "P", "services": "S", "storage": "T"},
       f"got {_w}")
 
-# sentinel apply is the one MUTATING command -- diagnosis becoming repair. The
-# upgrade and verify are mocked so the test never touches the real system; what
-# is checked is the gate logic and the OK/FAIL outcome the face depends on.
+# sentinel apply is the one MUTATING command -- diagnosis becoming repair. It
+# moves a package to its BLESSED version (the recipe's) through a cascade, and
+# never consults upstream. blessed, cascade and verify are mocked so the test
+# never touches the real system; what is checked is the gate logic, the OK/FAIL
+# outcome the face depends on, and that upstream is never reached for.
 _calls = []
 class _ApplyDB:
     def __init__(self, root): pass
     def installed(self, n):
         return n != "ghost"
 
-_orig = (cli._need_root, cli.db.Database, cli.update.upgrade, cli.transaction.verify)
+def _no_upstream(*a, **k):
+    raise AssertionError("sentinel apply reached for upstream")
+
+_orig = (cli._need_root, cli.db.Database, cli.update.blessed, cli.update.upgrade,
+         cli.cascade.run, cli.transaction.verify)
 cli._need_root = lambda: None
 cli.db.Database = lambda root: _ApplyDB(root)
+cli.update.upgrade = _no_upstream
+_BEHIND = lambda root, names=None: [(names[0], "1.0-1", "1.0-2")]
 try:
     def _ns(name):
-        return argparse.Namespace(name=name, root="/", json=False)
+        return argparse.Namespace(name=name, root="/", json=True)
 
-    cli.update.upgrade = lambda name, to, root=None, install=True: _calls.append(name)
+    cli.update.blessed = _BEHIND
+    cli.cascade.run = lambda name, **k: _calls.append(name)
     cli.transaction.verify = lambda root, name: ([], [], [], [], [])
     rc_ok = cli.cmd_sentinel_apply(_ns("rsync"))
+    ok_calls = list(_calls)
 
-    cli.update.upgrade = lambda *a, **k: (_ for _ in ()).throw(
-        cli.TransactionError("would break 3 dependents"))
+    _calls.clear()
+    cli.update.blessed = lambda root, names=None: []
+    rc_current = cli.cmd_sentinel_apply(_ns("rsync"))
+    current_calls = list(_calls)
+
+    cli.update.blessed = _BEHIND
+    cli.cascade.run = lambda *a, **k: (_ for _ in ()).throw(
+        cli.cascade.CascadeError("upgrade leaves unresolved sonames"))
     rc_upfail = cli.cmd_sentinel_apply(_ns("rsync"))
 
-    cli.update.upgrade = lambda *a, **k: None
+    cli.cascade.run = lambda *a, **k: None
     cli.transaction.verify = lambda root, name: (["/usr/bin/x"], [], [], [], [])
     rc_badverify = cli.cmd_sentinel_apply(_ns("rsync"))
 
     _calls.clear()
-    cli.update.upgrade = lambda name, *a, **k: _calls.append(name)
+    cli.cascade.run = lambda name, **k: _calls.append(name)
     rc_ghost = cli.cmd_sentinel_apply(_ns("ghost"))
 finally:
-    cli._need_root, cli.db.Database, cli.update.upgrade, cli.transaction.verify = _orig
+    (cli._need_root, cli.db.Database, cli.update.blessed, cli.update.upgrade,
+     cli.cascade.run, cli.transaction.verify) = _orig
 
-check("sentinel apply returns 0 when upgrade and verify are clean", rc_ok == 0)
-check("sentinel apply returns 1 when the upgrade refuses/raises", rc_upfail == 1)
-check("sentinel apply returns 1 when verify finds damage after upgrade",
+check("sentinel apply cascades a package behind its recipe and verifies it",
+      rc_ok == 0 and ok_calls == ["rsync"])
+check("sentinel apply does nothing to a package already at its blessed version",
+      rc_current == 0 and current_calls == [])
+check("sentinel apply returns 1 when the cascade refuses/rolls back", rc_upfail == 1)
+check("sentinel apply returns 1 when verify finds damage after the update",
       rc_badverify == 1)
-check("sentinel apply refuses an uninstalled package WITHOUT upgrading",
+check("sentinel apply refuses an uninstalled package WITHOUT building",
       rc_ghost == 1 and _calls == [])
+
+# update.blessed is the release model itself: recipe ahead of installed, and
+# nothing else. Built against a throwaway root with a real store and db.
+with tempfile.TemporaryDirectory() as _broot:
+    _store = os.path.join(_broot, update.RECIPES.lstrip("/"))
+    def _rec(name, ver, rel):
+        os.makedirs(os.path.join(_store, name), exist_ok=True)
+        with open(os.path.join(_store, name, "recipe"), "w") as f:
+            f.write(f"name={name}\nversion={ver}\nrelease={rel}\n"
+                    "build() { :; }\nstage() { :; }\n")
+    class _BEntry:
+        def __init__(self, v, r): self.version, self.release = v, r
+    class _BDB:
+        _inst = {"ahead-rel": ("1.0", "1"), "ahead-ver": ("1.0", "3"),
+                 "same": ("2.0", "1"), "older-recipe": ("3.0", "2"),
+                 "no-recipe": ("1.0", "1")}
+        def __init__(self, root): pass
+        def get(self, n):
+            v = self._inst.get(n)
+            return _BEntry(*v) if v else None
+    _rec("ahead-rel", "1.0", "2"); _rec("ahead-ver", "1.1", "1")
+    _rec("same", "2.0", "1"); _rec("older-recipe", "2.9", "5")
+    _rec("not-installed", "9.9", "1")
+    _bdb_orig = update.db.Database
+    update.db.Database = _BDB
+    try:
+        _brows = update.blessed(_broot)
+    finally:
+        update.db.Database = _bdb_orig
+check("blessed lists exactly the installed packages whose recipe is ahead",
+      _brows == [("ahead-rel", "1.0-1", "1.0-2"), ("ahead-ver", "1.0-3", "1.1-1")],
+      f"got {_brows}")
+
+# The auto-repair gate. repair_class decides what Sentinel may restore WITHOUT
+# asking, so it is proven on the cases that matter -- including the two that
+# must be refused however the damage looks.
+_P = "/usr/lib/python3.14/site-packages/foo"
+_cases = {
+    "missing only -> safe":
+        (sentinel.repair_class("htop", ["/usr/bin/htop"], []), True),
+    "recompiled pyc, source intact -> safe":
+        (sentinel.repair_class("foo", [], [f"{_P}/__pycache__/m.cpython-314.pyc"]), True),
+    "opt pyc, source intact -> safe":
+        (sentinel.repair_class("foo", [], [f"{_P}/__pycache__/m.cpython-314.opt-1.pyc"]), True),
+    "modified file -> ask":
+        (sentinel.repair_class("htop", [], ["/usr/bin/htop"]), False),
+    "missing + modified -> ask":
+        (sentinel.repair_class("htop", ["/usr/share/a"], ["/usr/bin/htop"]), False),
+    "pyc changed WITH its source -> ask":
+        (sentinel.repair_class("foo", [], [f"{_P}/m.py", f"{_P}/__pycache__/m.cpython-314.pyc"]), False),
+    "pyc whose source is missing -> ask":
+        (sentinel.repair_class("foo", [f"{_P}/m.py"], [f"{_P}/__pycache__/m.cpython-314.pyc"]), False),
+    "athenadria-base, missing only -> REFUSED":
+        (sentinel.repair_class("athenadria-base", ["/usr/bin/x"], []), False),
+    "a .pyc outside __pycache__ -> ask":
+        (sentinel.repair_class("foo", [], [f"{_P}/m.pyc"]), False),
+    "nothing damaged -> nothing to do":
+        (sentinel.repair_class("htop", [], []), False),
+}
+_bad_cases = [k for k, ((safe, _why), want) in _cases.items() if safe is not want]
+check("repair_class: auto-repair only provable damage, never athenadria-base",
+      not _bad_cases, str(_bad_cases))
 
 # sentinel fix is the self-repair: restore a damaged package from its cached
 # archive. Mocked end to end -- verify, the archive lookup, and the reinstall --
@@ -516,6 +598,50 @@ check("sentinel fix refuses honestly when no archive is cached", _noarch)
 check("sentinel fix reports FAIL when damage remains after restore", _still)
 check("sentinel fix refuses an uninstalled package", _ghost)
 
+# sentinel autofix is the one action the act layer runs WITHOUT a password, so
+# it must enforce repair_class itself, as root, whatever the caller believed.
+_af_orig = (cli._need_root, cli.db.Database, cli.transaction.verify,
+            cli.transaction.Transaction, cli._cached_archive)
+cli._need_root = lambda: None
+cli.db.Database = lambda root: _FixDB(root)
+cli.transaction.Transaction = lambda root: _FixTx(root)
+cli._cached_archive = lambda n, v: "/cache/x.mnv.zst"
+try:
+    def _afns(name):
+        return argparse.Namespace(name=name, root="/", json=True)
+
+    _restored.clear(); _seq = [_DAMAGED, _CLEAN]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    _af_missing = (cli.cmd_sentinel_autofix(_afns("htop")) == 0
+                   and len(_restored) == 1)
+
+    _restored.clear(); _seq = [([], ["/usr/bin/htop"], [], [], [])]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    _af_modified = (cli.cmd_sentinel_autofix(_afns("htop")) == 1
+                    and _restored == [])
+
+    _restored.clear(); _seq = [_DAMAGED]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    _af_base = (cli.cmd_sentinel_autofix(_afns("athenadria-base")) == 1
+                and _restored == [])
+
+    # fix (the owner's, password-gated) still restores a modified file
+    _restored.clear(); _seq = [([], ["/usr/bin/htop"], [], [], []), _CLEAN]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    _fix_modified = (cli.cmd_sentinel_fix(_afns("htop")) == 0
+                     and len(_restored) == 1)
+finally:
+    (cli._need_root, cli.db.Database, cli.transaction.verify,
+     cli.transaction.Transaction, cli._cached_archive) = _af_orig
+
+check("sentinel autofix restores missing-file damage unattended", _af_missing)
+check("sentinel autofix REFUSES a modified file (that is the owner's call)",
+      _af_modified)
+check("sentinel autofix REFUSES athenadria-base, even for missing files",
+      _af_base)
+check("sentinel fix (owner-authorized) still restores a modified file",
+      _fix_modified)
+
 # Every sentinel subcommand stays wired to its handler. Guards against one
 # being dropped from the group, or losing its `func`, in a future edit -- the
 # --json output of these is the contract the face depends on.
@@ -534,6 +660,10 @@ _wired = {
     ("sentinel", "preview", "x"):      cli.cmd_sentinel_preview,
     ("sentinel", "apply", "x"):        cli.cmd_sentinel_apply,
     ("sentinel", "fix", "x"):          cli.cmd_sentinel_fix,
+    ("sentinel", "autofix", "x"):      cli.cmd_sentinel_autofix,
+    ("sentinel", "blessed"):           cli.cmd_sentinel_blessed,
+    ("update",):                       cli.cmd_update,
+    ("update", "--list"):              cli.cmd_update,
 }
 _wrong = []
 for _argv, _fn in _wired.items():

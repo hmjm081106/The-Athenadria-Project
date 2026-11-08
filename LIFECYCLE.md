@@ -25,8 +25,20 @@ contract: what Minerva would build is what the maintainer has approved.
 - **"Update the system" applies BLESSED updates only** — packages whose recipe
   version-release is newer than what is installed. These are versions the
   maintainer already vetted and committed, so they are safe by construction.
-  The build primitive is `minerva cascade <pkg>` (rebuild at the *recipe*
-  version), **not** `minerva upgrade` (which chases upstream).
+  This is built into Minerva, so it holds system-wide, not just in Leaena:
+
+  | command | does |
+  |---|---|
+  | `minerva update` | apply every blessed update (`--list` to only show them) |
+  | `minerva sentinel blessed` | the same list, for Leaena (`--json`) |
+  | `minerva sentinel apply <pkg>` | one package to its blessed version |
+
+  Each update is a `minerva cascade`: the package and everything that links it
+  are rebuilt at the *recipe* version in one transaction, which rolls back
+  whole if any binary is left unable to resolve.
+- **`minerva upgrade` is the maintainer's promotion tool**, not an update: it
+  bumps a recipe to the newest upstream and builds it. Nothing on the system
+  calls it on its own.
 - Most of the time there are **zero** blessed updates — the system is already at
   its baseline, and "update" simply reports *"current and stable."* That is the
   intended, boring, unbreakable state.
