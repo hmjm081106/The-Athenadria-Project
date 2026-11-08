@@ -24,12 +24,20 @@ install -m 0755 -o root -g root "$SRC/sentinel-apply" "$DEST/sentinel-apply"
 install -m 0755 -o root -g root "$SRC/askpass"        "$DEST/askpass"
 
 # sudoers rules -- validate in isolation before installing, so a typo can never
-# wedge sudo. sudo applies the LAST matching rule, so the NOPASSWD autofix line
-# must come after the general one or the password rule would shadow it.
+# wedge sudo. sudo applies the LAST matching rule, and /etc/sudoers commonly
+# grants %wheel ALL *after* its @includedir, which out-ranks any NOPASSWD here
+# (2026-11-08: autofix still asked for a password). A command-specific
+# Defaults is applied to the command whichever rule grants it, so the autofix
+# exemption holds regardless of order. The rule line keeps it explicit.
 RULE="$USERNAME ALL=(root) /usr/lib/leaena/sentinel-apply"
-AUTO="$USERNAME ALL=(root) NOPASSWD: /usr/lib/leaena/sentinel-apply autofix *"
+AUTO="$USERNAME ALL=(root) NOPASSWD: LEAENA_AUTOFIX"
 TMP="$(mktemp)"
-printf '%s\n%s\n' "$RULE" "$AUTO" > "$TMP"
+cat > "$TMP" <<SUDOERS
+Cmnd_Alias LEAENA_AUTOFIX = /usr/lib/leaena/sentinel-apply autofix *
+$RULE
+$AUTO
+Defaults!LEAENA_AUTOFIX !authenticate
+SUDOERS
 visudo -cf "$TMP"
 install -m 0440 -o root -g root "$TMP" /etc/sudoers.d/leaena
 rm -f "$TMP"

@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Click handler for the 󰚰 module: list what upstream has released since we
-# built, and upgrade on request.
+# Click handler for the 󰚰 module: Athenadria's system update (LIFECYCLE.md).
 #
-# Upgrading is a source rebuild through Minerva, so it runs in a terminal where
-# the build output is visible and sudo can ask for the password. Nothing is
-# upgraded without picking it here first.
+# Offers only BLESSED updates -- versions a recipe already names, vetted and
+# committed -- and applies them with `minerva update`, each as an atomic
+# cascade. Upstream releases are listed for information and cannot be
+# installed from here: adopting one is a deliberate recipe bump (`minerva
+# upgrade` is that maintainer tool), never a click on the bar.
+#
+# Updating rebuilds from source, so it runs in a terminal where the build
+# output is visible and sudo can ask for the password.
 ROFI_CFG="$HOME/.config/rofi/config.rasi"
 rofi_menu() { rofi -dmenu -i -theme "$ROFI_CFG" -p "$1"; }
-STATUS=/var/cache/minerva/status
+STATUS=/var/cache/minerva/status          # last `minerva check` (upstream)
 TERMINAL=alacritty
 
 in_terminal() {
@@ -15,30 +19,41 @@ in_terminal() {
     setsid "$TERMINAL" -e bash -c "$1; echo; read -rp 'Press Enter to close'" &
 }
 
-if [ ! -r "$STATUS" ]; then
-    notify-send "Updates" "No check has run yet - minerva-check.timer runs daily" 2>/dev/null
-    exit 0
-fi
+json=$(timeout 30 minerva sentinel blessed --json 2>/dev/null)
+mapfile -t rows < <(python3 -c '
+import json, sys
+for u in json.loads(sys.argv[1]).get("updates", []):
+    print("󰚰  %s   %s  →  %s" % (u["name"], u["current"], u["blessed"]))
+' "$json" 2>/dev/null)
 
-checked=$(date -r "$STATUS" '+%a %d %b %H:%M')
-mapfile -t rows < <(tail -n +2 "$STATUS" | awk -F'\t' 'NF == 3 {printf "󰚰  %s   %s  →  %s\n", $1, $2, $3}')
+# Upstream, for information only.
+news=()
+if [ -r "$STATUS" ]; then
+    mapfile -t news < <(tail -n +2 "$STATUS" | awk -F'\t' \
+        'NF == 3 {printf "   upstream: %s %s → %s (not blessed)\n", $1, $2, $3}')
+fi
 
 if [ "${#rows[@]}" -eq 0 ]; then
-    printf 'Everything is current\n' | rofi_menu "Checked $checked" >/dev/null
+    printf '%s\n' "Athenadria is current and stable" "${news[@]}" \
+        | rofi_menu "Blessed updates" >/dev/null
     exit 0
 fi
 
-choice=$(printf '%s\n' "󰑓  Upgrade all (${#rows[@]})" "${rows[@]}" | rofi_menu "Checked $checked")
+choice=$(printf '%s\n' "󰑓  Update all (${#rows[@]})" "${rows[@]}" "${news[@]}" \
+         | rofi_menu "Blessed updates")
 [ -n "$choice" ] || exit 0
 
 case "$choice" in
-    *"Upgrade all"*)
-        confirm=$(printf 'No\nYes\n' | rofi_menu "Rebuild all ${#rows[@]} packages from source?")
-        [ "$confirm" = "Yes" ] && in_terminal "sudo minerva upgrade"
+    *"Update all"*)
+        confirm=$(printf 'No\nYes\n' | rofi_menu "Apply all ${#rows[@]} blessed updates?")
+        [ "$confirm" = "Yes" ] && in_terminal "sudo minerva update"
+        ;;
+    *upstream:*)
+        exit 0                                # information, not an action
         ;;
     *)
         name=$(printf '%s' "$choice" | awk '{print $2}')
-        confirm=$(printf 'No\nYes\n' | rofi_menu "Upgrade $name?")
-        [ "$confirm" = "Yes" ] && in_terminal "sudo minerva upgrade $name"
+        confirm=$(printf 'No\nYes\n' | rofi_menu "Update $name to its blessed version?")
+        [ "$confirm" = "Yes" ] && in_terminal "sudo minerva update $name"
         ;;
 esac
