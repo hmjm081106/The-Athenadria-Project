@@ -34,41 +34,32 @@ from .transaction import TransactionError
 NEVER_AUTOFIX = frozenset({"athenadria-base"})
 
 
-def _pyc_source(path):
-    """The .py a __pycache__ .pyc was compiled from, or None if not a pyc.
-
-    /usr/lib/x/__pycache__/mod.cpython-314.pyc       -> /usr/lib/x/mod.py
-    /usr/lib/x/__pycache__/mod.cpython-314.opt-1.pyc -> /usr/lib/x/mod.py
-    """
-    head, tail = os.path.split(path)
-    if os.path.basename(head) != "__pycache__" or not tail.endswith(".pyc"):
-        return None
-    return os.path.join(os.path.dirname(head), tail.split(".", 1)[0] + ".py")
+# A package's files under /etc are the owner's configuration. A modified one
+# is a setting, not damage: restoring it from the cache would erase it.
+CONFIG_PREFIX = "/etc/"
 
 
 def repair_class(name, missing, changed):
-    """Is restoring `name` from its cache PROVABLY a repair? -> (safe, why).
+    """May Sentinel restore `name` from its cache on her own? -> (safe, why).
 
-    Safe only when every damaged path is one of:
-      * missing -- a file that is gone is damage, never an intended change;
-      * a .pyc whose source .py is intact -- bytecode is derived, and the
-        archive restores the .py and .pyc as the matched pair.
-    Any other modified file may be an edit the owner meant (a deploy, a hand
-    fix), so it is NOT safe: Sentinel asks. NEVER_AUTOFIX is refused outright.
-    This is the gate for unattended repair; the root side re-checks it.
+    Repair is hers to do (2026-11-08: "she should do it on her own"). A
+    package file that is missing or no longer matches its record is drift
+    from what Minerva installed, and anything meant to change goes through
+    Minerva (or is re-recorded), so restoring it is a repair. Two things are
+    never restored unattended, because there the restore is the damage:
+      * NEVER_AUTOFIX (athenadria-base): reverts the package manager itself;
+      * a modified file under /etc: the owner's configuration.
+    A MISSING /etc file is still restored -- a file that is gone is not a
+    setting. This is the gate for unattended repair; the root side re-checks it.
     """
     if name in NEVER_AUTOFIX:
-        return False, f"{name} is never repaired without you"
+        return False, "it holds the package manager itself"
     if not missing and not changed:
         return False, "nothing is damaged"
-    damaged = set(missing) | set(changed)
-    for path in changed:
-        src = _pyc_source(path)
-        if src is None:
-            return False, f"{path} was modified, which may be intended"
-        if src in damaged:
-            return False, f"{path} changed along with its source"
-    return True, (f"{len(missing)} missing, {len(changed)} recompiled bytecode")
+    edited = [p for p in changed if p.startswith(CONFIG_PREFIX)]
+    if edited:
+        return False, f"{edited[0]} is your setting"
+    return True, f"{len(missing)} missing, {len(changed)} modified"
 
 
 def blessed(root="/"):

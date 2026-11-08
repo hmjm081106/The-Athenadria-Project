@@ -64,7 +64,7 @@ WAV    = "/tmp/leaena-speech.wav"
 # Her name is written "Leaena" but spoken "Leayna" (the locked pronunciation).
 PRONUNCIATION = {"Leaena": "Leayna"}
 
-GREETING = "Leaena online, master. The system is in order."
+GREETING = "Greetings, master. Your system is in order."
 
 # She writes her pid here so an i3 keybinding can summon her (SIGUSR1) back into
 # view after "leave me". Lives in the runtime dir; cleared at logout.
@@ -258,7 +258,7 @@ class Leaena(Gtk.Window):
     def _summon_greet(self):
         news = (" While you were away, I " + " I ".join(self._news)) if self._news else ""
         self._news = []
-        self.say("appear", "Yes, master." + news,
+        self.say("appear", "Yes, master." + news + " How can I be of service?",
                  rest="idle")
         return False                         # one-shot
 
@@ -379,16 +379,11 @@ class Leaena(Gtk.Window):
         elif (has("status", "vitals", "system", "doing")
               or phrase("how am i", "how's my", "how is my")):
             self.say("thinking", self._status_line())
-        elif has("hello", "hi", "hey", "greetings"):
-            self.say("greet", "Yes, master.", rest="greet")
-        elif phrase("who are you", "your name", "what are you"):
-            self.say("greet", "Leaena, the face of the Sentinel. I watch, repair and update this system.", rest="greet")
         elif (has("goodbye", "bye", "dismiss", "leave", "hide")
               or phrase("go away", "leave me")):
             # She withdraws her face but keeps watch -- a sentinel does not quit.
             self._withdraw = True
-            self.say("stop", "Withdrawing. I keep watching. Call me to return.",
-                     rest="stop")
+            self.say("stop", "As you wish, master.", rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
@@ -996,6 +991,9 @@ class Leaena(Gtk.Window):
     def _auto_done(self, data):
         if self.speaking or self._scanning or self._pending or self._updating:
             return False                   # busy now; next interval will catch it
+        # She acts only on packages -- she is the package manager's keeper.
+        # Mend damage first, then apply blessed updates; the next check does
+        # the next. Services and storage are reported, never touched.
         repairs = self._auto_repairs(data)
         updates = [] if repairs else self._auto_updates(data)
         if repairs:
@@ -1054,8 +1052,8 @@ class Leaena(Gtk.Window):
         return False
 
     def _auto_repairs(self, data):
-        # What she mends on her own: only what Minerva marked safe_fix (missing
-        # files, recompiled bytecode, never athenadria-base) -- and not a
+        # What she mends on her own: whatever Minerva marked safe_fix (all
+        # drift, except athenadria-base and edited /etc settings) -- and not a
         # package she already mended within REMEND_AFTER.
         if not isinstance(data, dict) or data.get("error") or not os.path.exists(HELPER):
             return []
@@ -1116,31 +1114,32 @@ class Leaena(Gtk.Window):
             self._last_alarm = None        # all clear -> a recurrence re-alerts
 
     def _auto_alert(self, data):
-        # (state_key, spoken_alert|None). Only GENUINE problems -- damage, a
-        # failed service, a near-full disk -- never routine updates.
+        # (state_key, spoken_alert|None). Called AFTER she has acted, so it
+        # names only what is still wrong, and why she left it -- never a
+        # request to act. Routine updates are not problems.
         if not isinstance(data, dict) or data.get("error"):
             return "err", None             # stay quiet on a transport error
         pk = data.get("packages") or {}
         sv = data.get("services") or {}
         st = data.get("storage") or {}
         problems = []
-        bad = [b["name"] for b in pk.get("bad", [])
-               if b.get("missing") or b.get("modified")]
-        if bad:
-            problems.append(f"{len(bad)} damaged package{'s' if len(bad) != 1 else ''}, "
-                            f"including {bad[0]}")
+        for b in pk.get("bad", []):
+            if not (b.get("missing") or b.get("modified")):
+                continue
+            if b.get("safe_fix"):
+                problems.append(f"{b['name']} could not be restored from the cache")
+            else:
+                problems.append(f"{b['name']} not restored: {b.get('why', 'unsafe')}")
         failed = (sv.get("failed") or []) + (sv.get("user_failed") or [])
-        if failed:
-            problems.append(f"{len(failed)} failed "
-                            f"service{'s' if len(failed) != 1 else ''}")
+        if failed:                         # information: services are not hers
+            problems.append(f"service{'s' if len(failed) != 1 else ''} failed: "
+                            f"{', '.join(failed[:3])}")
         pct = st.get("root_pct")
         if pct is not None and pct >= 90:
             problems.append(f"disk {pct} percent full")
         if not problems:
             return "clear", None
-        return ("|".join(sorted(problems)),
-                "Master, " + "; ".join(problems) + ". Ask me to check or "
-                "repair.")
+        return "|".join(sorted(problems)), "Master, " + "; ".join(problems) + "."
 
     def _greet_once(self):
         self.set_pose("greet")

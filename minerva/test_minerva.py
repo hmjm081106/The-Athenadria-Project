@@ -516,34 +516,33 @@ check("blessed lists exactly the installed packages whose recipe is ahead",
 check("blessed reports an unreadable recipe as NOT CHECKED, never as current",
       _blind == ["empty-recipe"], f"got {_blind}")
 
-# The auto-repair gate. repair_class decides what Sentinel may restore WITHOUT
-# asking, so it is proven on the cases that matter -- including the two that
-# must be refused however the damage looks.
-_P = "/usr/lib/python3.14/site-packages/foo"
+# The auto-repair gate. repair_class decides what Sentinel restores on her
+# own -- everything that drifted from its record, EXCEPT the two cases where
+# the restore itself is the damage. Proven both ways.
 _cases = {
-    "missing only -> safe":
+    "missing file -> repair":
         (sentinel.repair_class("htop", ["/usr/bin/htop"], []), True),
-    "recompiled pyc, source intact -> safe":
-        (sentinel.repair_class("foo", [], [f"{_P}/__pycache__/m.cpython-314.pyc"]), True),
-    "opt pyc, source intact -> safe":
-        (sentinel.repair_class("foo", [], [f"{_P}/__pycache__/m.cpython-314.opt-1.pyc"]), True),
-    "modified file -> ask":
-        (sentinel.repair_class("htop", [], ["/usr/bin/htop"]), False),
-    "missing + modified -> ask":
-        (sentinel.repair_class("htop", ["/usr/share/a"], ["/usr/bin/htop"]), False),
-    "pyc changed WITH its source -> ask":
-        (sentinel.repair_class("foo", [], [f"{_P}/m.py", f"{_P}/__pycache__/m.cpython-314.pyc"]), False),
-    "pyc whose source is missing -> ask":
-        (sentinel.repair_class("foo", [f"{_P}/m.py"], [f"{_P}/__pycache__/m.cpython-314.pyc"]), False),
+    "modified file -> repair":
+        (sentinel.repair_class("htop", [], ["/usr/bin/htop"]), True),
+    "missing + modified -> repair":
+        (sentinel.repair_class("htop", ["/usr/share/a"], ["/usr/bin/htop"]), True),
+    "recompiled pyc -> repair":
+        (sentinel.repair_class("foo", [], ["/usr/lib/x/__pycache__/m.cpython-314.pyc"]), True),
+    "missing /etc file -> repair (gone is not a setting)":
+        (sentinel.repair_class("tlp", ["/etc/tlp.conf"], []), True),
+    "edited /etc file -> LEAVE (the owner's setting)":
+        (sentinel.repair_class("tlp", [], ["/etc/tlp.conf"]), False),
+    "edited /etc among other damage -> LEAVE":
+        (sentinel.repair_class("tlp", ["/usr/bin/tlp"], ["/etc/tlp.conf"]), False),
     "athenadria-base, missing only -> REFUSED":
         (sentinel.repair_class("athenadria-base", ["/usr/bin/x"], []), False),
-    "a .pyc outside __pycache__ -> ask":
-        (sentinel.repair_class("foo", [], [f"{_P}/m.pyc"]), False),
+    "athenadria-base, modified -> REFUSED":
+        (sentinel.repair_class("athenadria-base", [], ["/usr/lib/minerva/cli.py"]), False),
     "nothing damaged -> nothing to do":
         (sentinel.repair_class("htop", [], []), False),
 }
 _bad_cases = [k for k, ((safe, _why), want) in _cases.items() if safe is not want]
-check("repair_class: auto-repair only provable damage, never athenadria-base",
+check("repair_class: repair all drift, never athenadria-base or an /etc setting",
       not _bad_cases, str(_bad_cases))
 
 # sentinel fix is the self-repair: restore a damaged package from its cached
@@ -621,10 +620,14 @@ try:
     _af_missing = (cli.cmd_sentinel_autofix(_afns("htop")) == 0
                    and len(_restored) == 1)
 
-    _restored.clear(); _seq = [([], ["/usr/bin/htop"], [], [], [])]
+    _restored.clear(); _seq = [([], ["/usr/bin/htop"], [], [], []), _CLEAN]
     cli.transaction.verify = lambda root, name: _seq.pop(0)
-    _af_modified = (cli.cmd_sentinel_autofix(_afns("htop")) == 1
-                    and _restored == [])
+    _af_modified = (cli.cmd_sentinel_autofix(_afns("htop")) == 0
+                    and len(_restored) == 1)
+
+    _restored.clear(); _seq = [([], ["/etc/tlp.conf"], [], [], [])]
+    cli.transaction.verify = lambda root, name: _seq.pop(0)
+    _af_etc = (cli.cmd_sentinel_autofix(_afns("tlp")) == 1 and _restored == [])
 
     _restored.clear(); _seq = [_DAMAGED]
     cli.transaction.verify = lambda root, name: _seq.pop(0)
@@ -641,8 +644,8 @@ finally:
      cli.transaction.Transaction, cli._cached_archive) = _af_orig
 
 check("sentinel autofix restores missing-file damage unattended", _af_missing)
-check("sentinel autofix REFUSES a modified file (that is the owner's call)",
-      _af_modified)
+check("sentinel autofix restores a modified file unattended", _af_modified)
+check("sentinel autofix LEAVES an edited /etc setting", _af_etc)
 check("sentinel autofix REFUSES athenadria-base, even for missing files",
       _af_base)
 check("sentinel fix (owner-authorized) still restores a modified file",
