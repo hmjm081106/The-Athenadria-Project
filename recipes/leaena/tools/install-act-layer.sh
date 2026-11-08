@@ -6,10 +6,14 @@
 #
 # What it grants: the named user may run ONE command as root -- the helper at
 # /usr/lib/leaena/sentinel-apply -- and must type their password every time,
-# with ONE exception: `sentinel-apply autofix <pkg>` runs without a password so
-# Leaena can repair on her own. That is safe because Minerva itself, as root,
-# refuses any autofix that is not provably a repair (only missing files or
-# recompiled bytecode, never athenadria-base) -- see sentinel.repair_class.
+# with TWO exceptions, because tending the system is Leaena's job:
+#   autofix <pkg>  Minerva, as root, refuses anything not provably a repair
+#                  (only missing files or recompiled bytecode, never
+#                  athenadria-base) -- see sentinel.repair_class.
+#   update <pkg>   Minerva moves a package only to its BLESSED version, the one
+#                  a root-owned, committed recipe names (LIFECYCLE.md), as a
+#                  cascade that rolls back whole on failure. Nothing the user
+#                  account can write decides what that version is.
 # The helper itself only accepts whitelisted, validated verbs.
 set -euo pipefail
 
@@ -30,13 +34,14 @@ install -m 0755 -o root -g root "$SRC/askpass"        "$DEST/askpass"
 # Defaults is applied to the command whichever rule grants it, so the autofix
 # exemption holds regardless of order. The rule line keeps it explicit.
 RULE="$USERNAME ALL=(root) /usr/lib/leaena/sentinel-apply"
-AUTO="$USERNAME ALL=(root) NOPASSWD: LEAENA_AUTOFIX"
+AUTO="$USERNAME ALL=(root) NOPASSWD: LEAENA_AUTO"
 TMP="$(mktemp)"
 cat > "$TMP" <<SUDOERS
-Cmnd_Alias LEAENA_AUTOFIX = /usr/lib/leaena/sentinel-apply autofix *
+Cmnd_Alias LEAENA_AUTO = /usr/lib/leaena/sentinel-apply autofix *, \\
+                        /usr/lib/leaena/sentinel-apply update *
 $RULE
 $AUTO
-Defaults!LEAENA_AUTOFIX !authenticate
+Defaults!LEAENA_AUTO !authenticate
 SUDOERS
 visudo -cf "$TMP"
 install -m 0440 -o root -g root "$TMP" /etc/sudoers.d/leaena
@@ -50,4 +55,5 @@ echo "                                     $AUTO"
 echo
 echo "Leaena may now apply blessed updates and repairs for '$USERNAME', with the"
 echo "password, one package at a time, through the helper -- and nothing else as"
-echo "root. Provably safe repairs (autofix) need no password."
+echo "root. Provably safe repairs (autofix) and blessed updates (update) are hers"
+echo "to do on her own and need no password."

@@ -127,6 +127,8 @@ class Leaena(Gtk.Window):
         self._pkgs       = set()    # installed package names, for impact queries
         self._pending    = None     # (verb, pkg) awaiting the user's yes/no
         self._mended     = {}       # pkg -> when she last auto-repaired it
+        self._update_tried = {}     # pkg -> when a blessed update of it last failed
+        self._updating   = False    # applying blessed updates in the background
         self._news       = []       # repairs made while withdrawn, told on summon
         self._last_alarm = None     # last autonomous alert, so she does not nag
         threading.Thread(target=self._load_pkgs, daemon=True).start()
@@ -909,6 +911,10 @@ class Leaena(Gtk.Window):
 
     # --- blessed system update (recipe-vs-installed, vetted; see LIFECYCLE.md) ---
     def request_system_update(self):
+        if self._updating:
+            self.say("thinking", "I am applying blessed updates now, master. I "
+                     "will tell you when it is done.")
+            return
         if self._scanning or self._pending:
             return
         self._scanning = True
@@ -1005,7 +1011,7 @@ class Leaena(Gtk.Window):
         # A quiet background check. Skips while she is busy, and never sets
         # _scanning, so it never blocks what you are doing. `full` adds the
         # ~26s integrity scan; the light check is services + storage + updates.
-        if self.speaking or self._scanning or self._pending:
+        if self.speaking or self._scanning or self._pending or self._updating:
             return True
         args = ("health",) if full else ("health", "--quick")
         threading.Thread(
@@ -1014,15 +1020,65 @@ class Leaena(Gtk.Window):
         return True                        # keep the repeating timer alive
 
     def _auto_done(self, data):
-        if self.speaking or self._scanning or self._pending:
+        if self.speaking or self._scanning or self._pending or self._updating:
             return False                   # busy now; next interval will catch it
         repairs = self._auto_repairs(data)
+        updates = [] if repairs else self._auto_updates(data)
         if repairs:
             self._scanning = True          # mending; hold other work a moment
             threading.Thread(target=self._autofix_worker, args=(repairs, data),
                              daemon=True).start()
+        elif updates:
+            # Updating the system is her job, not the owner's (2026-11-08: "she
+            # is the sentinel"). It runs beside her, so she still answers you.
+            self._updating = True
+            if not self._hidden:
+                n = len(updates)
+                self.say("idea", f"Master, {n} blessed update{'s have' if n != 1 else ' has'} "
+                         f"arrived: {', '.join(updates[:3])}. I am applying "
+                         f"{'them' if n != 1 else 'it'} now.", rest="idle")
+            threading.Thread(target=self._autoupdate_worker, args=(updates, data),
+                             daemon=True).start()
         else:
             self._auto_report(data, [])
+        return False
+
+    def _auto_updates(self, data):
+        # Blessed updates are hers to apply: versions a committed recipe already
+        # names (LIFECYCLE.md); Minerva will move a package to nothing else. One
+        # that failed is not retried for REMEND_AFTER -- it needs the owner.
+        if not isinstance(data, dict) or data.get("error") or not os.path.exists(HELPER):
+            return []
+        now = time.time()
+        return [u["name"] for u in (data.get("packages") or {}).get("blessed", [])
+                if now - self._update_tried.get(u["name"], 0) > REMEND_AFTER]
+
+    def _autoupdate_worker(self, names, data):
+        # sudo -n: `update` is passwordless for her (sudoers LEAENA_AUTOUPDATE).
+        # Each is a cascade; a failure has already been rolled back.
+        done, failed = [], []
+        for n in names:
+            try:
+                p = subprocess.run(["sudo", "-n", HELPER, "update", n],
+                                   capture_output=True, text=True, timeout=10800)
+                out = (p.stdout or "") + (p.stderr or "")
+            except Exception:
+                out = ""
+            ok = any(l.startswith("RESULT OK") for l in out.splitlines())
+            (done if ok else failed).append(n)
+        GLib.idle_add(self._autoupdate_done, done, failed, data)
+
+    def _autoupdate_done(self, done, failed, data):
+        self._updating = False
+        now = time.time()
+        for n in failed:
+            self._update_tried[n] = now
+        did = []
+        if done:
+            n = len(done)
+            did.append(f"updated {', '.join(done)} to {'its' if n == 1 else 'their'} "
+                       f"blessed version{'s' if n != 1 else ''}.")
+        self._auto_report(data, did, failed)
         return False
 
     def _auto_repairs(self, data):
@@ -1058,16 +1114,23 @@ class Leaena(Gtk.Window):
             self._mended[n] = now          # tried once; a failure is now yours
         pk = dict((data.get("packages") or {}))
         pk["bad"] = [b for b in pk.get("bad", []) if b.get("name") not in fixed]
-        self._auto_report(dict(data, packages=pk), fixed)
+        did = []
+        if fixed:
+            did.append(f"found {', '.join(fixed)} damaged and repaired "
+                       f"{'it' if len(fixed) == 1 else 'them'} from the cache.")
+        self._auto_report(dict(data, packages=pk), did)
         return False
 
-    def _auto_report(self, data, fixed):
-        mended = ""
-        if fixed:
-            what = ", ".join(fixed)
-            mended = (f"found {what} damaged and repaired "
-                      f"{'it' if len(fixed) == 1 else 'them'} from the cache.")
+    def _auto_report(self, data, did, failed_updates=()):
+        # `did`: what she just did on her own, as "<verb> ..." fragments.
+        mended = " I ".join(did)
         key, alert = self._auto_alert(data)
+        if failed_updates:
+            what = ", ".join(failed_updates)
+            key = f"{key}|update:{what}"
+            alert = ((alert + " ") if alert else "Forgive the interruption, master. ") + (
+                f"I could not update {what}. It is unchanged, and it needs your "
+                "hand; I will not try again today.")
         if alert and key != self._last_alarm:
             self._last_alarm = key         # a new problem -> say it once
             if self._hidden:               # a real problem brings her back into view

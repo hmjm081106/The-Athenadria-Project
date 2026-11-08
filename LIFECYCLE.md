@@ -36,6 +36,11 @@ contract: what Minerva would build is what the maintainer has approved.
   Each update is a `minerva cascade`: the package and everything that links it
   are rebuilt at the *recipe* version in one transaction, which rolls back
   whole if any binary is left unable to resolve.
+- **Leaena applies blessed updates herself.** There is no update button: on
+  her background checks she sees a blessed update, says so, applies it (no
+  password -- the version was already vetted when its recipe was committed),
+  and reports the result. One that fails is rolled back by the cascade,
+  reported, and left for the owner; she does not retry it that day.
 - **`minerva upgrade` is the maintainer's promotion tool**, not an update: it
   bumps a recipe to the newest upstream and builds it. Nothing on the system
   calls it on its own.
