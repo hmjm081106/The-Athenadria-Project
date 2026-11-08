@@ -5,6 +5,7 @@
 #   sudo bash tools/make-iso.sh --dry-run      measure, build nothing
 #   sudo bash tools/make-iso.sh                build it
 #   sudo bash tools/make-iso.sh --out /path/athenadria.iso
+#   sudo bash tools/make-iso.sh --overlay DIR   add DIR's tree to the image only
 #
 # WHAT COMES OUT
 #
@@ -41,6 +42,20 @@
 # a home full of personal data and hoping the list is complete, only what is
 # named gets in.
 #
+# WHAT IS ADDED THAT THIS MACHINE DOES NOT HAVE
+#
+# The ISO is squashed from this machine, but it is for others. Two things go
+# into the IMAGE ONLY, never onto this running system:
+#
+#   live/nvidia-etc/   NVIDIA's /etc config (modules-load, modprobe options,
+#                      the Vulkan and OpenCL ICDs, the suspend/resume units'
+#                      wants-links). Every path is named for the vendor, so
+#                      the installer's ETC_NVIDIA rule drops them on a target
+#                      with no NVIDIA card.
+#   --overlay DIR      build outputs, e.g. boot/System.map-<kver> and
+#                      usr/lib/modules/<kver>/extra/nvidia*.ko from a rebuilt
+#                      kernel tree (tools/build-iso-overlay.sh makes it).
+#
 # The upstream source tarballs are not carried. Reinstalling from the package
 # cache works with no network; BUILDING a recipe still fetches its source, so
 # a from-source rebuild on a fresh install needs one.
@@ -52,6 +67,7 @@ OUT=""
 LABEL=ATHENADRIA
 DRY=0
 KEEP_SQUASH=0
+OVERLAY=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -60,7 +76,8 @@ while [ $# -gt 0 ]; do
         --label) LABEL="${2:?--label needs a value}"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         --keep-squashfs) KEEP_SQUASH=1; shift ;;
-        -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+        --overlay) OVERLAY="$(readlink -f "${2:?--overlay needs a path}")"; shift 2 ;;
+        -h|--help) sed -n '2,64p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -103,8 +120,33 @@ if [ ! -d "$REPO/live/staging-root" ]; then
     ( cd "$REPO/live" && ./install-live-autostart.sh >/dev/null )
     [ -d "$REPO/live/staging-root" ] || die "could not generate live/staging-root"
 fi
+# The installer's boot stage copies /boot/System.map-<kver> and refuses the
+# kernel without it (tests/test_boot.py: "7.2.8-pm6 is installable"). This box
+# has none for pm6, so it has to come from the overlay; an ISO that cannot
+# finish an install is not worth 40 minutes of mksquashfs.
+SYSMAP=""
+for cand in "/boot/System.map-${KVER}" "${OVERLAY:+$OVERLAY/boot/System.map-${KVER}}"; do
+    [ -n "$cand" ] && [ -s "$cand" ] && { SYSMAP="$cand"; break; }
+done
+[ -n "$SYSMAP" ] || die "no System.map-${KVER} in /boot or --overlay: the installer would refuse this kernel"
+NVKO=""
+if [ -n "$OVERLAY" ]; then
+    [ -d "$OVERLAY" ] || die "--overlay $OVERLAY is not a directory"
+    NVKO=$(find "$OVERLAY/usr/lib/modules/${KVER}" -name 'nvidia.ko*' 2>/dev/null | head -1)
+fi
+if [ -n "$NVKO" ]; then
+    # A module whose vermagic differs from the kernel's is refused at load,
+    # which on the target means a black screen. Compare with a module this
+    # kernel already loads, not with a string typed here.
+    ref=$(find "/usr/lib/modules/${KVER}/kernel" -name '*.ko*' -print -quit)
+    want=$(modinfo -F vermagic "$ref")
+    have=$(modinfo -F vermagic "$NVKO")
+    [ "$have" = "$want" ] || die "nvidia.ko vermagic '$have' != kernel's '$want'"
+fi
 echo "  repo     $REPO"
 echo "  kernel   $KERNEL"
+echo "  sysmap   $SYSMAP"
+echo "  nvidia   ${NVKO:-not included - this ISO cannot drive an NVIDIA GPU}"
 echo "  work     $WORK"
 echo "  output   $OUT"
 
@@ -162,6 +204,36 @@ if [ "$DRY" = 1 ]; then
 fi
 
 [ "$(id -u)" = 0 ] || die "needs root to build: sudo bash $0"
+
+if [ "$SYSMAP" != "/boot/System.map-${KVER}" ]; then
+    step "1b. does the rebuilt System.map describe THIS kernel?"
+    # It came from a rebuilt tree, so prove it against the live symbol table
+    # (root-only: kptr_restrict hides addresses from users). Every uniquely
+    # named text symbol must sit at the same offset from _stext in both; KASLR
+    # moves the base, not the layout. One mismatch means a different build.
+    python3 -I - "$SYSMAP" <<'PY' || die "System.map does not match the running kernel"
+import sys
+def table(lines, cols):
+    seen, dup = {}, set()
+    for l in lines:
+        p = l.split()
+        if len(p) != cols or p[1] not in ("T", "t"):
+            continue
+        if p[2] in seen:
+            dup.add(p[2])
+        seen[p[2]] = int(p[0], 16)
+    return {n: a for n, a in seen.items() if n not in dup}
+m = table(open(sys.argv[1]), 3)
+k = table(open("/proc/kallsyms"), 3)       # 3 columns: built-in, not modules
+if not k.get("_stext"):
+    sys.exit("  /proc/kallsyms shows no addresses - run as root")
+off = k["_stext"] - m["_stext"]
+common = [n for n in m if n in k]
+bad = [n for n in common if k[n] - m[n] != off]
+print(f"  {len(common)} symbols compared, {len(bad)} at a different offset")
+sys.exit(1 if bad or len(common) < 10000 else 0)
+PY
+fi
 mkdir -p "$ISODIR/LiveOS" "$ISODIR/boot/grub" "$WORK"
 
 step "2. the live initramfs"
@@ -266,6 +338,9 @@ emit_tree() {
 # The installer, its unit and the marker that arms it: root's, like the rest
 # of /etc and /usr.
 emit_tree "$REPO/live/staging-root" "" 0 0
+# NVIDIA's /etc config, and the build outputs this machine lacks. Image only.
+emit_tree "$REPO/live/nvidia-etc" "" 0 0
+[ -n "$OVERLAY" ] && emit_tree "$OVERLAY" "" 0 0
 # The desktop rice, owned by the user the installer creates - root-owned
 # config in a user's home means the live desktop cannot write its own state.
 printf '/home d 755 0 0\n' >> "$PF"
@@ -327,7 +402,16 @@ for leak in 'squashfs-root/home/athenadriauser/.ssh' \
         die "SECRET LEAKED INTO THE IMAGE: ${leak#squashfs-root}"
     fi
 done
+grep -qx "squashfs-root/boot/System.map-${KVER}" "$LIST" \
+    || die "System.map-${KVER} is not in the image - the installer would refuse the kernel"
+grep -qx 'squashfs-root/etc/modules-load.d/nvidia.conf' "$LIST" \
+    || die "the NVIDIA /etc overlay is not in the image"
+if [ -n "$NVKO" ]; then
+    grep -qx "squashfs-root/usr/lib/modules/${KVER}/extra/nvidia.ko" "$LIST" \
+        || die "nvidia.ko was staged but is not in the image"
+fi
 echo "  /usr present, installer armed, no secret path present"
+echo "  System.map, NVIDIA config${NVKO:+ and nvidia.ko} present"
 
 step "6. grub"
 cat > "$ISODIR/boot/grub/grub.cfg" <<GRUBCFG
