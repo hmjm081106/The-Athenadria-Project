@@ -102,6 +102,11 @@ ETC_NEVER = re.compile(
     r"|/etc/machine-id"
     r"|/etc/udev/hwdb\.bin"            # generated; systemd-hwdb rebuilds it
     r"|/etc/opt/ivpn/mutable/"         # VPN session state, mode 0600
+    # The install medium's marker and the unit it arms. They reached an
+    # installed system once (VM test, 2026-11-08) and the installer ran on
+    # its first boot. They must exist ONLY on the medium.
+    r"|/etc/athenadria/live-installer$"
+    r"|/etc/systemd/system/(multi-user\.target\.wants/)?athenadria-install\.service$"
     # /etc/ssl/certs is deliberately NOT here. It looks regenerated, and on
     # most distributions it is - but this system has no update-ca-certificates
     # and no make-ca, so ca-certificates.crt is unowned and nothing can

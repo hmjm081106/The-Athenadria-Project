@@ -53,6 +53,7 @@ install -d -m 755 "$ROOT/usr/local/bin" \
                   "$ROOT/etc/systemd/system/multi-user.target.wants"
 
 install -m 755 "$SRC/athenadria-install-boot"      "$ROOT/usr/local/bin/"
+install -m 755 "$SRC/athenadria-guided"            "$ROOT/usr/local/bin/"
 install -m 644 "$SRC/athenadria-install.service"   "$ROOT/etc/systemd/system/"
 
 # The installer and detector themselves, if they are not already there.

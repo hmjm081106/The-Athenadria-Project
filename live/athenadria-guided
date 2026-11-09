@@ -1,0 +1,95 @@
+#!/bin/bash
+# The installer the live medium runs: the six stages that installed the Ryzen
+# box on 2026-10-22, in order, with --apply. Each stage asks for what it needs
+# itself - the disk path typed back before anything is erased, the disk
+# passphrase, the two account passwords - so this only picks the disk, reads
+# the GPU vendors off the PCI bus, and stops at the first stage that fails.
+#
+# The stages live in /opt/athenadria-installer (bin/ + lib/, copied from the
+# repository by make-iso.sh); they find lib/ relative to themselves.
+set -u
+B=/opt/athenadria-installer/bin
+VG=athenadria
+BOLD=$'\e[1m'; RED=$'\e[1;31m'; GRN=$'\e[1;32m'; DIM=$'\e[2m'; OFF=$'\e[0m'
+
+[ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
+case " $(cat /proc/cmdline) " in
+    *" rd.live.image "*) ;;
+    *) echo "This is not the install medium (no rd.live.image). Refusing."; exit 1 ;;
+esac
+[ -x "$B/athenadria-disk" ] || { echo "the install stages are missing from $B"; exit 1; }
+
+# The medium we booted from is never offered. It is not mounted anywhere
+# after switch_root (the root is an overlay on a loop device), so read it off
+# the kernel command line GRUB wrote: root=live:UUID=... or live:CDLABEL=...
+live=""
+for a in $(cat /proc/cmdline); do
+    case "$a" in
+        root=live:UUID=*)    live=$(blkid -U "${a#root=live:UUID=}" 2>/dev/null | head -1) ;;
+        root=live:CDLABEL=*) live=$(blkid -t TYPE=iso9660 -L "${a#root=live:CDLABEL=}" 2>/dev/null | head -1) ;;
+    esac
+done
+# Belt and braces: any disk that is itself an ISO 9660 filesystem is install
+# media, not a target.
+isodisks=$(lsblk -dpno NAME,FSTYPE | awk '$2=="iso9660"{print $1}')
+livedisk=""
+if [ -n "$live" ]; then
+    livedisk=$(lsblk -no PKNAME "$live" 2>/dev/null | head -1)
+    [ -n "$livedisk" ] && livedisk="/dev/$livedisk" || livedisk="$live"
+fi
+
+clear
+echo "${BOLD}Athenadria installer${OFF}   kernel $(uname -r)"
+echo
+echo "Disks in this machine:"
+skip=("${livedisk:-/nonexistent}")
+for d in $isodisks; do skip+=("$d"); done
+mapfile -t disks < <(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}' \
+                     | grep -vxF -f <(printf '%s\n' "${skip[@]}"))
+if [ "${#disks[@]}" -eq 0 ]; then
+    echo "  ${RED}no disk found to install to${OFF}"; exit 1
+fi
+for d in "${disks[@]}"; do
+    printf '  %-16s %8s  %s\n' "$d" "$(lsblk -dno SIZE "$d")" \
+        "$(lsblk -dno MODEL "$d" | sed 's/ *$//')"
+    lsblk -no NAME,SIZE,FSTYPE,LABEL "$d" | tail -n +2 | sed 's/^/        /'
+done
+[ -n "$livedisk" ] && echo "  ${DIM}($livedisk is this USB stick - not offered)${OFF}"
+echo
+read -r -p "Disk to install Athenadria on (e.g. ${disks[0]}): " DISK
+ok=0; for d in "${disks[@]}"; do [ "$d" = "$DISK" ] && ok=1; done
+[ "$ok" = 1 ] || { echo "  '$DISK' is not one of the disks listed - nothing was changed."; exit 130; }
+
+# GPU vendors from the PCI display class (0x03xxxx), for stage 4.
+gpus=$(for f in /sys/bus/pci/devices/*; do
+           case "$(cat "$f/class")" in 0x03*) cat "$f/vendor";; esac
+       done | sed 's/0x8086/intel/;s/0x1002/amd/;s/0x10de/nvidia/' \
+            | grep -E '^(intel|amd|nvidia)$' | sort -u | paste -sd,)
+[ -n "$gpus" ] || gpus=intel
+echo
+echo "  disk         $DISK  ${RED}(will be ERASED)${OFF}"
+echo "  graphics     $gpus"
+echo "  layout       GPT, EFI + LUKS2 -> LVM ($VG) -> btrfs @ / @home"
+echo
+
+run() {
+    local n="$1"; shift
+    echo; echo "${BOLD}== stage $n: $1 ==${OFF}"
+    "$B/$@"
+    local rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo; echo "${RED}Stage $n ($1) failed (exit $rc). Stopping here.${OFF}"
+        exit "$rc"
+    fi
+}
+
+run 1 athenadria-disk     --apply "$DISK" --vg "$VG"
+run 2 athenadria-packages --apply
+run 3 athenadria-extras   --apply
+run 4 athenadria-system   --apply --disk "$DISK" --vg "$VG" --gpu "$gpus"
+run 5 athenadria-boot     --apply
+run 6 athenadria-accounts --apply
+
+echo
+echo "${GRN}The install is complete.${OFF}"
+exit 0

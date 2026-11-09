@@ -19,13 +19,23 @@
 set -u
 
 MARKER=/etc/athenadria/live-installer
-INSTALLER=/usr/local/bin/athenadria-install
+INSTALLER=/usr/local/bin/athenadria-guided
 
 if [ ! -e "$MARKER" ]; then
     echo "athenadria-install-boot: no live marker at $MARKER; this is not"
     echo "install media. Doing nothing."
     exit 0
 fi
+
+# Second, independent guard: only a system booted FROM the medium has
+# rd.live.image on its command line. The marker alone once reached an
+# installed system, and the installer ran on its first boot.
+case " $(cat /proc/cmdline) " in
+    *" rd.live.image "*) ;;
+    *) echo "athenadria-install-boot: not booted from install media"
+       echo "(no rd.live.image on the kernel command line). Doing nothing."
+       exit 0 ;;
+esac
 
 if [ ! -x "$INSTALLER" ]; then
     echo "athenadria-install-boot: $INSTALLER is missing."
@@ -53,6 +63,6 @@ if [ "$rc" -eq 130 ]; then
 else
     echo "  Installer did not complete (exit $rc). Nothing was rebooted."
 fi
-echo "  You are on the live system. Run 'athenadria-install' to try again."
+echo "  You are on the live system. Run 'athenadria-guided' to try again."
 echo
 exec /bin/bash -l

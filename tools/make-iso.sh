@@ -162,6 +162,10 @@ avail=$(df --output=avail -BG "$(dirname "$WORK")" 2>/dev/null | tail -1 | tr -d
 echo "  free     ${avail}G where the work directory goes"
 [ "${avail:-0}" -ge 25 ] || die "need at least 25G free, have ${avail}G"
 
+step "0b. no file claimed by two archives"
+python3 -I "$REPO/tools/check-archive-overlap.py" \
+    || die "the package cache would stop the installer at stage 2 - re-export the older package"
+
 step "1. what goes in"
 # `du` exits non-zero on any unreadable directory, and under `set -o pipefail`
 # that makes the whole pipeline fail - so a plain `du ... || echo '?'` appends
@@ -347,6 +351,19 @@ emit_tree() {
 # The installer, its unit and the marker that arms it: root's, like the rest
 # of /etc and /usr.
 emit_tree "$REPO/live/staging-root" "" 0 0
+# The six install stages and their library, which athenadria-guided runs. They
+# live in the repository, under /home, which the image leaves out - without
+# this the medium booted to an installer with nothing to install with.
+INST="$WORK/installer-tree"
+rm -rf "$INST"; mkdir -p "$INST/opt/athenadria-installer/bin" "$INST/opt/athenadria-installer/lib"
+for s in disk packages extras system boot accounts stages drivers; do
+    install -m 755 "$REPO/bin/athenadria-$s" "$INST/opt/athenadria-installer/bin/"
+done
+install -m 644 "$REPO"/lib/*.py "$INST/opt/athenadria-installer/lib/"
+# lib/ imports `minerva` from its parent directory, as in the repository.
+mkdir -p "$INST/opt/athenadria-installer/minerva"
+install -m 644 "$REPO"/minerva/*.py "$INST/opt/athenadria-installer/minerva/"
+emit_tree "$INST" "" 0 0
 # NVIDIA's /etc config, and the build outputs this machine lacks. Image only.
 emit_tree "$REPO/live/nvidia-etc" "" 0 0
 [ -n "$OVERLAY" ] && emit_tree "$OVERLAY" "" 0 0
@@ -425,6 +442,8 @@ for leak in 'squashfs-root/home/athenadriauser/.ssh' \
 done
 grep -qx "squashfs-root/boot/System.map-${KVER}" "$LIST" \
     || die "System.map-${KVER} is not in the image - the installer would refuse the kernel"
+grep -qx 'squashfs-root/opt/athenadria-installer/bin/athenadria-disk' "$LIST" \
+    || die "the install stages are not in the image - the installer has nothing to run"
 grep -qx 'squashfs-root/etc/modules-load.d/nvidia.conf' "$LIST" \
     || die "the NVIDIA /etc overlay is not in the image"
 if [ -n "$NVKO" ]; then
@@ -446,15 +465,43 @@ set timeout=10
 
 insmod all_video
 insmod gfxterm
-terminal_output gfxterm
+insmod regexp
+insmod probe
+# gfxterm with no font draws every letter as a box (the laptop showed a
+# screen of them). Load the font first; without it stay on the text console.
+if loadfont \$prefix/fonts/unicode.pf2; then
+    terminal_output gfxterm
+fi
+
+# NOT root=live:CDLABEL. grub-mkrescue always adds an HFS+ partition that
+# carries the same label, udev points /dev/disk/by-label/$LABEL at it, and
+# this kernel has no hfsplus: dracut dies "unknown filesystem type 'hfsplus'"
+# (first seen on the laptop, 2026-11-08). The ISO 9660 UUID is unique to the
+# whole-disk filesystem (the HFS+ view has none), so read it off the disk GRUB
+# booted from - partition stripped - and hand dracut that instead.
+regexp --set=1:isodisk '^([^,]+)' "\$root"
+probe --set=isouuid --fs-uuid "(\$isodisk)"
+if [ -n "\$isouuid" ]; then
+    set liveroot="live:UUID=\$isouuid"
+else
+    set liveroot="live:CDLABEL=$LABEL"
+fi
+export liveroot
+# The image carries THIS machine's /etc/fstab and /etc/crypttab (the installer
+# writes fresh ones for the target). Booted live, systemd waited for disks
+# that exist only here and fell into emergency mode. Ignore both.
+# And mask the desktop: athenadria-desktop-user runs Xorg on vt1, the same
+# console the installer owns, and the desktop came up over it.
+set livefix="fstab=no luks=no systemd.mask=athenadria-desktop-user.service"
+export livefix
 
 menuentry "Install Athenadria" {
-    linux /boot/vmlinuz root=live:CDLABEL=$LABEL rd.live.image quiet
+    linux /boot/vmlinuz root=\$liveroot rd.live.image \$livefix quiet
     initrd /boot/initramfs.img
 }
 
 menuentry "Install Athenadria (verbose, for when it will not boot)" {
-    linux /boot/vmlinuz root=live:CDLABEL=$LABEL rd.live.image rd.debug rd.shell
+    linux /boot/vmlinuz root=\$liveroot rd.live.image \$livefix rd.debug rd.shell
     initrd /boot/initramfs.img
 }
 

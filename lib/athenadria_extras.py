@@ -68,6 +68,10 @@ NEVER = re.compile(
     r"|/__pycache__/"
     r"|\.bak[^/]*$|\.pre-[^/]*$|\.orig$|~$"
     r"|/\.ssh/|/\.gnupg/"
+    # The install medium's own tools. On an installed system they are dead
+    # weight at best; the runner offered to erase the disk it ran from.
+    r"|/opt/athenadria-installer(/|$)"
+    r"|/usr/local/bin/athenadria-(guided|install-boot)$"
     r"|\.pyc$)")
 
 
