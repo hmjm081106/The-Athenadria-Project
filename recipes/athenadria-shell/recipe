@@ -1,0 +1,26 @@
+name=athenadria-shell
+version=0.1
+release=1
+summary="Athenadria Shell (ash) - the native command environment of Athenadria"
+homepage=https://athenadria.local
+license="GPL-3.0"
+
+# ash is one of Athenadria's own tools (like leaena, orrery, minerva3d), so it
+# installs into /usr/local -- the lint refuses /usr/local without this.
+options=(local)
+
+# Source lives in the recipe store, the leaena pattern. No sources=/sha256: the
+# source is ours and travels with the recipe, not fetched from the network.
+_src=/var/lib/minerva/recipes/athenadria-shell/src
+
+build() {
+    # build() and stage() share this workdir, so ./ash is here for stage().
+    cc -O2 -Wall -Wextra -o ash "$_src/ash.c"
+}
+
+stage() {
+    # Primary name is the explicit one; `ash` is the short command, a sibling
+    # symlink so PATH resolves it in the same directory.
+    install -Dm755 ash "$STAGE/usr/local/bin/athenadria-shell"
+    ln -sf athenadria-shell "$STAGE/usr/local/bin/ash"
+}
