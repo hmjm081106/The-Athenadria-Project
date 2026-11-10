@@ -1,0 +1,43 @@
+name=athenadria-wiiudownloader
+version=3.2
+release=1
+summary="WiiUDownloader - Wii U NUS downloader (native build, replaces the flatpak)"
+homepage=https://github.com/Xpl0itU/WiiUDownloader
+license="GPL-3.0"
+
+# Was installed as a flatpak (io.github.xpl0itu.wiiudownloader); this builds it
+# natively so every app on Athenadria is a Minerva package. It is a Go + GTK4
+# program (gotk4), and GTK4 is already on the system from the Alpaca chain.
+#
+# NOTE ON REPRODUCIBILITY: `go build` fetches its Go module dependencies from
+# the network at build time -- they are NOT pinned here yet. A later pass can
+# vendor them (`go mod vendor`) and ship the vendor tree, like the digest-pinning
+# the rest of the system is getting.
+#
+# BLOCKED (2026-11-09): does NOT build on the current system. The nested GUI
+# module pins gotk4/pkg v0.4.1, whose Pango bindings reference the PangoFontColor
+# API (pango_font_description_{get,set}_color) added in Pango 1.57. This system
+# ships Pango 1.56.4, so cgo fails: "could not determine what C.PangoFontColor
+# refers to". WiiUDownloader stays installed as the flatpak until Pango is bumped
+# to >= 1.57 (a deliberate, foundational upgrade -- GTK3/GTK4 and nearly every
+# GUI app link Pango, so it needs a full dependent-rebuild + verify). Once Pango
+# is >= 1.57 this recipe is expected to build as-is.
+
+sources=("https://github.com/Xpl0itU/WiiUDownloader/archive/refs/tags/v${version}.tar.gz")
+sha256=("7a085bd6f7f7a1680d8d10af9625a1d925f1f0fe9f3cf8d5c030e331ba6902a9")
+
+build() {
+    # main lives in its own nested module; this is upstream's own build line
+    cd "WiiUDownloader-${version}/cmd/WiiUDownloader"
+    export GOFLAGS=-mod=mod
+    go build -o wiiudownloader .
+}
+
+stage() {
+    cd "WiiUDownloader-${version}"
+    install -Dm755 cmd/WiiUDownloader/wiiudownloader "$STAGE/usr/bin/wiiudownloader"
+    install -Dm644 data/WiiUDownloader.svg \
+        "$STAGE/usr/share/icons/hicolor/scalable/apps/WiiUDownloader.svg"
+    install -Dm644 packaging/appimage/WiiUDownloader.desktop \
+        "$STAGE/usr/share/applications/WiiUDownloader.desktop"
+}
