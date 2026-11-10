@@ -1,8 +1,8 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.2, grown from the original Project.c foundation (read -> tokenize
- * -> fork/exec). What 0.2 adds over 0.1:
+ * Version 0.3, grown from the original Project.c foundation (read -> tokenize
+ * -> fork/exec). Highlights:
  *
  *   - Line editing + history via readline: arrow keys, Ctrl-R, and a
  *     persistent ~/.ash_history. This is what lets ash be a real login shell.
@@ -11,6 +11,15 @@
  *     explain the system, not just run programs. These are thin fronts over
  *     the queries Minerva already measures from real ELF linkage; the shell
  *     does not reimplement any of that.
+ *   - 0.3, so ash can be Athenadria's DEFAULT login shell:
+ *       * `ash -c "command"` runs one command and exits. A login shell is
+ *         invoked this way by ssh, scp, rsync and some launchers; without it
+ *         those break. (One command, no pipes/quoting yet -- that is 0.4.)
+ *       * ~/.local/bin is put on PATH at startup, the job .bashrc used to do
+ *         for bash. ash reads no rc file, so it does this itself; without it a
+ *         login in ash would lose ~/.local/bin (where user tools live).
+ *       * login/interactive flags (-l, --login, -i, a leading '-') are
+ *         tolerated and ignored rather than mistaken for a command.
  *
  * Signal model (unchanged from 0.1, still login-safe): the shell ignores
  * SIGINT so a stray Ctrl-C can never drop your session; each child resets
@@ -33,6 +42,7 @@
 #include <limits.h>
 #include <pwd.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <readline/readline.h>
@@ -145,7 +155,7 @@ static size_t builtins_count(void);
 static int builtin_help(char **args) {
     (void)args;
     puts("");
-    puts("  Athenadria Shell (ash) 0.2");
+    puts("  Athenadria Shell (ash) 0.3");
     puts("  the native command environment of Athenadria");
     puts("");
     puts("  built-in commands:");
@@ -223,20 +233,102 @@ static void history_save(void) {
         write_history(history_path);
 }
 
-/* ---- main loop ---------------------------------------------------------- */
+/* ---- environment -------------------------------------------------------- */
 
-int main(void) {
+/* Put ~/.local/bin on PATH if the directory exists and is not already there.
+ * bash does this from the user's .bashrc; ash reads no rc file, so it does the
+ * one thing that line actually did -- otherwise a login in ash loses
+ * ~/.local/bin, where the user's own tools live. */
+static void ensure_local_bin_on_path(void) {
+    const char *home = getenv("HOME");
+    if (home == NULL || *home == '\0')
+        return;
+
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/.local/bin", home);
+
+    struct stat st;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode))
+        return;
+
+    const char *path = getenv("PATH");
+    if (path == NULL)
+        path = "";
+
+    /* Already present as a whole segment? Then leave PATH alone. */
+    size_t dl = strlen(dir);
+    for (const char *p = path; *p; ) {
+        const char *colon = strchr(p, ':');
+        size_t seg = colon ? (size_t)(colon - p) : strlen(p);
+        if (seg == dl && strncmp(p, dir, dl) == 0)
+            return;
+        if (colon == NULL)
+            break;
+        p = colon + 1;
+    }
+
+    char newpath[4096];
+    snprintf(newpath, sizeof newpath, "%s:%s", dir, path);
+    setenv("PATH", newpath, 1);
+}
+
+/* ---- command dispatch --------------------------------------------------- */
+
+/* Tokenize one mutable command line in place and run it: a built-in through
+ * the table, otherwise an external program. Sets last_status. Shared by the
+ * interactive loop and by `-c`. */
+static void run_tokens(char *line) {
     char *args[MAX_ARGS];
-    char prompt[PATH_MAX + 64];
 
-    /* A login shell must survive Ctrl-C: the shell ignores SIGINT, children
-     * reset it to default before exec. Keep readline out of signal handling
-     * so this one model governs everything. */
+    int i = 0;
+    args[i] = strtok(line, TOKEN_DELIMITERS);
+    while (args[i] != NULL && i < MAX_ARGS - 1) {
+        i++;
+        args[i] = strtok(NULL, TOKEN_DELIMITERS);
+    }
+    args[i] = NULL;
+
+    if (args[0] == NULL)
+        return;                         /* blank line */
+
+    for (size_t b = 0; b < builtins_count(); b++) {
+        if (strcmp(args[0], builtins[b].name) == 0) {
+            last_status = builtins[b].fn(args);
+            return;
+        }
+    }
+    last_status = spawn(args);           /* external command */
+}
+
+/* ---- main --------------------------------------------------------------- */
+
+int main(int argc, char **argv) {
+    /* PATH continuity first, so even `ash -c "some-tool ..."` finds ~/.local/bin. */
+    ensure_local_bin_on_path();
+
+    /* Non-interactive: `ash -c "command"`. A login shell is invoked like this
+     * by ssh/scp/rsync and some launchers. Other flags (-l, --login, -i, a
+     * leading '-' as argv[0]) are login/interactive markers -- ignore them. */
+    for (int a = 1; a < argc; a++) {
+        if (strcmp(argv[a], "-c") == 0 && a + 1 < argc) {
+            char *cmd = strdup(argv[a + 1]);
+            if (cmd != NULL) {
+                run_tokens(cmd);
+                free(cmd);
+            }
+            return last_status;
+        }
+    }
+
+    /* Interactive. A login shell must survive Ctrl-C: the shell ignores
+     * SIGINT, children reset it to default before exec. Keep readline out of
+     * signal handling so this one model governs everything. */
     signal(SIGINT, SIG_IGN);
     rl_catch_signals = 0;
 
     history_init();
 
+    char prompt[PATH_MAX + 64];
     while (shell_running) {
         build_prompt(prompt, sizeof prompt);
 
@@ -248,34 +340,7 @@ int main(void) {
         if (*line != '\0')
             add_history(line);
 
-        /* Tokenize, as the foundation did. readline gives us a fresh buffer; it
-         * is long-lived enough for strtok's in-place pointers to stay valid
-         * until we free it at the end of the iteration. */
-        int i = 0;
-        args[i] = strtok(line, TOKEN_DELIMITERS);
-        while (args[i] != NULL && i < MAX_ARGS - 1) {
-            i++;
-            args[i] = strtok(NULL, TOKEN_DELIMITERS);
-        }
-        args[i] = NULL;
-
-        if (args[0] == NULL) {
-            free(line);
-            continue;                   /* blank line */
-        }
-
-        /* Built-in? Dispatch through the table. */
-        int handled = 0;
-        for (size_t b = 0; b < builtins_count(); b++) {
-            if (strcmp(args[0], builtins[b].name) == 0) {
-                last_status = builtins[b].fn(args);
-                handled = 1;
-                break;
-            }
-        }
-        if (!handled)
-            last_status = spawn(args);  /* external command */
-
+        run_tokens(line);
         free(line);
     }
 
