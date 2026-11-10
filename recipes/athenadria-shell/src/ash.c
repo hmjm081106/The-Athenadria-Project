@@ -1,25 +1,27 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * The native command environment of Athenadria. This is version 0.1: a
- * correct, small interactive shell, grown directly from the original
- * Project.c foundation (same read -> tokenize -> fork/exec main loop, same
- * strtok tokenizer). What 0.1 adds over the foundation:
+ * Version 0.2, grown from the original Project.c foundation (read -> tokenize
+ * -> fork/exec). What 0.2 adds over 0.1:
  *
- *   - exit actually exits (the foundation's exit held a copy of cd's body).
- *   - a builtin dispatch TABLE instead of an if/else chain, so new builtins
- *     -- eventually the Athenadria-native ones (why, impact, inspect) -- are
- *     one row to add, not another branch in main().
- *   - SIGINT (Ctrl-C) is handled safely for a LOGIN shell: the shell ignores
- *     it so a stray Ctrl-C can never drop your session; each child resets it
- *     to default so Ctrl-C still interrupts the running command.
- *   - clear + help built-ins, a user@host:cwd prompt, exit-status tracking,
- *     and an EINTR-safe wait.
+ *   - Line editing + history via readline: arrow keys, Ctrl-R, and a
+ *     persistent ~/.ash_history. This is what lets ash be a real login shell.
+ *   - A native command family that surfaces Minerva's own dependency
+ *     intelligence -- why / deps / rdeps / owns / inspect -- so the shell can
+ *     explain the system, not just run programs. These are thin fronts over
+ *     the queries Minerva already measures from real ELF linkage; the shell
+ *     does not reimplement any of that.
  *
- * Deliberately NOT in 0.1 (tracked for later): quoted/escaped arguments,
- * pipes and redirection, job control, line editing/history, and the native
- * Minerva/ELF command family. strtok stays for now to keep 0.1 on the same
- * tokenizer the foundation used.
+ * Signal model (unchanged from 0.1, still login-safe): the shell ignores
+ * SIGINT so a stray Ctrl-C can never drop your session; each child resets
+ * SIGINT to default before exec, so Ctrl-C interrupts the running command.
+ * readline is told NOT to install its own signal handlers (rl_catch_signals
+ * = 0) so this single, simple model stays in force.
+ *
+ * Deliberately NOT in 0.2 (tracked for later): quoted/escaped arguments,
+ * pipes and redirection, job control, scripting, and richer diagnostics
+ * (e.g. impact-of-removal, missing-library suggestions). ash is an
+ * interactive shell; bash remains /bin/sh and the system's script engine.
  */
 
 #include <stdio.h>
@@ -33,15 +35,51 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 
+#include <readline/readline.h>
+#include <readline/history.h>
+
 #define MAX_LINE 1024
 #define MAX_ARGS 64
 #define TOKEN_DELIMITERS " \t\r\n\a"
+#define HISTORY_MAX 2000
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
-/* Exit status of the last command, for the return value of main() (and a
- * future $? built-in). */
+/* Exit status of the last command (return value of main(); future $?). */
 static int last_status = 0;
+
+static char history_path[PATH_MAX];
+
+/* ---- running external programs ------------------------------------------ */
+
+/* Fork/exec argv and wait for it, returning its exit status. Shared by plain
+ * external commands and by the Minerva-native built-ins (which are just
+ * `minerva <sub> ...` under the hood). */
+static int spawn(char **argv) {
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("ash: fork");
+        return 1;
+    }
+    if (pid == 0) {
+        signal(SIGINT, SIG_DFL);        /* the command responds to Ctrl-C */
+        execvp(argv[0], argv);
+        if (errno == ENOENT)
+            fprintf(stderr, "ash: %s: command not found\n", argv[0]);
+        else
+            perror(argv[0]);
+        _exit(127);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            perror("ash: waitpid");
+            return 1;
+        }
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status)
+                             : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
 
 /* ---- built-ins ---------------------------------------------------------- */
 
@@ -68,8 +106,7 @@ static int builtin_cd(char **args) {
 
 static int builtin_clear(char **args) {
     (void)args;
-    /* ANSI: erase screen (2J) then move the cursor home (H). */
-    fputs("\033[2J\033[H", stdout);
+    fputs("\033[2J\033[H", stdout);     /* ANSI: erase screen, cursor home */
     fflush(stdout);
     return 0;
 }
@@ -81,14 +118,34 @@ static int builtin_exit(char **args) {
     return 0;
 }
 
-/* Forward reference: help lists the table, so the table must be visible. */
+/* The native family: front Minerva's existing dependency intelligence.
+ * `why libc.so.6` simply runs `minerva why libc.so.6` and shows its output,
+ * so the shell gains the analysis without duplicating the ELF engine. */
+static int minerva_front(const char *sub, char **args) {
+    char *argv[MAX_ARGS + 2];
+    int n = 0;
+    argv[n++] = "minerva";
+    argv[n++] = (char *)sub;
+    for (int i = 1; args[i] != NULL && n < MAX_ARGS + 1; i++)
+        argv[n++] = args[i];
+    argv[n] = NULL;
+    return spawn(argv);
+}
+
+static int builtin_why(char **a)     { return minerva_front("why",  a); }
+static int builtin_deps(char **a)    { return minerva_front("deps", a); }
+static int builtin_rdeps(char **a)   { return minerva_front("rdeps", a); }
+static int builtin_owns(char **a)    { return minerva_front("owns", a); }
+static int builtin_inspect(char **a) { return minerva_front("info", a); }
+
+/* help lists the table, so forward-declare it. */
 static const builtin builtins[];
 static size_t builtins_count(void);
 
 static int builtin_help(char **args) {
     (void)args;
     puts("");
-    puts("  Athenadria Shell (ash) 0.1");
+    puts("  Athenadria Shell (ash) 0.2");
     puts("  the native command environment of Athenadria");
     puts("");
     puts("  built-in commands:");
@@ -101,10 +158,16 @@ static int builtin_help(char **args) {
 }
 
 static const builtin builtins[] = {
-    { "cd",    builtin_cd,    "cd [dir]   change directory (no argument -> $HOME)" },
-    { "clear", builtin_clear, "clear      clear the screen" },
-    { "help",  builtin_help,  "help       show this menu" },
-    { "exit",  builtin_exit,  "exit       leave the shell" },
+    { "cd",      builtin_cd,      "cd [dir]        change directory (no argument -> $HOME)" },
+    { "clear",   builtin_clear,   "clear           clear the screen" },
+    { "help",    builtin_help,    "help            show this menu" },
+    { "exit",    builtin_exit,    "exit            leave the shell" },
+    /* Athenadria-native: Minerva's dependency intelligence as shell verbs. */
+    { "why",     builtin_why,     "why <soname>    what loads this library, and from where" },
+    { "deps",    builtin_deps,    "deps <pkg>      packages this one links against" },
+    { "rdeps",   builtin_rdeps,   "rdeps <pkg>     packages that link against this one" },
+    { "owns",    builtin_owns,    "owns <path>     which package owns a file" },
+    { "inspect", builtin_inspect, "inspect <pkg>   full package details" },
 };
 
 static size_t builtins_count(void) {
@@ -113,7 +176,9 @@ static size_t builtins_count(void) {
 
 /* ---- prompt ------------------------------------------------------------- */
 
-static void print_prompt(void) {
+/* Build the "user@host:cwd$ " prompt into buf. readline needs the prompt as a
+ * string (so it can measure it for line editing), not printf'd separately. */
+static void build_prompt(char *buf, size_t n) {
     const char *user = getenv("USER");
     if (user == NULL) {
         struct passwd *pw = getpwuid(getuid());
@@ -138,30 +203,54 @@ static void print_prompt(void) {
         shown = tilde;
     }
 
-    printf("%s@%s:%s$ ", user, host, shown);
-    fflush(stdout);
+    snprintf(buf, n, "%s@%s:%s$ ", user, host, shown);
+}
+
+/* ---- history ------------------------------------------------------------ */
+
+static void history_init(void) {
+    const char *home = getenv("HOME");
+    if (home == NULL)
+        return;
+    snprintf(history_path, sizeof history_path, "%s/.ash_history", home);
+    using_history();
+    read_history(history_path);
+    stifle_history(HISTORY_MAX);
+}
+
+static void history_save(void) {
+    if (history_path[0])
+        write_history(history_path);
 }
 
 /* ---- main loop ---------------------------------------------------------- */
 
 int main(void) {
-    char line[MAX_LINE];
     char *args[MAX_ARGS];
+    char prompt[PATH_MAX + 64];
 
-    /* A login shell must survive Ctrl-C: ignore SIGINT in the shell itself,
-     * and re-enable the default (terminate) in each child before exec, so
-     * Ctrl-C interrupts the running command and never the shell. */
+    /* A login shell must survive Ctrl-C: the shell ignores SIGINT, children
+     * reset it to default before exec. Keep readline out of signal handling
+     * so this one model governs everything. */
     signal(SIGINT, SIG_IGN);
+    rl_catch_signals = 0;
+
+    history_init();
 
     while (shell_running) {
-        print_prompt();
+        build_prompt(prompt, sizeof prompt);
 
-        if (fgets(line, sizeof line, stdin) == NULL) {
-            putchar('\n');          /* Ctrl-D / EOF: leave cleanly. */
+        char *line = readline(prompt);
+        if (line == NULL) {             /* Ctrl-D / EOF: leave cleanly */
+            putchar('\n');
             break;
         }
+        if (*line != '\0')
+            add_history(line);
 
-        /* Tokenize, exactly as the foundation did. */
+        /* Tokenize, as the foundation did. readline gives us a fresh buffer; it
+         * is long-lived enough for strtok's in-place pointers to stay valid
+         * until we free it at the end of the iteration. */
         int i = 0;
         args[i] = strtok(line, TOKEN_DELIMITERS);
         while (args[i] != NULL && i < MAX_ARGS - 1) {
@@ -170,8 +259,10 @@ int main(void) {
         }
         args[i] = NULL;
 
-        if (args[0] == NULL)
-            continue;               /* empty line */
+        if (args[0] == NULL) {
+            free(line);
+            continue;                   /* blank line */
+        }
 
         /* Built-in? Dispatch through the table. */
         int handled = 0;
@@ -182,36 +273,12 @@ int main(void) {
                 break;
             }
         }
-        if (handled)
-            continue;
+        if (!handled)
+            last_status = spawn(args);  /* external command */
 
-        /* External command. */
-        pid_t pid = fork();
-        if (pid < 0) {
-            perror("ash: fork");
-            continue;
-        }
-        if (pid == 0) {
-            signal(SIGINT, SIG_DFL);    /* the command responds to Ctrl-C */
-            execvp(args[0], args);
-            /* reached only if exec failed */
-            if (errno == ENOENT)
-                fprintf(stderr, "ash: %s: command not found\n", args[0]);
-            else
-                perror(args[0]);
-            _exit(127);
-        }
-
-        int status;
-        while (waitpid(pid, &status, 0) < 0) {
-            if (errno != EINTR) {       /* a real error, not an interrupt */
-                perror("ash: waitpid");
-                break;
-            }
-        }
-        last_status = WIFEXITED(status) ? WEXITSTATUS(status)
-                                        : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+        free(line);
     }
 
+    history_save();
     return last_status;
 }
