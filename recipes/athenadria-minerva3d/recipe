@@ -3,7 +3,7 @@ version=0.4
 release=1
 summary="Minerva's linkage graph in 3D: what the loader actually follows"
 homepage=https://athenadria.local
-license="MIT"
+license="All Rights Reserved"
 
 # Installs into /usr/local on purpose: minerva3d is one of Athenadria's own
 # tools, not part of the packaged base, and /usr/local is where this system

@@ -1,12 +1,11 @@
 # Athenadria™ source
 
-Copyright (C) 2026 The Athenadria Project.
-Licensed under the GNU General Public License v3.0 or later - see `LICENSE`,
-**except `minerva/` and `minerva-entrypoint.py`, which are All Rights
-Reserved** - see `minerva/LICENSE`.
-Athenadria™, Minerva™ and Leaena™ are marks of The Athenadria Project - see
-`TRADEMARK`. The code is free; the name is not. Fork it, build on it, and give
-your version its own name.
+Copyright (C) 2026 The Athenadria Project (Hmjm). **All Rights Reserved.**
+No licence is granted: nothing here may be used, run, copied, modified or
+redistributed without written permission - see `LICENSE`, which also lists
+the few third-party files that are not the project's.
+Athenadria™, Minerva™ and Leaena™ are marks of The Athenadria Project and may
+not be used without permission - see `TRADEMARK`.
 
 Working copy of the code that lives in system paths on a running Athenadria
 install, put under git so changes are reviewable and reversible. The system is

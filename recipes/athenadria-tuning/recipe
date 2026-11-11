@@ -3,7 +3,7 @@ version=1.0
 release=1
 summary="Boot-persistent system tuning: the bfq I/O scheduler, applied by udev"
 homepage=https://athenadria.local
-license="MIT"
+license="All Rights Reserved"
 options=(local)
 
 # WHY THIS PACKAGE EXISTS

@@ -50,6 +50,9 @@
  * globbing and field splitting -- 7; here-documents -- 8; set -e and
  * traps -- 9. bash remains /bin/sh and the system's script engine until
  * ash passes the bash-oracle harness (tests/ash/) for that stage.
+ *
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
+ * No licence is granted; see LICENSE at the repository root.
  */
 
 #include <stdio.h>

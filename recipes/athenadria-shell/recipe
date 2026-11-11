@@ -3,7 +3,7 @@ version=0.4
 release=2
 summary="Athenadria Shell (ash) - the native command environment of Athenadria"
 homepage=https://athenadria.local
-license="GPL-3.0"
+license="All Rights Reserved"
 
 # ash is one of Athenadria's own tools (like leaena, orrery, minerva3d), so it
 # installs into /usr/local -- the lint refuses /usr/local without this.

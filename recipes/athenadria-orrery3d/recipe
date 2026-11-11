@@ -3,7 +3,7 @@ version=0.1
 release=3
 summary="The solar system in 3D, from Athenadria's own ephemeris"
 homepage=https://athenadria.local
-license="MIT"
+license="All Rights Reserved"
 
 # This package installs into /usr/local on purpose. It is one of Athenadria's
 # own tools, not part of the packaged base, and /usr/local is where this

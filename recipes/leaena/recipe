@@ -3,7 +3,7 @@ version=1.0
 release=13
 summary="Leaena: the visible face of Athenadria Sentinel"
 homepage=https://athenadria.local
-license="GPL-3.0"
+license="All Rights Reserved"
 
 # Installs into /usr/local: Leaena is one of Athenadria's own tools, not part
 # of the packaged base, and /usr/local is where this system keeps its own

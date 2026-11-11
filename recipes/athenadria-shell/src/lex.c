@@ -18,6 +18,9 @@
  * Known limit, shared with many simple shells: inside $( ), parentheses are
  * counted, so a `case` pattern's unbalanced ')' inside $( ) confuses it.
  * Stage 4 (command substitution) is where that gets a real parser.
+ *
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
+ * No licence is granted; see LICENSE at the repository root.
  */
 #include "lex.h"
 

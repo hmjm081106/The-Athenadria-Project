@@ -13,6 +13,9 @@
  * The lexer knows every POSIX operator, including the ones ash cannot run
  * yet (pipes, redirections, subshells, case's ;;). That way 2>/dev/null is
  * an IO_NUMBER + GREAT + WORD today, and stage 3 only has to execute it.
+ *
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
+ * No licence is granted; see LICENSE at the repository root.
  */
 #ifndef ASH_LEX_H
 #define ASH_LEX_H

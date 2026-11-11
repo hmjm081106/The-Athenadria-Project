@@ -3,7 +3,7 @@ version=1.0
 release=6
 summary="Gold and lapis: the GTK theme, both icon themes, and the generators"
 homepage=https://athenadria.local
-license="MIT"
+license="All Rights Reserved"
 options=(local)
 
 # Everything visual that was previously loose files nothing owned.

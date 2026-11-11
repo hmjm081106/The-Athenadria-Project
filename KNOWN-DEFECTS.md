@@ -9,6 +9,25 @@ human choice first).
 
 ---
 
+## ash links GNU readline, which conflicts with All Rights Reserved - OPEN
+
+Since 2026-11-11 the project's own work is All Rights Reserved (see LICENSE).
+ash (`recipes/athenadria-shell`) gets its line editing and history from GNU
+readline, and readline is GPL-3.0: anyone who passes on a program built with
+it must pass that program on under the GPL too. That is the one conflict
+between the new licence and what ash links.
+
+It costs nothing today - ash is only on this machine and the repository is
+private, and building and running it here is allowed. It matters the moment
+an ash binary goes to anyone else, the installer ISO included.
+
+Fix before ash ships anywhere: replace readline with Athenadria's own line
+editor (raw-mode terminal input, cursor keys, history, Ctrl-R), which also
+removes one more GNU dependency. Until then, ash must not go out in an ISO
+or as a binary.
+
+---
+
 ## The cascade's rebuild list made some upgrades impossible - FIXED 2026-10-24
 
 `cascade.plan()` returned the full TRANSITIVE closure and used it as the

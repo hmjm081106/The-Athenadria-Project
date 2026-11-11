@@ -3,7 +3,7 @@ version=1.0
 release=1
 summary="Julian calendar as the system date layer: jdate, jls, julian-holiday"
 homepage=https://athenadria.local
-license="MIT"
+license="All Rights Reserved"
 
 # Athenadria keeps dates in the Julian calendar; Gregorian is a lookup.
 # jlib.py is the single implementation - the polybar date module and the

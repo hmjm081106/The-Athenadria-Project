@@ -3,7 +3,7 @@ version=1.0
 release=3
 summary="Rofi launcher for DOS games in DOSBox, and its menu entry"
 homepage=https://athenadria.local
-license="MIT"
+license="All Rights Reserved"
 options=(local)
 
 # The same split as athenadria-qemu and athenadria-firefox-rice: upstream
