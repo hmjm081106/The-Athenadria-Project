@@ -52,6 +52,7 @@
 #define MAX_ARGS 64
 #define TOKEN_DELIMITERS " \t\r\n\a"
 #define HISTORY_MAX 2000
+#define ASH_VERSION "0.3"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -116,7 +117,10 @@ static int builtin_cd(char **args) {
 
 static int builtin_clear(char **args) {
     (void)args;
-    fputs("\033[2J\033[H", stdout);     /* ANSI: erase screen, cursor home */
+    /* Same three sequences the real clear(1) sends: cursor home, erase the
+     * screen, erase the scrollback. Without the last one the old output is
+     * still there when you scroll up. */
+    fputs("\033[H\033[2J\033[3J", stdout);
     fflush(stdout);
     return 0;
 }
@@ -155,7 +159,7 @@ static size_t builtins_count(void);
 static int builtin_help(char **args) {
     (void)args;
     puts("");
-    puts("  Athenadria Shell (ash) 0.3");
+    puts("  Athenadria Shell (ash) " ASH_VERSION);
     puts("  the native command environment of Athenadria");
     puts("");
     puts("  built-in commands:");
@@ -310,6 +314,18 @@ int main(int argc, char **argv) {
      * by ssh/scp/rsync and some launchers. Other flags (-l, --login, -i, a
      * leading '-' as argv[0]) are login/interactive markers -- ignore them. */
     for (int a = 1; a < argc; a++) {
+        /* `ash --version` and `ash --help` print and exit. Other tools ask a
+         * shell about itself this way -- fastfetch runs `ash --help` to learn
+         * the version. Without these, ash started an interactive session and
+         * the caller sat waiting until its own timeout (5 seconds). */
+        if (strcmp(argv[a], "--version") == 0) {
+            puts("ash " ASH_VERSION);
+            return 0;
+        }
+        if (strcmp(argv[a], "--help") == 0) {
+            builtin_help(NULL);
+            return 0;
+        }
         if (strcmp(argv[a], "-c") == 0 && a + 1 < argc) {
             char *cmd = strdup(argv[a + 1]);
             if (cmd != NULL) {

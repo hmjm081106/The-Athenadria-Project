@@ -1,6 +1,6 @@
 name=athenadria-shell
 version=0.3
-release=1
+release=2
 summary="Athenadria Shell (ash) - the native command environment of Athenadria"
 homepage=https://athenadria.local
 license="GPL-3.0"
