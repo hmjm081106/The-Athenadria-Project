@@ -9,7 +9,7 @@ human choice first).
 
 ---
 
-## ash links GNU readline, which conflicts with All Rights Reserved - FIX BUILT 2026-11-11, install pending
+## ash links GNU readline, which conflicts with All Rights Reserved - FIXED 2026-11-11
 
 Since 2026-11-11 the project's own work is All Rights Reserved (see LICENSE).
 ash (`recipes/athenadria-shell`) got its line editing and history from GNU
@@ -26,8 +26,8 @@ escapes spaces in file names, Ctrl-C at the prompt abandons the line, the
 prompt starts on a fresh row after output with no trailing newline, and
 readline's redraw was what the emulator could not read.
 
-Leaves this file once 0.4-3 is installed and its tests pass on the
-installed binary: `sudo bash /home/athenadriauser/build-work/install-ash-0.4.sh`.
+Installed the same day: `minerva verify` ok, ldd shows no readline,
+oracle 82/82 and lineedit_test 15/15 on the installed binary.
 
 ---
 
