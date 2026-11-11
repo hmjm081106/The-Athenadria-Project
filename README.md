@@ -23,6 +23,47 @@ out through a generated script run under `sudo`.
 ## Tests
 
     python3 minerva/test_minerva.py
+    tests/ash/oracle.py --ash /usr/local/bin/ash
+
+## ash, the Athenadria Shell
+
+`recipes/athenadria-shell/` - Athenadria's own shell and the default login
+shell. Installed as `/usr/local/bin/athenadria-shell`, with `ash` beside it.
+
+**0.4 (current):** a real POSIX lexer (`src/lex.c`): single and double quotes,
+backslash escapes, line continuation, `#` comments, and every POSIX operator.
+Command lists run: `a; b`, `a && b`, `a || b`, `a &`. Pipes, redirections and
+`( )` are recognised but refused with a clear "not supported yet" until their
+stage lands. Also:
+
+- `ash -c`, `-lc`, `-ic` for ssh, scp, rsync and launchers; commands piped in
+  run without prompts
+- Ctrl-C abandons the rest of the line; Ctrl-C and Ctrl-\ cannot kill the
+  session; background jobs survive Ctrl-C
+- `cd -`, with `PWD`/`OLDPWD` kept current; bash's exit codes (126/127)
+- history saved line by line to `~/.ash_history`, so a dropped ssh session
+  keeps it
+- Minerva-native verbs: `why`, `deps`, `rdeps`, `owns`, `inspect`
+
+**The bash oracle.** `tests/ash/oracle.py` runs every case in
+`tests/ash/cases.py` under `bash -c` and `ash -c` and compares stdout, exit
+status, and whether stderr was written. bash is the reference; a stage is done
+when its cases show no difference. Each case is tagged with the roadmap stage
+that makes it pass:
+
+| stage | adds |
+|---|---|
+| 1 | lexer, quoting, lists - **done (82/82)** |
+| 2 | variables and expansion (`$x`, `$?`, `${x:-y}`, `~`) |
+| 3 | pipelines and redirections |
+| 4 | `$( )` and `$(( ))` |
+| 5 | `if`, `for`, `while`, `case`, subshells |
+| 6 | functions, `.`, built-ins (`test`, `export`, `local`...), script files |
+| 7 | globbing and field splitting |
+| 8 | here-documents |
+| 9 | `set -e`/`-u`/`pipefail`, traps |
+
+bash stays `/bin/sh` until ash passes the oracle through stage 9.
 
 ## bin/
 
