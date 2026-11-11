@@ -23,6 +23,7 @@ out through a generated script run under `sudo`.
 
     python3 minerva/test_minerva.py
     tests/ash/oracle.py --ash /usr/local/bin/ash
+    tests/ash/lineedit_test.py --ash /usr/local/bin/ash
 
 ## ash, the Athenadria Shell
 
@@ -40,6 +41,11 @@ stage lands. Also:
 - Ctrl-C abandons the rest of the line; Ctrl-C and Ctrl-\ cannot kill the
   session; background jobs survive Ctrl-C
 - `cd -`, with `PWD`/`OLDPWD` kept current; bash's exit codes (126/127)
+- its own line editor (`src/lineedit.c`, replacing GNU readline - ash links
+  nothing but the C library): cursor and word movement, history with
+  Up/Down and Ctrl-R search, Ctrl-K/U/W/Y, Tab file-name completion,
+  wrapped long lines, UTF-8; at the prompt Ctrl-C abandons the line and
+  Ctrl-\, Ctrl-Z and Ctrl-S are harmless
 - history saved line by line to `~/.ash_history`, so a dropped ssh session
   keeps it
 - Minerva-native verbs: `why`, `deps`, `rdeps`, `owns`, `inspect`

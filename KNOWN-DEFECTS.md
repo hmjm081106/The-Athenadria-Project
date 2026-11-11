@@ -9,22 +9,25 @@ human choice first).
 
 ---
 
-## ash links GNU readline, which conflicts with All Rights Reserved - OPEN
+## ash links GNU readline, which conflicts with All Rights Reserved - FIX BUILT 2026-11-11, install pending
 
 Since 2026-11-11 the project's own work is All Rights Reserved (see LICENSE).
-ash (`recipes/athenadria-shell`) gets its line editing and history from GNU
+ash (`recipes/athenadria-shell`) got its line editing and history from GNU
 readline, and readline is GPL-3.0: anyone who passes on a program built with
-it must pass that program on under the GPL too. That is the one conflict
-between the new licence and what ash links.
+it must pass that program on under the GPL too.
 
-It costs nothing today - ash is only on the user's own machines and the
-repository is private, and building and running it there is allowed. It
-matters only if an ash binary is ever given to anyone else.
+Fix, built the same day: ash 0.4-3 has its own line editor,
+`src/lineedit.c`, and links nothing but the C library (checked with ldd).
+It reads the existing `~/.ash_history` unchanged. Verified with
+`tests/ash/lineedit_test.py` (15/15, also under ASan/UBSan) and the bash
+oracle (82/82). The same tests run against the readline build agree on
+all core editing; the four places they differ are improvements: Tab now
+escapes spaces in file names, Ctrl-C at the prompt abandons the line, the
+prompt starts on a fresh row after output with no trailing newline, and
+readline's redraw was what the emulator could not read.
 
-Fix before ash ships anywhere: replace readline with Athenadria's own line
-editor (raw-mode terminal input, cursor keys, history, Ctrl-R), which also
-removes one more GNU dependency. Until then, ash must not be given to
-anyone as a binary.
+Leaves this file once 0.4-3 is installed and its tests pass on the
+installed binary: `sudo bash /home/athenadriauser/build-work/install-ash-0.4.sh`.
 
 ---
 

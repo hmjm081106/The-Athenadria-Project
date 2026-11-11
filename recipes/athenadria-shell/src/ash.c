@@ -11,8 +11,10 @@
  *     for expansion until stage 2, so $x is still printed literally. Pipes,
  *     redirections and ( ) are recognised but refused with a clear
  *     "not supported yet" instead of being mangled.
- *   - Line editing + history via readline: arrow keys, Ctrl-R, and a
- *     persistent ~/.ash_history. This is what lets ash be a real login shell.
+ *   - Line editing + history through Athenadria's own line editor
+ *     (lineedit.c, replacing GNU readline): arrow keys, Ctrl-R, Tab
+ *     completion and a persistent ~/.ash_history. This is what lets ash be a
+ *     real login shell.
  *   - A native command family that surfaces Minerva's own dependency
  *     intelligence -- why / deps / rdeps / owns / inspect -- so the shell can
  *     explain the system, not just run programs. These are thin fronts over
@@ -32,8 +34,9 @@
  * so no stray Ctrl-C or Ctrl-\ can drop your session; each command gets
  * them back before exec. Ctrl-C that kills a command abandons the rest of
  * the line, as in bash. Background (&) commands keep ignoring Ctrl-C and
- * read from /dev/null. readline is told NOT to install its own handlers
- * (rl_catch_signals = 0) so this one model stays in force.
+ * read from /dev/null. While a line is being typed the line editor turns
+ * the terminal's own signal keys off, so at the prompt Ctrl-C, Ctrl-\ and
+ * Ctrl-Z are plain keys and cannot touch the shell at all.
  *
  * 0.4 audit fixes (2026-11-11): -lc/-ic and other combined flags; unknown
  * options and script files are refused instead of opening a prompt; piped
@@ -68,10 +71,9 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 
-#include <readline/readline.h>
-#include <readline/history.h>
 
 #include "lex.h"
+#include "lineedit.h"
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
@@ -296,8 +298,9 @@ static size_t builtins_count(void) {
 
 /* ---- prompt ------------------------------------------------------------- */
 
-/* Build the "user@host:cwd$ " prompt into buf. readline needs the prompt as a
- * string (so it can measure it for line editing), not printf'd separately. */
+/* Build the "user@host:cwd$ " prompt into buf. The line editor needs the
+ * prompt as a string (it measures it to place the cursor), not printf'd
+ * separately. */
 static void build_prompt(char *buf, size_t n) {
     const char *user = getenv("USER");
     if (user == NULL) {
@@ -334,26 +337,20 @@ static void build_prompt(char *buf, size_t n) {
  * connection (SIGHUP) never reaches a clean exit, and used to lose the
  * whole session's history. Appending also stops two open terminals from
  * overwriting each other's lines. The file is trimmed to HISTORY_MAX at
- * startup. */
+ * startup. Same plain one-line-per-command format as before, so history
+ * from the readline-based ash carries over. */
 static void history_init(void) {
     const char *home = getenv("HOME");
     if (home == NULL)
         return;
     snprintf(history_path, sizeof history_path, "%s/.ash_history", home);
-    using_history();
-    history_truncate_file(history_path, HISTORY_MAX);
-    read_history(history_path);
-    stifle_history(HISTORY_MAX);
+    le_history_set_max(HISTORY_MAX);
+    le_history_load(history_path);
 }
 
 static void history_record(const char *line) {
-    add_history(line);
-    if (history_path[0] == '\0')
-        return;
-    if (append_history(1, history_path) != 0) {
-        /* No file yet: create it (0600, readline's default). */
-        write_history(history_path);
-    }
+    if (le_history_add(line) && history_path[0] != '\0')
+        le_history_append(history_path, line);
 }
 
 /* ---- environment -------------------------------------------------------- */
@@ -766,12 +763,10 @@ int main(int argc, char **argv) {
     /* Interactive. A login shell must survive the keyboard: it ignores
      * SIGINT (Ctrl-C), SIGQUIT (Ctrl-\, which used to kill the session) and
      * SIGTERM, as bash does; each command gets them back before it runs
-     * (child_signals). Keep readline out of signal handling so this one
-     * model governs everything. */
+     * (child_signals). */
     signal(SIGINT, SIG_IGN);
     signal(SIGQUIT, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
-    rl_catch_signals = 0;
 
     interactive = 1;
     history_init();
@@ -781,13 +776,12 @@ int main(int argc, char **argv) {
         reap_background();
         build_prompt(prompt, sizeof prompt);
 
-        char *line = readline(prompt);
+        char *line = le_readline(prompt);
         if (line == NULL) {             /* Ctrl-D / EOF: leave cleanly */
             putchar('\n');
             break;
         }
-        if (*line != '\0')
-            history_record(line);
+        history_record(line);
 
         run_line(line);
         free(line);
