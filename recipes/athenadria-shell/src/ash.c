@@ -28,11 +28,21 @@
  *       * login/interactive flags (-l, --login, -i, a leading '-') are
  *         tolerated and ignored rather than mistaken for a command.
  *
- * Signal model (unchanged from 0.1, still login-safe): the shell ignores
- * SIGINT so a stray Ctrl-C can never drop your session; each child resets
- * SIGINT to default before exec, so Ctrl-C interrupts the running command.
- * readline is told NOT to install its own signal handlers (rl_catch_signals
- * = 0) so this single, simple model stays in force.
+ * Signal model: at the prompt the shell ignores SIGINT, SIGQUIT and SIGTERM
+ * so no stray Ctrl-C or Ctrl-\ can drop your session; each command gets
+ * them back before exec. Ctrl-C that kills a command abandons the rest of
+ * the line, as in bash. Background (&) commands keep ignoring Ctrl-C and
+ * read from /dev/null. readline is told NOT to install its own handlers
+ * (rl_catch_signals = 0) so this one model stays in force.
+ *
+ * 0.4 audit fixes (2026-11-11): -lc/-ic and other combined flags; unknown
+ * options and script files are refused instead of opening a prompt; piped
+ * input runs without prompts; Ctrl-C abandons the line; Ctrl-\ no longer
+ * kills the shell; cd keeps PWD/OLDPWD and supports `cd -`; exit codes
+ * 126/127 as in bash; stdout is flushed before every fork; history is
+ * saved line by line (survives a dropped ssh session); a long PATH is no
+ * longer cut short; the prompt no longer reads an unset buffer when the
+ * current directory has been deleted.
  *
  * Not yet (the roadmap to /bin/sh, in order): expansions and variables
  * ($x, $?, ${x:-y}) -- stage 2; pipes and redirections -- 3; $( ) and
@@ -53,15 +63,14 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <fcntl.h>
 
 #include <readline/readline.h>
 #include <readline/history.h>
 
 #include "lex.h"
 
-#define MAX_LINE 1024
 #define MAX_ARGS 64
-#define TOKEN_DELIMITERS " \t\r\n\a"
 #define HISTORY_MAX 2000
 #define ASH_VERSION "0.4"
 
@@ -69,8 +78,15 @@
 static int shell_running = 1;
 /* Exit status of the last command (return value of main(); future $?). */
 static int last_status = 0;
-/* 1 at the prompt, 0 under -c or in a background child. */
+/* 1 at the prompt, 0 under -c, on piped input, or in a background child. */
 static int interactive = 0;
+/* 1 inside a background (&) child: its commands keep ignoring SIGINT and
+ * SIGQUIT, so Ctrl-C at the prompt does not kill background work. */
+static int in_background = 0;
+/* Set when a foreground command was killed by Ctrl-C. At the prompt that
+ * abandons the rest of the line, as bash does: Ctrl-C during
+ * `sleep 100; rm x` must not go on to run the rm. */
+static int interrupted = 0;
 
 static char history_path[PATH_MAX];
 
@@ -79,20 +95,45 @@ static char history_path[PATH_MAX];
 /* Fork/exec argv and wait for it, returning its exit status. Shared by plain
  * external commands and by the Minerva-native built-ins (which are just
  * `minerva <sub> ...` under the hood). */
+/* Before any fork: write out anything a built-in left in stdio's buffers.
+ * Otherwise, when stdout is a pipe, `help; ls` prints ls first and help at
+ * exit, and a forked child could print the buffered text a second time. */
+static void flush_all(void) {
+    fflush(stdout);
+    fflush(stderr);
+}
+
+/* In a freshly forked child, put back the signals the interactive shell
+ * ignores for itself, so the command behaves normally. Background commands
+ * keep ignoring SIGINT/SIGQUIT (what POSIX asks of a shell without job
+ * control) and read from /dev/null instead of fighting the prompt for the
+ * keyboard. */
+static void child_signals(void) {
+    signal(SIGTERM, SIG_DFL);
+    if (in_background)
+        return;
+    signal(SIGINT, SIG_DFL);
+    signal(SIGQUIT, SIG_DFL);
+}
+
 static int spawn(char **argv) {
+    flush_all();
     pid_t pid = fork();
     if (pid < 0) {
         perror("ash: fork");
         return 1;
     }
     if (pid == 0) {
-        signal(SIGINT, SIG_DFL);        /* the command responds to Ctrl-C */
+        child_signals();
         execvp(argv[0], argv);
-        if (errno == ENOENT)
+        /* Same exit codes as bash: 127 = not found, 126 = found but cannot
+         * be run (a directory, no execute permission). */
+        int code = errno == ENOENT ? 127 : 126;
+        if (errno == ENOENT && strchr(argv[0], '/') == NULL)
             fprintf(stderr, "ash: %s: command not found\n", argv[0]);
         else
-            perror(argv[0]);
-        _exit(127);
+            fprintf(stderr, "ash: %s: %s\n", argv[0], strerror(errno));
+        _exit(code);
     }
     int status;
     while (waitpid(pid, &status, 0) < 0) {
@@ -101,8 +142,14 @@ static int spawn(char **argv) {
             return 1;
         }
     }
-    return WIFEXITED(status) ? WEXITSTATUS(status)
-                             : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    if (WIFSIGNALED(status)) {
+        if (WTERMSIG(status) == SIGINT && interactive) {
+            interrupted = 1;
+            putchar('\n');             /* the prompt starts on a fresh line */
+        }
+        return 128 + WTERMSIG(status);
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
 /* ---- built-ins ---------------------------------------------------------- */
@@ -115,15 +162,44 @@ typedef struct {
     const char *help;
 } builtin;
 
+/* cd [dir | -]. Keeps PWD and OLDPWD in the environment up to date, as
+ * every POSIX shell does: programs started afterwards read $PWD to learn
+ * where they are, and a stale one points them at the wrong directory. */
 static int builtin_cd(char **args) {
-    const char *dir = args[1] ? args[1] : getenv("HOME");
+    if (args[1] != NULL && args[2] != NULL) {
+        fprintf(stderr, "ash: cd: too many arguments\n");
+        return 2;                       /* bash's usage-error status */
+    }
+    const char *dir = args[1];
+    int dash = 0;
     if (dir == NULL) {
-        fprintf(stderr, "ash: cd: HOME is not set\n");
+        dir = getenv("HOME");
+        if (dir == NULL) {
+            fprintf(stderr, "ash: cd: HOME not set\n");
+            return 1;
+        }
+    } else if (strcmp(dir, "-") == 0) {
+        dir = getenv("OLDPWD");
+        if (dir == NULL) {
+            fprintf(stderr, "ash: cd: OLDPWD not set\n");
+            return 1;
+        }
+        dash = 1;
+    }
+
+    char old[PATH_MAX];
+    int have_old = getcwd(old, sizeof old) != NULL;
+    if (chdir(dir) != 0) {
+        fprintf(stderr, "ash: cd: %s: %s\n", dir, strerror(errno));
         return 1;
     }
-    if (chdir(dir) != 0) {
-        perror("ash: cd");
-        return 1;
+    if (have_old)
+        setenv("OLDPWD", old, 1);
+    char now[PATH_MAX];
+    if (getcwd(now, sizeof now) != NULL) {
+        setenv("PWD", now, 1);
+        if (dash)
+            puts(now);                  /* `cd -` says where it went */
     }
     return 0;
 }
@@ -232,13 +308,14 @@ static void build_prompt(char *buf, size_t n) {
 
     char cwd[PATH_MAX];
     const char *shown = cwd;
-    if (getcwd(cwd, sizeof cwd) == NULL)
-        shown = "?";
+    int have_cwd = getcwd(cwd, sizeof cwd) != NULL;
+    if (!have_cwd)
+        shown = "?";                    /* e.g. the directory was deleted */
 
     /* Collapse a leading $HOME to ~, the way an interactive shell does. */
     char tilde[PATH_MAX + 1];
     const char *home = getenv("HOME");
-    if (home && *home && strncmp(cwd, home, strlen(home)) == 0 &&
+    if (have_cwd && home && *home && strncmp(cwd, home, strlen(home)) == 0 &&
         (cwd[strlen(home)] == '/' || cwd[strlen(home)] == '\0')) {
         snprintf(tilde, sizeof tilde, "~%s", cwd + strlen(home));
         shown = tilde;
@@ -249,19 +326,31 @@ static void build_prompt(char *buf, size_t n) {
 
 /* ---- history ------------------------------------------------------------ */
 
+/* History is written one line at a time, as each line is entered, rather
+ * than all at once on a clean exit. A closed terminal or a dropped ssh
+ * connection (SIGHUP) never reaches a clean exit, and used to lose the
+ * whole session's history. Appending also stops two open terminals from
+ * overwriting each other's lines. The file is trimmed to HISTORY_MAX at
+ * startup. */
 static void history_init(void) {
     const char *home = getenv("HOME");
     if (home == NULL)
         return;
     snprintf(history_path, sizeof history_path, "%s/.ash_history", home);
     using_history();
+    history_truncate_file(history_path, HISTORY_MAX);
     read_history(history_path);
     stifle_history(HISTORY_MAX);
 }
 
-static void history_save(void) {
-    if (history_path[0])
+static void history_record(const char *line) {
+    add_history(line);
+    if (history_path[0] == '\0')
+        return;
+    if (append_history(1, history_path) != 0) {
+        /* No file yet: create it (0600, readline's default). */
         write_history(history_path);
+    }
 }
 
 /* ---- environment -------------------------------------------------------- */
@@ -298,9 +387,15 @@ static void ensure_local_bin_on_path(void) {
         p = colon + 1;
     }
 
-    char newpath[4096];
-    snprintf(newpath, sizeof newpath, "%s:%s", dir, path);
+    /* Sized to fit: a fixed buffer would cut a long PATH short and lose
+     * whatever was at the end of it (often /usr/bin). */
+    size_t len = strlen(dir) + 1 + strlen(path) + 1;
+    char *newpath = malloc(len);
+    if (newpath == NULL)
+        return;
+    snprintf(newpath, len, "%s:%s", dir, path);
     setenv("PATH", newpath, 1);
+    free(newpath);
 }
 
 /* ---- command dispatch --------------------------------------------------- */
@@ -432,7 +527,7 @@ static int run_simple(char **argv) {
  * alone, so `false && a || b` runs b. */
 static int run_chain(const struct and_or *ao) {
     int status = run_simple(ao->cmds[0].argv);
-    for (size_t c = 1; c < ao->n && shell_running; c++) {
+    for (size_t c = 1; c < ao->n && shell_running && !interrupted; c++) {
         enum tok_kind op = ao->cmds[c - 1].next_op;
         if ((op == T_AND_IF && status != 0) || (op == T_OR_IF && status == 0))
             continue;
@@ -450,6 +545,7 @@ static void run_and_or(const struct and_or *ao) {
     /* `a && b &`: the whole chain runs in a child; the shell carries on at
      * once with status 0. No job control yet -- finished background
      * children are reaped before each prompt (reap_background). */
+    flush_all();
     pid_t pid = fork();
     if (pid < 0) {
         perror("ash: fork");
@@ -458,7 +554,18 @@ static void run_and_or(const struct and_or *ao) {
     }
     if (pid == 0) {
         interactive = 0;                /* no farewell banner from `exit` */
-        _exit(run_chain(ao));
+        in_background = 1;
+        signal(SIGINT, SIG_IGN);
+        signal(SIGQUIT, SIG_IGN);
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull != STDIN_FILENO)
+                close(devnull);
+        }
+        int status = run_chain(ao);
+        flush_all();                    /* _exit skips stdio's flush */
+        _exit(status);
     }
     last_status = 0;
 }
@@ -484,7 +591,8 @@ static void run_line(const char *src) {
 
     const struct token *t = tl.v;
     size_t pos = 0;
-    while (shell_running) {
+    interrupted = 0;
+    while (shell_running && !interrupted) {
         while (t[pos].kind == T_NEWLINE)
             pos++;
         if (t[pos].kind == T_EOF)
@@ -529,7 +637,7 @@ static void run_line(const char *src) {
         }
 
         if (!bad)
-            for (size_t a = 0; a < n && shell_running; a++)
+            for (size_t a = 0; a < n && shell_running && !interrupted; a++)
                 run_and_or(&list[a]);
         for (size_t a = 0; a < n; a++)
             and_or_free(&list[a]);
@@ -544,36 +652,122 @@ static void run_line(const char *src) {
 
 /* ---- main --------------------------------------------------------------- */
 
+/* Read all of stdin into one string, for commands piped in rather than
+ * typed: `ssh host < script.sh`, `echo cmd | ash`. Returns NULL on a read
+ * error. */
+static char *read_all_stdin(void) {
+    size_t len = 0, cap = 4096;
+    char *buf = malloc(cap);
+    if (buf == NULL)
+        return NULL;
+    for (;;) {
+        if (len + 1 >= cap) {
+            char *grown = realloc(buf, cap *= 2);
+            if (grown == NULL) {
+                free(buf);
+                return NULL;
+            }
+            buf = grown;
+        }
+        size_t got = fread(buf + len, 1, cap - len - 1, stdin);
+        len += got;
+        if (got == 0) {
+            if (ferror(stdin)) {
+                free(buf);
+                return NULL;
+            }
+            break;
+        }
+    }
+    buf[len] = '\0';
+    return buf;
+}
+
 int main(int argc, char **argv) {
     /* PATH continuity first, so even `ash -c "some-tool ..."` finds ~/.local/bin. */
     ensure_local_bin_on_path();
 
-    /* Non-interactive: `ash -c "command"`. A login shell is invoked like this
-     * by ssh/scp/rsync and some launchers. Other flags (-l, --login, -i, a
-     * leading '-' as argv[0]) are login/interactive markers -- ignore them. */
+    /* Options, the way login programs and tools actually call a shell:
+     *   ash -c 'cmd'   ssh, scp, rsync, launchers
+     *   ash -lc 'cmd'  tools that want a login environment (flags combine)
+     *   ash -l / -i / -s / -   login, interactive, read stdin: accepted
+     *   ash --version / --help print and exit (fastfetch asks `ash --help`)
+     * Anything else is refused with status 2 rather than ignored: an ignored
+     * option used to drop the caller into an interactive shell, which sat
+     * waiting for input that would never come. */
+    int have_c = 0;
+    const char *command = NULL;
     for (int a = 1; a < argc; a++) {
-        /* `ash --version` and `ash --help` print and exit. Other tools ask a
-         * shell about itself this way -- fastfetch runs `ash --help` to learn
-         * the version. Without these, ash started an interactive session and
-         * the caller sat waiting until its own timeout (5 seconds). */
-        if (strcmp(argv[a], "--version") == 0) {
+        const char *arg = argv[a];
+        if (strcmp(arg, "--version") == 0) {
             puts("ash " ASH_VERSION);
             return 0;
         }
-        if (strcmp(argv[a], "--help") == 0) {
+        if (strcmp(arg, "--help") == 0) {
             builtin_help(NULL);
             return 0;
         }
-        if (strcmp(argv[a], "-c") == 0 && a + 1 < argc) {
-            run_line(argv[a + 1]);
-            return last_status;
+        if (strcmp(arg, "--login") == 0 || strcmp(arg, "-") == 0)
+            continue;
+        if (strcmp(arg, "--") == 0) {       /* end of options */
+            if (a + 1 >= argc)
+                break;
+            arg = argv[++a];
+        } else if (arg[0] == '-' && arg[1] == '-') {
+            fprintf(stderr, "ash: %s: invalid option\n", arg);
+            return 2;
+        } else if (arg[0] == '-') {
+            for (const char *f = arg + 1; *f != '\0'; f++) {
+                if (*f == 'c')
+                    have_c = 1;
+                else if (*f != 'l' && *f != 'i' && *f != 's') {
+                    fprintf(stderr, "ash: -%c: invalid option\n", *f);
+                    return 2;
+                }
+            }
+            continue;
         }
+        if (have_c) {
+            /* The command string. Words after it would be $0 $1 ...;
+             * positional parameters arrive with expansion in stage 2. */
+            command = arg;
+            break;
+        }
+        fprintf(stderr, "ash: %s: running script files is not supported yet "
+                        "(stage 6); run it with bash or sh\n", arg);
+        return 2;
     }
 
-    /* Interactive. A login shell must survive Ctrl-C: the shell ignores
-     * SIGINT, children reset it to default before exec. Keep readline out of
-     * signal handling so this one model governs everything. */
+    if (have_c) {
+        if (command == NULL) {
+            fprintf(stderr, "ash: -c: option requires an argument\n");
+            return 2;
+        }
+        run_line(command);
+        return last_status;
+    }
+
+    /* Commands piped in, not typed: no prompt, no line editing, no history,
+     * and the normal (non-interactive) signal handling. */
+    if (!isatty(STDIN_FILENO)) {
+        char *src = read_all_stdin();
+        if (src == NULL) {
+            perror("ash: reading standard input");
+            return 2;
+        }
+        run_line(src);
+        free(src);
+        return last_status;
+    }
+
+    /* Interactive. A login shell must survive the keyboard: it ignores
+     * SIGINT (Ctrl-C), SIGQUIT (Ctrl-\, which used to kill the session) and
+     * SIGTERM, as bash does; each command gets them back before it runs
+     * (child_signals). Keep readline out of signal handling so this one
+     * model governs everything. */
     signal(SIGINT, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
+    signal(SIGTERM, SIG_IGN);
     rl_catch_signals = 0;
 
     interactive = 1;
@@ -590,12 +784,11 @@ int main(int argc, char **argv) {
             break;
         }
         if (*line != '\0')
-            add_history(line);
+            history_record(line);
 
         run_line(line);
         free(line);
     }
 
-    history_save();
     return last_status;
 }

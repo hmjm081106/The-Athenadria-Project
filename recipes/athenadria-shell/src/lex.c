@@ -61,7 +61,13 @@ struct lexer {
     struct sbuf word;
     char *err;
     size_t errlen;
+    int depth;          /* nesting of quotes/$( )/${ }/` ` being scanned */
 };
+
+/* The scanners recurse once per nesting level. Cap it, so a pathological
+ * input ("$($($(..." a million deep) gets a clean error instead of
+ * overflowing the stack. Real scripts nest a handful of levels. */
+#define MAX_NESTING 1000
 
 static int fail(struct lexer *lx, const char *msg) {
     if (lx->err != NULL && lx->errlen > 0)
@@ -83,11 +89,24 @@ static int scan_dollar_brace(struct lexer *lx);
 static int try_dollar(struct lexer *lx) {
     if (lx->s[lx->i] != '$')
         return 0;
-    if (lx->s[lx->i + 1] == '(')
-        return scan_dollar_paren(lx) < 0 ? -1 : 1;
-    if (lx->s[lx->i + 1] == '{')
-        return scan_dollar_brace(lx) < 0 ? -1 : 1;
-    return 0;
+    char n = lx->s[lx->i + 1];
+    if (n != '(' && n != '{')
+        return 0;
+    if (++lx->depth > MAX_NESTING)
+        return fail(lx, "nested too deeply");
+    int r = n == '(' ? scan_dollar_paren(lx) : scan_dollar_brace(lx);
+    lx->depth--;
+    return r < 0 ? -1 : 1;
+}
+
+/* Quotes and backquotes nest inside $( ) too, so they count against the
+ * same limit. */
+static int nest(struct lexer *lx, int (*scan)(struct lexer *)) {
+    if (++lx->depth > MAX_NESTING)
+        return fail(lx, "nested too deeply");
+    int r = scan(lx);
+    lx->depth--;
+    return r;
 }
 
 static int scan_squote(struct lexer *lx) {
@@ -128,7 +147,7 @@ static int scan_dquote(struct lexer *lx) {
             continue;
         }
         if (c == '`') {
-            if (scan_backquote(lx) < 0)
+            if (nest(lx, scan_backquote) < 0)
                 return -1;
             continue;
         }
@@ -172,8 +191,8 @@ static int scan_dollar_paren(struct lexer *lx) {
         if (c == '\0')
             return fail(lx, "unexpected EOF while looking for matching `)'");
         if (c == '\'') { if (scan_squote(lx) < 0) return -1; continue; }
-        if (c == '"')  { if (scan_dquote(lx) < 0) return -1; continue; }
-        if (c == '`')  { if (scan_backquote(lx) < 0) return -1; continue; }
+        if (c == '"')  { if (nest(lx, scan_dquote) < 0) return -1; continue; }
+        if (c == '`')  { if (nest(lx, scan_backquote) < 0) return -1; continue; }
         if (c == '\\' && lx->s[lx->i + 1] != '\0') {
             sb_putc(&lx->word, c);
             sb_putc(&lx->word, lx->s[lx->i + 1]);
@@ -204,8 +223,8 @@ static int scan_dollar_brace(struct lexer *lx) {
         if (c == '\0')
             return fail(lx, "unexpected EOF while looking for matching `}'");
         if (c == '\'') { if (scan_squote(lx) < 0) return -1; continue; }
-        if (c == '"')  { if (scan_dquote(lx) < 0) return -1; continue; }
-        if (c == '`')  { if (scan_backquote(lx) < 0) return -1; continue; }
+        if (c == '"')  { if (nest(lx, scan_dquote) < 0) return -1; continue; }
+        if (c == '`')  { if (nest(lx, scan_backquote) < 0) return -1; continue; }
         if (c == '\\' && lx->s[lx->i + 1] != '\0') {
             sb_putc(&lx->word, c);
             sb_putc(&lx->word, lx->s[lx->i + 1]);
@@ -313,8 +332,8 @@ static int read_word(struct lexer *lx, int *io_number) {
             continue;
         }
         if (c == '\'') { if (scan_squote(lx) < 0) return -1; continue; }
-        if (c == '"')  { if (scan_dquote(lx) < 0) return -1; continue; }
-        if (c == '`')  { if (scan_backquote(lx) < 0) return -1; continue; }
+        if (c == '"')  { if (nest(lx, scan_dquote) < 0) return -1; continue; }
+        if (c == '`')  { if (nest(lx, scan_backquote) < 0) return -1; continue; }
         int d = try_dollar(lx);
         if (d < 0)
             return -1;

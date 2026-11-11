@@ -83,6 +83,14 @@ CASES = [
     (1, "nosuchcmd_athenadria || echo fallback"),
     (1, "cd / && pwd"),
     (1, "cd /nonexistent_athenadria || echo failed"),
+    # ---- stage 1: 0.4 audit regressions ----------------------------------
+    (1, "cd /usr && printenv PWD"),
+    (1, "cd /etc; cd /usr; printenv OLDPWD"),
+    (1, "cd /etc; cd /usr; cd -; echo after-cd-dash"),
+    (1, "cd /usr /etc"),
+    (1, "mkdir d; ./d"),
+    (1, "./no_such_file_athenadria"),
+    (1, "cd /; pwd; cd /usr; pwd"),
     # ---- stage 1: syntax errors (status 2, nothing runs) ------------------
     (1, "echo a; ;"),
     (1, "&& echo a"),
