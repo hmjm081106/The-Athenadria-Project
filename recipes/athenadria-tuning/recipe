@@ -34,9 +34,8 @@ stage() {
         "$STAGE/etc/systemd/system/athenadria-ioscheduler.service"
 
     # Ship the unit already enabled. This symlink is exactly what
-    # `systemctl enable` creates, and shipping it is how live/staging-root
-    # already enables athenadria-install.service - the installer has no
-    # chance to run systemctl inside a target root that is not booted.
+    # `systemctl enable` creates - the installer has no chance to run
+    # systemctl inside a target root that is not booted.
     install -d "$STAGE/etc/systemd/system/multi-user.target.wants"
     ln -sf /etc/systemd/system/athenadria-ioscheduler.service \
         "$STAGE/etc/systemd/system/multi-user.target.wants/athenadria-ioscheduler.service"
