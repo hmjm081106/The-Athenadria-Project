@@ -7,6 +7,8 @@ the few third-party files that are not the project's.
 Athenadria™, Minerva™ and Leaena™ are marks of The Athenadria Project and may
 not be used without permission - see `TRADEMARK`.
 
+Athenadria is designed and built by Hmjm.
+
 Working copy of the code that lives in system paths on a running Athenadria
 install, put under git so changes are reviewable and reversible. The system is
 the deployment target, not the source of truth; edit here, then install.
