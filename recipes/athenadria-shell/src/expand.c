@@ -285,7 +285,17 @@ static const char *param_value(const char *p, size_t plen, char **tofree) {
                 return NULL;
             snprintf(buf, sizeof buf, "%ld", (long)last_bg_pid);
             break;
-        case '-': buf[0] = '\0'; break;     /* no options are settable yet (stage 9) */
+        case '-': {                         /* the set options, as letters */
+            size_t k = 0;
+            if (opt_errexit) buf[k++] = 'e';
+            if (opt_noglob)  buf[k++] = 'f';
+            if (opt_noexec)  buf[k++] = 'n';
+            if (opt_nounset) buf[k++] = 'u';
+            if (opt_xtrace)  buf[k++] = 'x';
+            if (shell_interactive()) buf[k++] = 'i';
+            buf[k] = '\0';
+            break;
+        }
         default: {                          /* @ and * */
             size_t n = pos_count();
             if (n == 0)
@@ -483,6 +493,18 @@ static size_t try_tilde(struct exp *e, const char *s, size_t i, size_t len, int 
     return j - i;
 }
 
+/* set -u: expanding an unset parameter is an error ($@ and $* never are).
+ * Returns 1 (after saying so) if v is such a value. */
+static int unbound(struct exp *e, const char *p, size_t plen, const char *v) {
+    if (v != NULL || !opt_nounset)
+        return 0;
+    if (plen == 1 && (p[0] == '@' || p[0] == '*'))
+        return 0;
+    fprintf(stderr, "ash: %.*s: unbound variable\n", (int)plen, p);
+    e->err = 127;                       /* what bash -c exits with */
+    return 1;
+}
+
 static void bad_substitution(struct exp *e, const char *b, size_t blen) {
     fprintf(stderr, "ash: ${%.*s}: bad substitution\n", (int)blen, b);
     e->err = 1;
@@ -506,6 +528,10 @@ static void expand_brace(struct exp *e, const char *b, size_t blen, int dq) {
         } else {
             char *tofree;
             const char *v = param_value(b + 1, blen - 1, &tofree);
+            if (unbound(e, b + 1, blen - 1, v)) {
+                free(tofree);
+                return;
+            }
             snprintf(buf, sizeof buf, "%zu", v ? strlen(v) : (size_t)0);
             free(tofree);
         }
@@ -525,7 +551,8 @@ static void expand_brace(struct exp *e, const char *b, size_t blen, int dq) {
         }
         char *tofree;
         const char *v = param_value(b, p, &tofree);
-        emit_value(e, v ? v : "", dq);
+        if (!unbound(e, b, p, v))
+            emit_value(e, v ? v : "", dq);
         free(tofree);
         return;
     }
@@ -552,6 +579,10 @@ static void expand_brace(struct exp *e, const char *b, size_t blen, int dq) {
     int null = v == NULL || (colon && *v == '\0');
     if (dq)
         e->dq_only_at = 0;
+    if ((op == '#' || op == '%' || op == '/') && unbound(e, b, p, v)) {
+        free(tofree);
+        return;
+    }
 
     switch (op) {
     case '-':
@@ -691,7 +722,8 @@ static void expand_arith(struct exp *e, const char *s, size_t len, int dq) {
     char err[128];
     if (arith_eval(expr, &v, err, sizeof err) < 0) {
         fprintf(stderr, "ash: %s: %s\n", expr, err);
-        e->err = 1;
+        /* set -u's error exits 127 everywhere, as in bash. */
+        e->err = strstr(err, "unbound variable") ? 127 : 1;
     } else {
         char buf[32];
         snprintf(buf, sizeof buf, "%ld", v);
@@ -774,7 +806,8 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
                 } else {
                     char *tofree;
                     const char *v = param_value(s + i + 1, 1, &tofree);
-                    emit_value(e, v ? v : "", dq);
+                    if (!unbound(e, s + i + 1, 1, v))
+                        emit_value(e, v ? v : "", dq);
                     free(tofree);
                 }
                 i += 2;
@@ -783,7 +816,8 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
                 size_t k = name_len(s + i + 1, len - i - 1);
                 char *tofree;
                 const char *v = param_value(s + i + 1, k, &tofree);
-                emit_value(e, v ? v : "", dq);
+                if (!unbound(e, s + i + 1, k, v))
+                    emit_value(e, v ? v : "", dq);
                 free(tofree);
                 i += 1 + k;
                 continue;
@@ -832,7 +866,8 @@ static char **glob_fields(struct exp *e, size_t *n) {
     }
     for (size_t k = 0; k < e->n; k++) {
         glob_t g;
-        if (e->pv[k] != NULL && glob(e->pv[k], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
+        if (e->pv[k] != NULL && !opt_noglob &&
+            glob(e->pv[k], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
             if (out_n + g.gl_pathc + 1 > out_cap) {
                 out_cap = out_n + g.gl_pathc + 1 + (e->n - k);
                 char **grown = realloc(out, out_cap * sizeof *out);
@@ -863,7 +898,7 @@ static char **glob_fields(struct exp *e, size_t *n) {
             else
                 free(e->v[k]);
         } else {
-            if (e->pv[k] != NULL)
+            if (e->pv[k] != NULL && !opt_noglob)
                 globfree(&g);
             out[out_n++] = e->v[k];
         }

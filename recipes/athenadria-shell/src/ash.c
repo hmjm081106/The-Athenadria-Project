@@ -1,9 +1,15 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.11, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.12, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.12, roadmap stage 9: shell options and traps. set -e (with bash's
+ *     exemptions: conditions, all but the last of && ||, `!`, and what
+ *     they call), -u, -x, -f, -n, -o pipefail, as `set` arguments or on
+ *     the command line; trap for EXIT and signals, run at the next safe
+ *     point with $? preserved, reset in subshells (ignored ones stay
+ *     ignored). The roadmap's nine stages are all in.
  *   - 0.11, roadmap stage 8: here-documents. << and <<- (tabs stripped),
  *     quoted delimiters for a literal body, several per line, in loops,
  *     functions and $( ); the body is fed from an in-memory file, so any
@@ -86,9 +92,11 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh): set -e, set -u, set -x, pipefail and
- * traps -- stage 9. bash remains /bin/sh and the system's script engine
- * until ash passes the bash-oracle harness (tests/ash/) for that stage.
+ * The nine stages of the roadmap are done. bash remains /bin/sh and the
+ * system's script engine until ash has proven itself on real scripts (a
+ * corpus run under both shells, then a flip on a VM first). Not done:
+ * job control (fg/bg/^Z), arrays (recipes use them), aliases, getopts,
+ * printf and test as built-ins (the programs are used), and an rc file.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -98,6 +106,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
@@ -120,7 +129,7 @@
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.11"
+#define ASH_VERSION "0.12"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -134,6 +143,10 @@ static int interactive = 0;
 /* 1 inside a background (&) child: its commands keep ignoring SIGINT and
  * SIGQUIT, so Ctrl-C at the prompt does not kill background work. */
 static int in_background = 0;
+
+int shell_interactive(void) {
+    return interactive;
+}
 /* Set when a foreground command was killed by Ctrl-C. At the prompt that
  * abandons the rest of the line, as bash does: Ctrl-C during
  * `sleep 100; rm x` must not go on to run the rm. An expansion error at
@@ -166,6 +179,35 @@ static int return_status = 0;
  * rest of the shell instead of being undone after the command. */
 static int keep_redirs = 0;
 
+/* Shell options (see vars.h). */
+int opt_errexit = 0;
+int opt_nounset = 0;
+int opt_xtrace = 0;
+int opt_noglob = 0;
+int opt_noexec = 0;
+int opt_pipefail = 0;
+
+/* set -e does not apply while this is above 0: in the condition of an
+ * if / while / until, in any part of an && || list but the last, under a
+ * `!`, and in everything those run -- functions included. */
+static int errexit_ignored = 0;
+
+/* Traps. trap_action[0] is EXIT; the others are signal numbers. NULL is the
+ * default, "" ignores the signal. A trapped signal only raises a flag; the
+ * action runs at the next safe point, after the current command (bash
+ * waits for a foreground command to finish, too). */
+#define NTRAP 65
+static char *trap_action[NTRAP];
+static volatile sig_atomic_t trap_pending[NTRAP];
+static volatile sig_atomic_t any_trap_pending = 0;
+
+static void on_trapped(int sig) {
+    if (sig > 0 && sig < NTRAP) {
+        trap_pending[sig] = 1;
+        any_trap_pending = 1;
+    }
+}
+
 /* Ctrl-C while the interactive shell was itself busy (`while true; do
  * true; done` between two commands): nothing dies of it, so this flag is
  * how the loop learns to stop. A Ctrl-C that arrives while the shell is
@@ -176,7 +218,10 @@ static volatile sig_atomic_t pending_sigint = 0;
 static volatile sig_atomic_t waiting_for_child = 0;
 
 static void on_sigint(int sig) {
-    (void)sig;
+    if (trap_action[SIGINT] != NULL && trap_action[SIGINT][0] != '\0') {
+        on_trapped(sig);                /* `trap ... INT` takes it over */
+        return;
+    }
     if (!waiting_for_child)
         pending_sigint = 1;
 }
@@ -202,11 +247,15 @@ static void flush_all(void) {
  * control) and read from /dev/null instead of fighting the prompt for the
  * keyboard. */
 static void child_signals(void) {
-    signal(SIGTERM, SIG_DFL);
+    /* `trap '' SIG` is inherited: an ignored signal stays ignored. */
+    if (trap_action[SIGTERM] == NULL || trap_action[SIGTERM][0] != '\0')
+        signal(SIGTERM, SIG_DFL);
     if (in_background)
         return;
-    signal(SIGINT, SIG_DFL);
-    signal(SIGQUIT, SIG_DFL);
+    if (trap_action[SIGINT] == NULL || trap_action[SIGINT][0] != '\0')
+        signal(SIGINT, SIG_DFL);
+    if (trap_action[SIGQUIT] == NULL || trap_action[SIGQUIT][0] != '\0')
+        signal(SIGQUIT, SIG_DFL);
 }
 
 /* exec argv in this process; only returns by exiting. */
@@ -236,7 +285,9 @@ static int wait_for(pid_t pid) {
     }
     waiting_for_child = 0;
     if (WIFSIGNALED(status)) {
-        if (WTERMSIG(status) == SIGINT && interactive && !interrupted) {
+        /* With `trap ... INT` the trap runs and the line goes on. */
+        int int_trapped = trap_action[SIGINT] != NULL && trap_action[SIGINT][0] != '\0';
+        if (WTERMSIG(status) == SIGINT && interactive && !interrupted && !int_trapped) {
             interrupted = 1;
             putchar('\n');             /* the prompt starts on a fresh line */
         }
@@ -413,6 +464,7 @@ static int builtin_command(char **args);
 static int builtin_builtin(char **args);
 static int builtin_read(char **args);
 static int builtin_wait(char **args);
+static int builtin_trap(char **args);
 
 /* help lists the table, so forward-declare it. */
 static const builtin builtins[];
@@ -459,6 +511,7 @@ static const builtin builtins[] = {
     { "builtin", builtin_builtin, "builtin b ...   run the built-in b, even if a function hides it" },
     { "read",    builtin_read,    "read [-r] x ... read a line into variables" },
     { "wait",    builtin_wait,    "wait [pid]      wait for background commands" },
+    { "trap",    builtin_trap,    "trap cmd SIG    run cmd on a signal, or on EXIT" },
     /* Athenadria-native: Minerva's dependency intelligence as shell verbs. */
     { "why",     builtin_why,     "why <soname>    what loads this library, and from where" },
     { "deps",    builtin_deps,    "deps <pkg>      packages this one links against" },
@@ -936,6 +989,51 @@ static int apply_redirs(const struct node *n, struct redir_undo *u) {
 
 /* ---- simple commands ---------------------------------------------------- */
 
+/* set -x: print the command, after expansion, to stderr. PS4 ("+ ") first;
+ * words that would not survive being typed back in are single-quoted. */
+static void xtrace_word(FILE *f, const char *w) {
+    int plain = *w != '\0';
+    for (const char *c = w; *c; c++)
+        if (strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./=:@%+,-", *c) == NULL)
+            plain = 0;
+    if (plain) {
+        fputs(w, f);
+        return;
+    }
+    fputc('\'', f);
+    for (const char *c = w; *c; c++) {
+        if (*c == '\'')
+            fputs("'\\''", f);
+        else
+            fputc(*c, f);
+    }
+    fputc('\'', f);
+}
+
+static void xtrace(const struct node *sc, size_t na, char **argv) {
+    const char *ps4 = var_get("PS4");
+    fputs(ps4 ? ps4 : "+ ", stderr);
+    int first = 1;
+    for (size_t a = 0; a < na; a++) {
+        const char *eq = strchr(sc->words[a], '=');
+        const char *v = NULL;
+        char *name = strndup(sc->words[a], (size_t)(eq - sc->words[a]));
+        if (name != NULL)
+            v = var_get(name);
+        fprintf(stderr, "%s%s=", first ? "" : " ", name ? name : "");
+        xtrace_word(stderr, v ? v : "");
+        free(name);
+        first = 0;
+    }
+    for (char **w = argv; w != NULL && *w != NULL; w++) {
+        if (!first)
+            fputc(' ', stderr);
+        xtrace_word(stderr, *w);
+        first = 0;
+    }
+    fputc('\n', stderr);
+}
+
 /* Expand and run one simple command, in this order (POSIX 2.9.1): expand
  * the command words, perform the redirections, then the assignments.
  *
@@ -1059,6 +1157,8 @@ static int run_simple(const struct node *sc) {
         free(val);
     }
 
+    if (!failed && opt_xtrace)
+        xtrace(sc, na, argv);
     if (!failed && interrupted)
         status = subst_status;          /* Ctrl-C killed a $( ): the command does not run */
     else if (!failed)
@@ -1091,18 +1191,24 @@ static int run_simple(const struct node *sc) {
 /* ---- the tree walker ---------------------------------------------------- */
 
 static int exec_node(const struct node *n);
+static void run_pending_traps(void);
+static void reset_traps_in_child(void);
+static int pending_trap_signal(void);
+static int finish(void);
 
 /* Run n in a forked copy of the shell and exit with its status. Used for
  * pipeline members, ( subshells ) and background jobs; the copy's changes
  * (cd, variables, exit) never reach this shell. */
 static void exec_in_child(const struct node *n) {
+    reset_traps_in_child();
     interactive = 0;                    /* no farewell banner, no prompt-only behaviour */
     loop_depth = 0;                     /* break in a subshell cannot leave our loop */
     /* A lone simple command has nothing to come back to: exec it in place. */
     no_fork = n->kind == N_SIMPLE ||
               (n->kind == N_PIPELINE && n->nkids == 1 && !n->bang &&
                n->kids[0]->kind == N_SIMPLE);
-    int st = exec_node(n);
+    exec_node(n);
+    int st = finish();                  /* a trap set in the subshell runs on its EXIT */
     flush_all();                        /* _exit skips stdio's flush */
     _exit(st);
 }
@@ -1113,6 +1219,8 @@ static void exec_in_child(const struct node *n) {
  * pipeline and runs in the shell itself. */
 static int run_pipeline(const struct node *pl) {
     int status;
+    if (pl->bang)
+        errexit_ignored++;
     if (pl->nkids == 0) {               /* a lone `!` */
         status = 0;
     } else if (pl->nkids == 1) {
@@ -1168,11 +1276,17 @@ static int run_pipeline(const struct node *pl) {
             close(prev);
         for (size_t k = 0; k < started; k++) {
             int st = wait_for(pids[k]);
-            if (k == pl->nkids - 1)
+            if (opt_pipefail) {
+                if (st != 0)
+                    status = st;        /* the rightmost member that failed */
+            } else if (k == pl->nkids - 1) {
                 status = st;
+            }
         }
         free(pids);
     }
+    if (pl->bang)
+        errexit_ignored--;
     return pl->bang ? !status : status;
 }
 
@@ -1180,11 +1294,17 @@ static int run_pipeline(const struct node *pl) {
  * after || only if it is not. A skipped command leaves the status alone,
  * so `false && a || b` runs b. */
 static int run_and_or(const struct node *ao) {
+    int more = ao->nkids > 1;
+    errexit_ignored += more;
     int status = exec_node(ao->kids[0]);
+    errexit_ignored -= more;
     for (size_t c = 1; c < ao->nkids && !stopping(); c++) {
         if ((ao->ops[c] == T_AND_IF && status != 0) || (ao->ops[c] == T_OR_IF && status == 0))
             continue;
+        more = c + 1 < ao->nkids;
+        errexit_ignored += more;
         status = exec_node(ao->kids[c]);
+        errexit_ignored -= more;
     }
     return status;
 }
@@ -1237,7 +1357,9 @@ static int run_subshell(const struct node *n) {
 }
 
 static int run_if(const struct node *n) {
+    errexit_ignored++;
     int c = exec_node(n->cond);
+    errexit_ignored--;
     if (stopping())
         return c;
     if (c == 0)
@@ -1260,7 +1382,9 @@ static int run_while(const struct node *n, int until) {
     int status = 0;
     loop_depth++;
     for (;;) {
+        errexit_ignored++;
         int c = exec_node(n->cond);
+        errexit_ignored--;
         if (breaking || continuing) {
             if (loop_should_stop())
                 break;
@@ -1363,6 +1487,8 @@ static int run_case(const struct node *n) {
 static int exec_node(const struct node *n) {
     struct redir_undo undo = { 0 };
     int status;
+    if (opt_noexec && !interactive)     /* set -n: from here on, nothing runs */
+        return last_status;
     if (n->kind != N_SIMPLE && n->nredir > 0) {
         status = apply_redirs(n, &undo);
         if (status != 0) {
@@ -1387,7 +1513,15 @@ static int exec_node(const struct node *n) {
     }
     if (n->kind != N_SIMPLE && n->nredir > 0)
         undo_redirs(&undo);
-    return last_status = status;
+    last_status = status;
+    /* set -e: a pipeline that fails where failure is not being tested
+     * ends the shell (or the subshell it runs in). */
+    if (n->kind == N_PIPELINE && !n->bang && status != 0 && opt_errexit &&
+        errexit_ignored == 0 && shell_running && !returning && !breaking && !continuing)
+        shell_running = 0;
+    if (any_trap_pending)
+        run_pending_traps();
+    return last_status;
 }
 
 static void reap_background(void) {
@@ -1871,26 +2005,85 @@ static int builtin_unset(char **args) {
     return status;
 }
 
-/* set: list variables, or set the positional parameters. Shell options
- * (-e, -u, -x, -o pipefail) are stage 9; refusing them out loud beats a
- * script believing it runs under -e when it does not. */
+/* The options set -o knows, and the letter each one also has. */
+static const struct {
+    const char *name;
+    char letter;
+    int *flag;
+} shell_options[] = {
+    { "errexit",  'e', &opt_errexit },
+    { "noglob",   'f', &opt_noglob },
+    { "noexec",   'n', &opt_noexec },
+    { "nounset",  'u', &opt_nounset },
+    { "xtrace",   'x', &opt_xtrace },
+    { "pipefail", 0,   &opt_pipefail },
+};
+#define N_SHELL_OPTIONS (sizeof shell_options / sizeof shell_options[0])
+
+/* Turn option `letter` (or long `name`) on or off. -1 if there is no
+ * such option. */
+static int set_option(char letter, const char *name, int on) {
+    for (size_t k = 0; k < N_SHELL_OPTIONS; k++) {
+        if ((letter && shell_options[k].letter == letter) ||
+            (name && strcmp(shell_options[k].name, name) == 0)) {
+            *shell_options[k].flag = on;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* set: with no arguments, list the variables. -e -u -x -f -n (and + to
+ * turn off), -o name / +o name, -o alone to show them all; whatever is
+ * left (or everything after --) becomes $1 $2 .... */
 static int builtin_set(char **args) {
     if (args[1] == NULL) {
         var_print_all();
         return 0;
     }
     size_t i = 1;
-    if (strcmp(args[1], "--") == 0) {
-        i = 2;
-    } else if (args[1][0] == '-' || args[1][0] == '+') {
-        fprintf(stderr, "ash: set: %s: not supported yet (shell options arrive in stage 9)\n",
-                args[1]);
-        return 2;
+    int had_dashdash = 0;
+    for (; args[i] != NULL; i++) {
+        const char *a = args[i];
+        if (strcmp(a, "--") == 0) {
+            had_dashdash = 1;
+            i++;
+            break;
+        }
+        if ((a[0] != '-' && a[0] != '+') || a[1] == '\0')
+            break;
+        int on = a[0] == '-';
+        if (strcmp(a + 1, "o") == 0) {
+            if (args[i + 1] == NULL) {
+                for (size_t k = 0; k < N_SHELL_OPTIONS; k++) {
+                    if (on)
+                        printf("%-15s\t%s\n", shell_options[k].name,
+                               *shell_options[k].flag ? "on" : "off");
+                    else
+                        printf("set %co %s\n", *shell_options[k].flag ? '-' : '+',
+                               shell_options[k].name);
+                }
+                return 0;
+            }
+            if (set_option(0, args[++i], on) < 0) {
+                fprintf(stderr, "ash: set: %s: invalid option name\n", args[i]);
+                return 2;
+            }
+            continue;
+        }
+        for (const char *f = a + 1; *f; f++) {
+            if (set_option(*f, NULL, on) < 0) {
+                fprintf(stderr, "ash: set: %c%c: invalid option\n", a[0], *f);
+                return 2;
+            }
+        }
     }
-    size_t n = 0;
-    while (args[i + n] != NULL)
-        n++;
-    pos_set_params(n, args + i);
+    if (args[i] != NULL || had_dashdash) {
+        size_t n = 0;
+        while (args[i + n] != NULL)
+            n++;
+        pos_set_params(n, args + i);
+    }
     return 0;
 }
 
@@ -2090,6 +2283,11 @@ static int builtin_read(char **args) {
                 stopping();             /* turns the Ctrl-C into `interrupted` */
                 return 130;
             }
+            if (any_trap_pending) {
+                free(line.s);
+                free(esc.s);
+                return 128 + pending_trap_signal();
+            }
             continue;
         }
         if (r <= 0) {
@@ -2196,6 +2394,8 @@ static int builtin_wait(char **args) {
             pid_t r = waitpid(-1, NULL, 0);
             if (r > 0)
                 continue;
+            if (errno == EINTR && any_trap_pending)
+                return 128 + pending_trap_signal();
             if (errno == EINTR && !pending_sigint)
                 continue;
             break;
@@ -2232,6 +2432,216 @@ static int builtin_wait(char **args) {
     return status;
 }
 
+/* ---- traps (stage 9) ---------------------------------------------------- */
+
+static const struct {
+    const char *name;
+    int sig;
+} signal_names[] = {
+    { "EXIT", 0 },        { "HUP", SIGHUP },     { "INT", SIGINT },
+    { "QUIT", SIGQUIT },  { "ILL", SIGILL },     { "TRAP", SIGTRAP },
+    { "ABRT", SIGABRT },  { "BUS", SIGBUS },     { "FPE", SIGFPE },
+    { "KILL", SIGKILL },  { "USR1", SIGUSR1 },   { "SEGV", SIGSEGV },
+    { "USR2", SIGUSR2 },  { "PIPE", SIGPIPE },   { "ALRM", SIGALRM },
+    { "TERM", SIGTERM },  { "CHLD", SIGCHLD },   { "CONT", SIGCONT },
+    { "STOP", SIGSTOP },  { "TSTP", SIGTSTP },   { "TTIN", SIGTTIN },
+    { "TTOU", SIGTTOU },  { "URG", SIGURG },     { "XCPU", SIGXCPU },
+    { "XFSZ", SIGXFSZ },  { "VTALRM", SIGVTALRM }, { "PROF", SIGPROF },
+    { "WINCH", SIGWINCH }, { "IO", SIGIO },      { "SYS", SIGSYS },
+};
+#define N_SIGNAL_NAMES (sizeof signal_names / sizeof signal_names[0])
+
+/* EXIT, INT, SIGINT, int, 2 -> the number; -1 if it is none of those. */
+static int parse_signal(const char *s) {
+    if (*s >= '0' && *s <= '9') {
+        char *end;
+        long v = strtol(s, &end, 10);
+        return (*end == '\0' && v >= 0 && v < NTRAP) ? (int)v : -1;
+    }
+    if (strncasecmp(s, "SIG", 3) == 0)
+        s += 3;
+    for (size_t k = 0; k < N_SIGNAL_NAMES; k++)
+        if (strcasecmp(s, signal_names[k].name) == 0)
+            return signal_names[k].sig;
+    return -1;
+}
+
+static const char *signal_name(int sig, char *buf, size_t n) {
+    for (size_t k = 0; k < N_SIGNAL_NAMES; k++) {
+        if (signal_names[k].sig == sig) {
+            snprintf(buf, n, "%s%s", sig == 0 ? "" : "SIG", signal_names[k].name);
+            return buf;
+        }
+    }
+    snprintf(buf, n, "%d", sig);
+    return buf;
+}
+
+/* Put a signal back to what the shell does without a trap. */
+static void default_disposition(int sig) {
+    if (interactive && sig == SIGINT) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_sigint;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGINT, &sa, NULL);
+    } else if (interactive && (sig == SIGQUIT || sig == SIGTERM)) {
+        signal(sig, SIG_IGN);
+    } else {
+        signal(sig, SIG_DFL);
+    }
+}
+
+static void set_trap(int sig, const char *action) {
+    free(trap_action[sig]);
+    trap_action[sig] = NULL;
+    if (action != NULL) {
+        trap_action[sig] = strdup(action);
+        if (trap_action[sig] == NULL) {
+            perror("ash: strdup");
+            exit(2);
+        }
+    }
+    if (sig == 0)
+        return;
+    if (action == NULL) {
+        default_disposition(sig);
+    } else if (*action == '\0') {
+        signal(sig, SIG_IGN);
+    } else if (sig == SIGINT && interactive) {
+        default_disposition(sig);       /* on_sigint hands it to the trap */
+    } else {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = on_trapped;
+        sigemptyset(&sa.sa_mask);
+        sigaction(sig, &sa, NULL);      /* no SA_RESTART: wait and read return */
+    }
+}
+
+/* A subshell starts with the traps reset, except that ignored signals stay
+ * ignored (POSIX). */
+static void reset_traps_in_child(void) {
+    for (int sig = 0; sig < NTRAP; sig++) {
+        trap_pending[sig] = 0;
+        if (trap_action[sig] != NULL && trap_action[sig][0] != '\0') {
+            free(trap_action[sig]);
+            trap_action[sig] = NULL;
+            if (sig != 0)
+                signal(sig, SIG_DFL);
+        }
+    }
+    any_trap_pending = 0;
+}
+
+static int pending_trap_signal(void) {
+    for (int sig = 1; sig < NTRAP; sig++)
+        if (trap_pending[sig])
+            return sig;
+    return 0;
+}
+
+/* Run a trap's action. $? inside it is the status from before, and is put
+ * back after it -- unless the action ends the shell with exit. */
+static void run_trap_action(const char *action) {
+    char *copy = strdup(action);        /* the action may replace its own trap */
+    if (copy == NULL) {
+        perror("ash: strdup");
+        exit(2);
+    }
+    int saved = last_status;
+    int saved_ignored = errexit_ignored;
+    run_source(copy, 1);
+    errexit_ignored = saved_ignored;
+    if (shell_running)
+        last_status = saved;
+    free(copy);
+}
+
+static void run_pending_traps(void) {
+    static int running = 0;
+    if (running)
+        return;                         /* a signal during a trap waits its turn */
+    running = 1;
+    while (any_trap_pending) {
+        any_trap_pending = 0;
+        for (int sig = 1; sig < NTRAP; sig++) {
+            if (!trap_pending[sig])
+                continue;
+            trap_pending[sig] = 0;
+            if (trap_action[sig] != NULL && trap_action[sig][0] != '\0')
+                run_trap_action(trap_action[sig]);
+        }
+    }
+    running = 0;
+}
+
+/* The shell is about to end: run the EXIT trap once and return the status
+ * to exit with -- the one it was leaving with, or the trap's own `exit n`. */
+static int finish(void) {
+    if (trap_action[0] == NULL || trap_action[0][0] == '\0')
+        return last_status;
+    char *action = trap_action[0];
+    trap_action[0] = NULL;              /* runs once, even if it calls exit */
+    int status = last_status;
+    shell_running = 1;
+    interrupted = returning = breaking = continuing = 0;
+    errexit_ignored = 0;
+    run_source(action, 1);
+    if (!shell_running)
+        status = last_status;           /* the trap said `exit n` */
+    shell_running = 0;
+    free(action);
+    flush_all();
+    return status;
+}
+
+/* trap [-p] | trap action sig... | trap - sig... | trap '' sig... */
+static int builtin_trap(char **args) {
+    size_t i = 1;
+    if (args[i] != NULL && strcmp(args[i], "--") == 0)
+        i++;
+    if (args[i] == NULL || strcmp(args[i], "-p") == 0) {
+        for (int sig = 0; sig < NTRAP; sig++) {
+            if (trap_action[sig] == NULL)
+                continue;
+            char name[32];
+            fputs("trap -- '", stdout);
+            for (const char *c = trap_action[sig]; *c; c++) {
+                if (*c == '\'')
+                    fputs("'\\''", stdout);
+                else
+                    putchar(*c);
+            }
+            printf("' %s\n", signal_name(sig, name, sizeof name));
+        }
+        return 0;
+    }
+    const char *action = args[i++];
+    int reset = strcmp(action, "-") == 0;
+    /* POSIX: a first operand that is a signal number means "reset". */
+    if (args[i] == NULL) {
+        int sig = (*action >= '0' && *action <= '9') ? parse_signal(action) : -1;
+        if (sig < 0) {
+            fprintf(stderr, "ash: trap: usage: trap [-p] [action signal ...]\n");
+            return 2;
+        }
+        set_trap(sig, NULL);
+        return 0;
+    }
+    int status = 0;
+    for (; args[i] != NULL; i++) {
+        int sig = parse_signal(args[i]);
+        if (sig < 0) {
+            fprintf(stderr, "ash: trap: %s: invalid signal specification\n", args[i]);
+            status = 1;
+            continue;
+        }
+        set_trap(sig, reset ? NULL : action);
+    }
+    return status;
+}
+
 /* ---- command substitution ----------------------------------------------- */
 
 /* $(cmd): run cmd in a forked copy of the shell with its stdout on a pipe,
@@ -2252,15 +2662,18 @@ char *shell_capture(const char *src) {
         return NULL;
     }
     if (pid == 0) {
+        reset_traps_in_child();
         child_signals();
         dup2(fds[1], STDOUT_FILENO);
         close(fds[1]);
         close(fds[0]);
         interactive = 0;
         no_fork = 0;
+        opt_errexit = 0;                /* bash clears -e inside $( ) */
         run_line(src);
+        int st = finish();
         flush_all();
-        _exit(last_status);
+        _exit(st);
     }
     close(fds[1]);
 
@@ -2365,9 +2778,18 @@ int main(int argc, char **argv) {
             return 2;
         } else if (arg[0] == '-') {
             for (const char *f = arg + 1; *f != '\0'; f++) {
-                if (*f == 'c')
+                if (*f == 'c') {
                     have_c = 1;
-                else if (*f != 'l' && *f != 'i' && *f != 's') {
+                } else if (*f == 'o') {
+                    /* -o name, as in set -o */
+                    if (a + 1 >= argc || set_option(0, argv[a + 1], 1) < 0) {
+                        fprintf(stderr, "ash: -o: %s: invalid option name\n",
+                                a + 1 < argc ? argv[a + 1] : "");
+                        return 2;
+                    }
+                    a++;
+                } else if (*f != 'l' && *f != 'i' && *f != 's' &&
+                           set_option(*f, NULL, 1) < 0) {
                     fprintf(stderr, "ash: -%c: invalid option\n", *f);
                     return 2;
                 }
@@ -2397,7 +2819,7 @@ int main(int argc, char **argv) {
             pos_set(argv[command_at + 1], (size_t)(argc - command_at - 2),
                     argv + command_at + 2);
         run_line(command);
-        return last_status;
+        return finish();
     }
 
     if (script != NULL) {
@@ -2410,7 +2832,7 @@ int main(int argc, char **argv) {
         pos_set(script, (size_t)(argc - script_at - 1), argv + script_at + 1);
         run_line(src);
         free(src);
-        return last_status;
+        return finish();
     }
 
     /* Commands piped in, not typed: no prompt, no line editing, no history,
@@ -2423,7 +2845,7 @@ int main(int argc, char **argv) {
         }
         run_line(src);
         free(src);
-        return last_status;
+        return finish();
     }
 
     /* Interactive. A login shell must survive the keyboard: it ignores
@@ -2494,5 +2916,5 @@ int main(int argc, char **argv) {
         free(line);
     }
 
-    return last_status;
+    return finish();
 }

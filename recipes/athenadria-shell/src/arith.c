@@ -81,6 +81,11 @@ static long eval_assign(struct ar *a);
 /* The value of a variable, evaluated as an expression in its own right. */
 static long var_value(struct ar *a, const char *name) {
     const char *v = var_get(name);
+    if (v == NULL && opt_nounset && !a->noeval) {
+        char msg[300];
+        snprintf(msg, sizeof msg, "%s: unbound variable", name);
+        return fail(a, msg);
+    }
     if (v == NULL || *v == '\0')
         return 0;
     if (a->depth >= MAX_DEPTH)

@@ -31,6 +31,16 @@ extern int last_status;         /* $? */
 extern pid_t shell_pid;         /* $$: the shell's own pid, even in a background child */
 extern pid_t last_bg_pid;       /* $!: 0 until the first background command */
 
+/* Shell options (stage 9), set with `set -e` / `set -o pipefail` or on the
+ * command line. Defined in ash.c. */
+extern int opt_errexit;         /* -e: stop at the first failing command */
+extern int opt_nounset;         /* -u: expanding an unset variable is an error */
+extern int opt_xtrace;          /* -x: print each command before running it */
+extern int opt_noglob;          /* -f: no pathname expansion */
+extern int opt_noexec;          /* -n: read commands, run nothing */
+extern int opt_pipefail;        /* -o pipefail: a pipeline fails if any member does */
+int shell_interactive(void);    /* for $-: an `i` when at a prompt */
+
 /* Length of the variable name at the start of s, or 0 if s does not start
  * with one. A name is [A-Za-z_][A-Za-z0-9_]*. */
 size_t name_len(const char *s, size_t max);
