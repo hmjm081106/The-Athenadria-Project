@@ -1,9 +1,15 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.5, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.6, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.6, roadmap stage 3: pipelines and redirections.
+ *         ls /x 2>&1 | grep -c denied; ! true; sort < in > out; cmd >&2
+ *     Every member of a pipeline is forked and the status is the last
+ *     one's; `!` inverts it. Redirections (< > >> <> >| <& >& with fd
+ *     numbers, and >&- to close) are applied to the shell's own fds around
+ *     a command and undone afterwards, so built-ins redirect too.
  *   - 0.5, roadmap stage 2: variables and expansion (vars.c, expand.c).
  *     x=1, $x, ${x}, $? $# $@ $* $$ $! $0-$9, the whole ${x:-w} / ${x#p} /
  *     ${x%p} family plus bash's ${x//p/r}, ~ and ~user, prefix assignments
@@ -14,7 +20,7 @@
  *   - 0.4, roadmap stage 1: a real lexer (lex.c). Quotes ('...', "...",
  *     backslash), comments, and command lists all work:
  *         echo 'a b' && ls -l; false || echo "it failed"; sleep 9 &
- *     Pipes, redirections and ( ) are recognised but refused with a clear
+ *     ( ) and here-documents are recognised but refused with a clear
  *     "not supported yet" instead of being mangled.
  *   - Line editing + history through Athenadria's own line editor
  *     (lineedit.c, replacing GNU readline): arrow keys, Ctrl-R, Tab
@@ -52,16 +58,17 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): pipes and redirections --
- * stage 3; $( ) and $(( )) -- 4; if/for/while/case -- 5; functions, `.`,
- * more built-ins -- 6; globbing and the rest of field splitting -- 7;
- * here-documents -- 8; set -e and traps -- 9. bash remains /bin/sh and the system's script engine until
- * ash passes the bash-oracle harness (tests/ash/) for that stage.
+ * Not yet (the roadmap to /bin/sh, in order): $( ) and $(( )) -- stage 4;
+ * if/for/while/case -- 5; functions, `.`, more built-ins -- 6; globbing and
+ * the rest of field splitting -- 7; here-documents -- 8; set -e and traps
+ * -- 9. bash remains /bin/sh and the system's script engine until ash
+ * passes the bash-oracle harness (tests/ash/) for that stage.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
  */
 
+#define _GNU_SOURCE                     /* pipe2 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,7 +91,7 @@
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.5"
+#define ASH_VERSION "0.6"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -103,6 +110,10 @@ static int in_background = 0;
  * `sleep 100; rm x` must not go on to run the rm. An expansion error at
  * the prompt (`${x:?}`) abandons the line the same way. */
 static int interrupted = 0;
+
+/* 1 inside a forked pipeline member: there is no shell left to return to,
+ * so an external command replaces the process instead of forking again. */
+static int no_fork = 0;
 
 static char history_path[PATH_MAX];
 
@@ -132,25 +143,22 @@ static void child_signals(void) {
     signal(SIGQUIT, SIG_DFL);
 }
 
-static int spawn(char **argv) {
-    flush_all();
-    pid_t pid = fork();
-    if (pid < 0) {
-        perror("ash: fork");
-        return 1;
-    }
-    if (pid == 0) {
-        child_signals();
-        execvp(argv[0], argv);
-        /* Same exit codes as bash: 127 = not found, 126 = found but cannot
-         * be run (a directory, no execute permission). */
-        int code = errno == ENOENT ? 127 : 126;
-        if (errno == ENOENT && strchr(argv[0], '/') == NULL)
-            fprintf(stderr, "ash: %s: command not found\n", argv[0]);
-        else
-            fprintf(stderr, "ash: %s: %s\n", argv[0], strerror(errno));
-        _exit(code);
-    }
+/* exec argv in this process; only returns by exiting. */
+static void exec_command(char **argv) {
+    execvp(argv[0], argv);
+    /* Same exit codes as bash: 127 = not found, 126 = found but cannot be
+     * run (a directory, no execute permission). */
+    int code = errno == ENOENT ? 127 : 126;
+    if (errno == ENOENT && strchr(argv[0], '/') == NULL)
+        fprintf(stderr, "ash: %s: command not found\n", argv[0]);
+    else
+        fprintf(stderr, "ash: %s: %s\n", argv[0], strerror(errno));
+    _exit(code);
+}
+
+/* Wait for one child and turn how it ended into a shell status. A child
+ * killed by Ctrl-C at the prompt abandons the rest of the line. */
+static int wait_for(pid_t pid) {
     int status;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) {
@@ -159,13 +167,29 @@ static int spawn(char **argv) {
         }
     }
     if (WIFSIGNALED(status)) {
-        if (WTERMSIG(status) == SIGINT && interactive) {
+        if (WTERMSIG(status) == SIGINT && interactive && !interrupted) {
             interrupted = 1;
             putchar('\n');             /* the prompt starts on a fresh line */
         }
         return 128 + WTERMSIG(status);
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+static int spawn(char **argv) {
+    flush_all();
+    if (no_fork)
+        exec_command(argv);
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("ash: fork");
+        return 1;
+    }
+    if (pid == 0) {
+        child_signals();
+        exec_command(argv);
+    }
+    return wait_for(pid);
 }
 
 /* ---- built-ins ---------------------------------------------------------- */
@@ -409,38 +433,91 @@ static void ensure_local_bin_on_path(void) {
     free(newpath);
 }
 
-/* ---- command dispatch --------------------------------------------------- */
+/* ---- running a command line --------------------------------------------- */
 
-/* ---- running a command line (stage 1: lexer + lists) -------------------- */
-
-/* One simple command and how it connects to the next one in its and-or
- * chain: T_AND_IF (&&), T_OR_IF (||), or T_EOF for the last command.
+/* The grammar ash runs so far (POSIX names):
  *
- * The words stay raw (quotes and all) until the command is about to run.
- * Expanding while parsing would be wrong: in `x=1 && echo $x` the whole
- * chain is parsed before x=1 has run. */
+ *   list      := and_or ( (';' | '&') and_or )* [';' | '&']
+ *   and_or    := pipeline ( ('&&' | '||') newline* pipeline )*
+ *   pipeline  := ['!'] command ( '|' newline* command )*
+ *   command   := ( word | redirect )+
+ *   redirect  := [IO_NUMBER] ('<' | '>' | '>>' | '<>' | '>|' | '<&' | '>&') word
+ */
+
+/* One redirection: `2>err` is { fd 2, T_GREAT, "err" }. */
+struct redir {
+    int fd;                             /* the fd being redirected */
+    enum tok_kind op;
+    char *target;                       /* raw word, expanded when it runs */
+};
+
+/* One simple command. The words stay raw (quotes and all) until the command
+ * is about to run. Expanding while parsing would be wrong: in
+ * `x=1 && echo $x` the whole chain is parsed before x=1 has run. */
 struct simple_cmd {
-    char **words;                       /* raw words */
+    char **words;
     size_t n;
+    struct redir *redirs;
+    size_t nredir;
+};
+
+/* `a | b | c`, or `! a | b`, and how it connects to the next pipeline in
+ * its and-or chain: T_AND_IF (&&), T_OR_IF (||), or T_EOF for the last. */
+struct pipeline {
+    struct simple_cmd *cmds;
+    size_t n;
+    int bang;                           /* leading `!`: invert the status */
     enum tok_kind next_op;
 };
 
 /* An and-or chain: `a && b || c`, run in the foreground or, with a
  * trailing '&', in the background. */
 struct and_or {
-    struct simple_cmd *cmds;
+    struct pipeline *pipes;
     size_t n;
     int background;
 };
 
-static void and_or_free(struct and_or *ao) {
-    for (size_t c = 0; c < ao->n; c++) {
-        for (size_t w = 0; w < ao->cmds[c].n; w++)
-            free(ao->cmds[c].words[w]);
-        free(ao->cmds[c].words);
+static void *xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n);
+    if (q == NULL) {
+        perror("ash: realloc");
+        exit(2);
     }
-    free(ao->cmds);
-    ao->cmds = NULL;
+    return q;
+}
+
+static char *xstrdup(const char *s) {
+    char *d = strdup(s);
+    if (d == NULL) {
+        perror("ash: strdup");
+        exit(2);
+    }
+    return d;
+}
+
+static void simple_free(struct simple_cmd *sc) {
+    for (size_t w = 0; w < sc->n; w++)
+        free(sc->words[w]);
+    free(sc->words);
+    for (size_t r = 0; r < sc->nredir; r++)
+        free(sc->redirs[r].target);
+    free(sc->redirs);
+}
+
+static void pipeline_free(struct pipeline *pl) {
+    for (size_t c = 0; c < pl->n; c++)
+        simple_free(&pl->cmds[c]);
+    free(pl->cmds);
+    pl->cmds = NULL;
+    pl->n = 0;
+}
+
+static void and_or_free(struct and_or *ao) {
+    for (size_t p = 0; p < ao->n; p++)
+        pipeline_free(&ao->pipes[p]);
+    free(ao->pipes);
+    ao->pipes = NULL;
     ao->n = 0;
 }
 
@@ -449,7 +526,8 @@ static void syntax_error(const struct token *t) {
         fprintf(stderr, "ash: syntax error: unexpected end of file\n");
     else
         fprintf(stderr, "ash: syntax error near unexpected token `%s'\n",
-                t->kind == T_WORD ? t->text : tok_spelling(t->kind));
+                t->kind == T_WORD || t->kind == T_IO_NUMBER
+                    ? t->text : tok_spelling(t->kind));
 }
 
 /* Operators the lexer knows but ash cannot run yet. Saying so plainly beats
@@ -457,15 +535,8 @@ static void syntax_error(const struct token *t) {
 static int not_yet(const struct token *t) {
     const char *what;
     switch (t->kind) {
-    case T_PIPE:
-        what = "pipelines (|) arrive in stage 3";
-        break;
     case T_LPAREN:
         what = "subshells ( ) arrive in stage 5";
-        break;
-    case T_IO_NUMBER: case T_LESS: case T_GREAT: case T_DGREAT:
-    case T_LESSAND: case T_GREATAND: case T_LESSGREAT: case T_CLOBBER:
-        what = "redirections arrive in stage 3";
         break;
     case T_DLESS: case T_DLESSDASH:
         what = "here-documents (<<) arrive in stage 8";
@@ -477,59 +548,108 @@ static int not_yet(const struct token *t) {
     return 1;
 }
 
-/* Parse one simple command (one or more words) at *pos. Returns 0, or -1
- * after printing why not. */
-static int parse_simple(const struct token *t, size_t *pos, struct simple_cmd *out) {
-    size_t start = *pos;
-    while (t[*pos].kind == T_WORD)
-        (*pos)++;
-    if (*pos == start) {
-        if (!not_yet(&t[*pos]))
-            syntax_error(&t[*pos]);
-        return -1;
+static int is_redir_op(enum tok_kind k) {
+    switch (k) {
+    case T_LESS: case T_GREAT: case T_DGREAT: case T_LESSGREAT:
+    case T_CLOBBER: case T_LESSAND: case T_GREATAND:
+        return 1;
+    default:
+        return 0;
     }
-    if (not_yet(&t[*pos]))              /* e.g. `echo a | cat`, `echo a >f` */
-        return -1;
+}
 
-    size_t n = *pos - start;
-    out->words = malloc(n * sizeof *out->words);
-    if (out->words == NULL) {
-        perror("ash: malloc");
-        exit(2);
-    }
-    for (size_t w = 0; w < n; w++) {
-        out->words[w] = strdup(t[start + w].text);
-        if (out->words[w] == NULL) {
-            perror("ash: strdup");
-            exit(2);
+/* Parse one simple command at *pos: words and redirections in any order
+ * (`>f echo hi` is fine). Returns 0, or -1 after printing why not. */
+static int parse_command(const struct token *t, size_t *pos, struct simple_cmd *out) {
+    memset(out, 0, sizeof *out);
+    for (;;) {
+        const struct token *tk = &t[*pos];
+        if (tk->kind == T_WORD) {
+            out->words = xrealloc(out->words, (out->n + 1) * sizeof *out->words);
+            out->words[out->n++] = xstrdup(tk->text);
+            (*pos)++;
+            continue;
         }
+        int fd = -1;
+        if (tk->kind == T_IO_NUMBER) {
+            errno = 0;
+            long v = strtol(tk->text, NULL, 10);
+            if (errno != 0 || v > INT_MAX) {
+                fprintf(stderr, "ash: %s: bad file descriptor\n", tk->text);
+                return -1;
+            }
+            fd = (int)v;
+            tk = &t[++(*pos)];          /* the lexer only makes IO_NUMBER before < or > */
+        }
+        if (is_redir_op(tk->kind)) {
+            const struct token *target = &t[*pos + 1];
+            if (target->kind != T_WORD) {
+                if (!not_yet(target))
+                    syntax_error(target);
+                return -1;
+            }
+            enum tok_kind op = tk->kind;
+            if (fd < 0)
+                fd = (op == T_LESS || op == T_LESSGREAT || op == T_LESSAND) ? 0 : 1;
+            out->redirs = xrealloc(out->redirs, (out->nredir + 1) * sizeof *out->redirs);
+            out->redirs[out->nredir++] = (struct redir){ fd, op, xstrdup(target->text) };
+            *pos += 2;
+            continue;
+        }
+        if (not_yet(tk))                /* a here-document, `2<<EOF` too */
+            return -1;
+        break;
     }
-    out->n = n;
-    out->next_op = T_EOF;
+    if (out->n == 0 && out->nredir == 0) {
+        syntax_error(&t[*pos]);
+        return -1;
+    }
     return 0;
 }
 
-/* Parse an and-or chain at *pos:  simple ( (&& | ||) newline* simple )*  */
+/* Parse a pipeline at *pos:  ['!'] command ( '|' newline* command )*  */
+static int parse_pipeline(const struct token *t, size_t *pos, struct pipeline *pl) {
+    memset(pl, 0, sizeof *pl);
+    pl->next_op = T_EOF;
+    /* `!` is a reserved word only as the first word of a pipeline. */
+    while (t[*pos].kind == T_WORD && strcmp(t[*pos].text, "!") == 0) {
+        pl->bang = !pl->bang;
+        (*pos)++;
+    }
+    for (;;) {
+        struct simple_cmd sc;
+        if (parse_command(t, pos, &sc) < 0) {
+            simple_free(&sc);
+            return -1;
+        }
+        pl->cmds = xrealloc(pl->cmds, (pl->n + 1) * sizeof *pl->cmds);
+        pl->cmds[pl->n++] = sc;
+        if (t[*pos].kind != T_PIPE)
+            return 0;
+        (*pos)++;
+        while (t[*pos].kind == T_NEWLINE)   /* `a |<newline> b` continues */
+            (*pos)++;
+    }
+}
+
+/* Parse an and-or chain at *pos:  pipeline ( (&& | ||) newline* pipeline )*  */
 static int parse_and_or(const struct token *t, size_t *pos, struct and_or *ao) {
-    ao->cmds = NULL;
+    ao->pipes = NULL;
     ao->n = 0;
     ao->background = 0;
     for (;;) {
-        struct simple_cmd sc;
-        if (parse_simple(t, pos, &sc) < 0)
+        struct pipeline pl;
+        if (parse_pipeline(t, pos, &pl) < 0) {
+            pipeline_free(&pl);
             return -1;
-        struct simple_cmd *grown = realloc(ao->cmds, (ao->n + 1) * sizeof *grown);
-        if (grown == NULL) {
-            perror("ash: realloc");
-            exit(2);
         }
-        ao->cmds = grown;
-        ao->cmds[ao->n++] = sc;
+        ao->pipes = xrealloc(ao->pipes, (ao->n + 1) * sizeof *ao->pipes);
+        ao->pipes[ao->n++] = pl;
 
         enum tok_kind k = t[*pos].kind;
         if (k != T_AND_IF && k != T_OR_IF)
             return 0;
-        ao->cmds[ao->n - 1].next_op = k;
+        ao->pipes[ao->n - 1].next_op = k;
         (*pos)++;
         while (t[*pos].kind == T_NEWLINE)   /* `a &&<newline> b` continues */
             (*pos)++;
@@ -559,12 +679,139 @@ static void expansion_failed(void) {
         shell_running = 0;
 }
 
-/* Expand and run one simple command. Leading NAME=value words are
- * assignments. With no command left they set shell variables; in front of
- * a command (`LANG=C sort`) they are put in the environment for that
- * command alone and taken back afterwards. As POSIX orders it, the command
- * words are expanded before any assignment takes effect, so `x=1 echo $x`
- * prints the old x. */
+/* ---- redirections ------------------------------------------------------- */
+
+/* Redirections are applied to the shell's own file descriptors around the
+ * command and then undone, so one path serves built-ins (`help > f`, which
+ * run inside the shell) and external commands (which inherit the fds when
+ * they are forked). The original fds are parked above 10 with close-on-exec
+ * set, so no command ever sees the parked copies. */
+struct saved_fd {
+    int fd;
+    int copy;                           /* parked original, or -1 if fd was closed */
+};
+
+struct redir_undo {
+    struct saved_fd *v;
+    size_t n;
+};
+
+static void park(struct redir_undo *u, int fd) {
+    for (size_t k = 0; k < u->n; k++)
+        if (u->v[k].fd == fd)
+            return;                     /* already saved: keep the first original */
+    u->v = xrealloc(u->v, (u->n + 1) * sizeof *u->v);
+    u->v[u->n].fd = fd;
+    u->v[u->n].copy = fcntl(fd, F_DUPFD_CLOEXEC, 10);
+    u->n++;
+}
+
+static void undo_redirs(struct redir_undo *u) {
+    flush_all();                        /* a built-in's output goes where it was meant to */
+    for (size_t k = u->n; k-- > 0; ) {
+        if (u->v[k].copy >= 0) {
+            dup2(u->v[k].copy, u->v[k].fd);
+            close(u->v[k].copy);
+        } else {
+            close(u->v[k].fd);
+        }
+    }
+    free(u->v);
+    u->v = NULL;
+    u->n = 0;
+}
+
+/* Is the whole string a non-negative decimal fd number? */
+static int parse_fd(const char *s, int *fd) {
+    if (*s == '\0')
+        return 0;
+    long v = 0;
+    for (const char *c = s; *c; c++) {
+        if (*c < '0' || *c > '9' || v > INT_MAX / 10)
+            return 0;
+        v = v * 10 + (*c - '0');
+    }
+    if (v > INT_MAX)
+        return 0;
+    *fd = (int)v;
+    return 1;
+}
+
+/* Apply one redirection. Returns 0, or prints the error and returns the
+ * status (1, as in bash). */
+static int apply_redir(const struct redir *r, struct redir_undo *u) {
+    int status = 0;
+    size_t nf;
+    char **f = expand_word(r->target, &nf, &status);
+    if (f == NULL) {
+        expansion_failed();
+        return status;
+    }
+    if (nf != 1) {
+        fprintf(stderr, "ash: %s: ambiguous redirect\n", r->target);
+        fields_free(f);
+        return 1;
+    }
+    const char *target = f[0];
+
+    flush_all();
+    if (r->op == T_LESSAND || r->op == T_GREATAND) {
+        int from;
+        if (strcmp(target, "-") == 0) {
+            park(u, r->fd);
+            close(r->fd);
+        } else if (!parse_fd(target, &from)) {
+            fprintf(stderr, "ash: %s: ambiguous redirect\n", target);
+            status = 1;
+        } else if (fcntl(from, F_GETFD) < 0) {
+            fprintf(stderr, "ash: %s: Bad file descriptor\n", target);
+            status = 1;
+        } else if (from != r->fd) {
+            park(u, r->fd);
+            dup2(from, r->fd);
+        }
+        fields_free(f);
+        return status;
+    }
+
+    int flags;
+    switch (r->op) {
+    case T_LESS:      flags = O_RDONLY; break;
+    case T_DGREAT:    flags = O_WRONLY | O_CREAT | O_APPEND; break;
+    case T_LESSGREAT: flags = O_RDWR | O_CREAT; break;
+    default:          flags = O_WRONLY | O_CREAT | O_TRUNC; break;   /* > and >| */
+    }
+    int fd = open(target, flags | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        fprintf(stderr, "ash: %s: %s\n", target, strerror(errno));
+        fields_free(f);
+        return 1;
+    }
+    if (fd != r->fd) {
+        park(u, r->fd);
+        dup2(fd, r->fd);                /* dup2 clears close-on-exec on the copy */
+        close(fd);
+    } else {
+        /* open() landed exactly on the fd asked for (it was closed): keep it
+         * open across exec, and close it again afterwards. */
+        fcntl(fd, F_SETFD, 0);
+        u->v = xrealloc(u->v, (u->n + 1) * sizeof *u->v);
+        u->v[u->n++] = (struct saved_fd){ fd, -1 };
+    }
+    fields_free(f);
+    return 0;
+}
+
+/* ---- running ------------------------------------------------------------ */
+
+/* Expand and run one simple command, in this order (POSIX 2.9.1): expand
+ * the command words, perform the redirections, then the assignments.
+ *
+ * Leading NAME=value words are assignments. With no command left they set
+ * shell variables; in front of a command (`LANG=C sort`) they are put in
+ * the environment for that command alone and taken back afterwards. The
+ * command words are expanded before any assignment takes effect, so
+ * `x=1 echo $x` prints the old x. */
 static int run_simple(const struct simple_cmd *sc) {
     size_t na = 0;
     while (na < sc->n && is_assignment(sc->words[na]))
@@ -581,16 +828,25 @@ static int run_simple(const struct simple_cmd *sc) {
             failed = 1;
             break;
         }
-        char **grown = realloc(argv, (argc + nf + 1) * sizeof *grown);
-        if (grown == NULL) {
-            perror("ash: realloc");
-            exit(2);
-        }
-        argv = grown;
+        argv = xrealloc(argv, (argc + nf + 1) * sizeof *argv);
         memcpy(argv + argc, f, nf * sizeof *f);
         argc += nf;
         argv[argc] = NULL;
         free(f);                        /* the strings now belong to argv */
+    }
+    if (failed) {
+        expansion_failed();
+        for (size_t k = 0; k < argc; k++)
+            free(argv[k]);
+        free(argv);
+        return status;
+    }
+
+    struct redir_undo undo = { 0 };
+    for (size_t r = 0; r < sc->nredir && !failed; r++) {
+        status = apply_redir(&sc->redirs[r], &undo);
+        if (status != 0)
+            failed = 1;
     }
 
     /* Assignments take effect left to right, each expanded just before it
@@ -607,6 +863,7 @@ static int run_simple(const struct simple_cmd *sc) {
         char *val = expand_assign_value(strchr(word, '=') + 1, &status);
         if (val == NULL) {
             failed = 1;
+            expansion_failed();
             break;
         }
         char *name = strndup(word, name_len(word, SIZE_MAX));
@@ -619,23 +876,15 @@ static int run_simple(const struct simple_cmd *sc) {
             free(name);
         } else {
             const char *old = getenv(name);
-            saved[made].old = old ? strdup(old) : NULL;
-            if (old && saved[made].old == NULL) {
-                perror("ash: strdup");
-                exit(2);
-            }
+            saved[made].old = old ? xstrdup(old) : NULL;
             saved[made].name = name;
             setenv(name, val, 1);
         }
         free(val);
     }
 
-    if (failed)
-        expansion_failed();
-    else if (argc == 0)
-        status = 0;                     /* only assignments, or nothing left */
-    else
-        status = dispatch(argv);
+    if (!failed)
+        status = argc == 0 ? 0 : dispatch(argv);
 
     for (size_t a = made; a-- > 0; ) {  /* reverse, so `x=1 x=2 cmd` restores right */
         if (saved[a].name == NULL)
@@ -648,6 +897,7 @@ static int run_simple(const struct simple_cmd *sc) {
         free(saved[a].old);
     }
     free(saved);
+    undo_redirs(&undo);
 
     for (size_t k = 0; k < argc; k++)
         free(argv[k]);
@@ -655,17 +905,88 @@ static int run_simple(const struct simple_cmd *sc) {
     return status;
 }
 
+/* Run `a | b | c`. Every member is forked, built-ins included (so `cd x | cat`
+ * changes nothing in this shell, as in bash), all run at once joined by
+ * pipes, and the status is the last member's. A single command is not a
+ * pipeline and runs in the shell itself. */
+static int run_pipeline(const struct pipeline *pl) {
+    int status;
+    if (pl->n == 1) {
+        status = run_simple(&pl->cmds[0]);
+    } else {
+        flush_all();
+        pid_t *pids = calloc(pl->n, sizeof *pids);
+        if (pids == NULL) {
+            perror("ash: calloc");
+            exit(2);
+        }
+        size_t started = 0;
+        int prev = -1;                  /* read end of the pipe from the last member */
+        status = 0;
+        for (size_t c = 0; c < pl->n; c++) {
+            int fds[2] = { -1, -1 };
+            if (c + 1 < pl->n && pipe2(fds, O_CLOEXEC) < 0) {
+                perror("ash: pipe");
+                status = 1;
+                break;
+            }
+            pid_t pid = fork();
+            if (pid < 0) {
+                perror("ash: fork");
+                if (fds[0] >= 0) {
+                    close(fds[0]);
+                    close(fds[1]);
+                }
+                status = 1;
+                break;
+            }
+            if (pid == 0) {
+                child_signals();
+                if (prev >= 0) {
+                    dup2(prev, STDIN_FILENO);
+                    close(prev);
+                }
+                if (fds[1] >= 0) {
+                    dup2(fds[1], STDOUT_FILENO);
+                    close(fds[1]);
+                    close(fds[0]);
+                }
+                interactive = 0;        /* no farewell banner, no prompt-only behaviour */
+                no_fork = 1;
+                int st = run_simple(&pl->cmds[c]);
+                flush_all();            /* _exit skips stdio's flush */
+                _exit(st);
+            }
+            pids[started++] = pid;
+            if (prev >= 0)
+                close(prev);
+            if (fds[1] >= 0)
+                close(fds[1]);
+            prev = fds[0];
+        }
+        if (prev >= 0)
+            close(prev);
+        for (size_t k = 0; k < started; k++) {
+            int st = wait_for(pids[k]);
+            if (k == pl->n - 1)
+                status = st;
+        }
+        free(pids);
+    }
+    return pl->bang ? !status : status;
+}
+
 /* Run a chain left to right. A command after && runs only if the status so
  * far is 0; after || only if it is not. A skipped command leaves the status
  * alone, so `false && a || b` runs b. */
 static int run_chain(const struct and_or *ao) {
-    int status = run_simple(&ao->cmds[0]);
+    int status = run_pipeline(&ao->pipes[0]);
     for (size_t c = 1; c < ao->n && shell_running && !interrupted; c++) {
-        enum tok_kind op = ao->cmds[c - 1].next_op;
+        enum tok_kind op = ao->pipes[c - 1].next_op;
         if ((op == T_AND_IF && status != 0) || (op == T_OR_IF && status == 0))
             continue;
         last_status = status;
-        status = run_simple(&ao->cmds[c]);
+        status = run_pipeline(&ao->pipes[c]);
     }
     return status;
 }
