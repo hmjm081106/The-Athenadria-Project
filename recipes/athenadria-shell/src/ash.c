@@ -1,9 +1,14 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.10, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.11, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.11, roadmap stage 8: here-documents. << and <<- (tabs stripped),
+ *     quoted delimiters for a literal body, several per line, in loops,
+ *     functions and $( ); the body is fed from an in-memory file, so any
+ *     size works. Typing one at the prompt continues with "> " until the
+ *     delimiter line.
  *   - 0.10, roadmap stage 7: globbing and full field splitting. Unquoted
  *     words with * ? [ ] expand to the sorted matching paths (none: left
  *     as written; never . or ..), and $IFS splitting follows POSIX for
@@ -81,10 +86,9 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): here-documents -- stage 8;
- * set -e and traps -- 9.
- * bash remains /bin/sh and the system's script engine until ash passes the
- * bash-oracle harness (tests/ash/) for that stage.
+ * Not yet (the roadmap to /bin/sh): set -e, set -u, set -x, pipefail and
+ * traps -- stage 9. bash remains /bin/sh and the system's script engine
+ * until ash passes the bash-oracle harness (tests/ash/) for that stage.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -102,6 +106,7 @@
 #include <pwd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <fnmatch.h>
@@ -115,7 +120,7 @@
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.10"
+#define ASH_VERSION "0.11"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -807,9 +812,57 @@ static int parse_fd(const char *s, int *fd) {
     return 1;
 }
 
+/* A here-document: the (expanded) body goes into an anonymous in-memory
+ * file, rewound, and that becomes the fd. A file rather than a pipe, so a
+ * body bigger than a pipe buffer cannot deadlock the shell writing it. */
+static int apply_heredoc(const struct redir *r, struct redir_undo *u) {
+    int status = 0;
+    char *text = r->body_quoted ? strdup(r->body) : expand_heredoc(r->body, &status);
+    if (text == NULL) {
+        if (status == 0) {
+            perror("ash: strdup");
+            exit(2);
+        }
+        /* bash treats an error in a body (${x:?}, $((1/0))) like a failed
+         * redirection: this command fails with 1, the script goes on. */
+        return 1;
+    }
+    int fd = memfd_create("ash-heredoc", MFD_CLOEXEC);
+    if (fd < 0) {
+        fprintf(stderr, "ash: here-document: %s\n", strerror(errno));
+        free(text);
+        return 1;
+    }
+    size_t len = strlen(text), off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, text + off, len - off);
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w < 0) {
+            fprintf(stderr, "ash: here-document: %s\n", strerror(errno));
+            close(fd);
+            free(text);
+            return 1;
+        }
+        off += (size_t)w;
+    }
+    free(text);
+    lseek(fd, 0, SEEK_SET);
+    park(u, r->fd);
+    if (fd != r->fd) {
+        dup2(fd, r->fd);
+        close(fd);
+    } else {
+        fcntl(fd, F_SETFD, 0);
+    }
+    return 0;
+}
+
 /* Apply one redirection. Returns 0, or prints the error and returns the
  * status (1, as in bash). */
 static int apply_redir(const struct redir *r, struct redir_undo *u) {
+    if (r->op == T_DLESS || r->op == T_DLESSDASH)
+        return apply_heredoc(r, u);
     int status = 0;
     size_t nf;
     char **f = expand_word(r->target, &nf, &status);
@@ -1360,6 +1413,10 @@ static int run_source(const char *src, int nested) {
         return 1;
     }
 
+    if (tl.heredoc_eof)
+        fprintf(stderr, "ash: warning: here-document delimited by end-of-file (wanted `%s')\n",
+                tl.heredoc_wanted ? tl.heredoc_wanted : "");
+
     const struct token *t = tl.v;
     size_t pos = 0;
     int ran = 0;
@@ -1411,6 +1468,10 @@ static int line_incomplete(const char *src) {
     if (lex(src, &tl, err, sizeof err) < 0) {
         tokens_free(&tl);
         return strncmp(err, "unexpected EOF", 14) == 0;
+    }
+    if (tl.heredoc_eof) {               /* still inside a here-document */
+        tokens_free(&tl);
+        return 1;
     }
     size_t pos = 0;
     int more = 0;

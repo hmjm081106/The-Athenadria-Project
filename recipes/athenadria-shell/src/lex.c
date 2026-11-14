@@ -290,15 +290,79 @@ static void push(struct token_list *tl, enum tok_kind kind, char *text) {
     tl->v = n;
     tl->v[tl->n].kind = kind;
     tl->v[tl->n].text = text;
+    tl->v[tl->n].heredoc = NULL;
+    tl->v[tl->n].heredoc_quoted = 0;
     tl->n++;
 }
 
 void tokens_free(struct token_list *tl) {
-    for (size_t k = 0; k < tl->n; k++)
+    for (size_t k = 0; k < tl->n; k++) {
         free(tl->v[k].text);
+        free(tl->v[k].heredoc);
+    }
     free(tl->v);
+    free(tl->heredoc_wanted);
     tl->v = NULL;
     tl->n = 0;
+    tl->heredoc_eof = 0;
+    tl->heredoc_wanted = NULL;
+}
+
+/* ---- here-documents ----------------------------------------------------- */
+
+/* The delimiter as the body's last line must spell it: quotes removed, no
+ * expansion. Any quoting at all means the body is taken literally. */
+static char *heredoc_delim(const char *raw, int *quoted) {
+    struct sbuf d = { 0 };
+    *quoted = 0;
+    for (const char *c = raw; *c; c++) {
+        if (*c == '\\' && c[1] != '\0') {
+            sb_putc(&d, *++c);
+            *quoted = 1;
+        } else if (*c == '\'' || *c == '"') {
+            *quoted = 1;
+        } else {
+            sb_putc(&d, *c);
+        }
+    }
+    return sb_take(&d);
+}
+
+/* Read the bodies of the pending here-documents from lx->s at lx->i, which
+ * is just after a newline. pending[] are token indexes of delimiter words;
+ * dash[] says which were <<- (strip leading tabs). */
+static void read_heredocs(struct lexer *lx, struct token_list *out,
+                          const size_t *pending, const int *dash, size_t npending) {
+    for (size_t p = 0; p < npending; p++) {
+        struct token *t = &out->v[pending[p]];
+        char *delim = heredoc_delim(t->text, &t->heredoc_quoted);
+        size_t dl = strlen(delim);
+        struct sbuf body = { 0 };
+        int found = 0;
+        while (lx->s[lx->i] != '\0') {
+            size_t start = lx->i;
+            if (dash[p])
+                while (lx->s[start] == '\t')
+                    start++;
+            size_t end = start;
+            while (lx->s[end] != '\0' && lx->s[end] != '\n')
+                end++;
+            lx->i = lx->s[end] == '\n' ? end + 1 : end;
+            if (end - start == dl && strncmp(lx->s + start, delim, dl) == 0) {
+                found = 1;
+                break;
+            }
+            for (size_t k = start; k < end; k++)
+                sb_putc(&body, lx->s[k]);
+            sb_putc(&body, '\n');
+        }
+        if (!found && !out->heredoc_eof) {
+            out->heredoc_eof = 1;
+            out->heredoc_wanted = strdup(delim);
+        }
+        t->heredoc = sb_take(&body);
+        free(delim);
+    }
 }
 
 /* ---- the main loop ------------------------------------------------------ */
@@ -351,6 +415,12 @@ int lex(const char *src, struct token_list *out, char *err, size_t errlen) {
     struct lexer lx = { .s = src, .i = 0, .err = err, .errlen = errlen };
     out->v = NULL;
     out->n = 0;
+    out->heredoc_eof = 0;
+    out->heredoc_wanted = NULL;
+    /* Here-documents opened on the current line, waiting for its newline. */
+    size_t *pending = NULL;
+    int *dash = NULL;
+    size_t npending = 0;
 
     for (;;) {
         char c = src[lx.i];
@@ -364,6 +434,10 @@ int lex(const char *src, struct token_list *out, char *err, size_t errlen) {
             continue;
         }
         if (c == '\0') {
+            if (npending > 0)               /* `cat <<EOF` and nothing after it */
+                read_heredocs(&lx, out, pending, dash, npending);
+            free(pending);
+            free(dash);
             push(out, T_EOF, NULL);
             return 0;
         }
@@ -375,6 +449,10 @@ int lex(const char *src, struct token_list *out, char *err, size_t errlen) {
         if (c == '\n') {
             push(out, T_NEWLINE, NULL);
             lx.i++;
+            if (npending > 0) {
+                read_heredocs(&lx, out, pending, dash, npending);
+                npending = 0;
+            }
             continue;
         }
         if (is_operator_start(c)) {
@@ -392,9 +470,26 @@ int lex(const char *src, struct token_list *out, char *err, size_t errlen) {
         int io_number;
         if (read_word(&lx, &io_number) < 0) {
             free(lx.word.s);
+            free(pending);
+            free(dash);
             return -1;
         }
         push(out, io_number ? T_IO_NUMBER : T_WORD, sb_take(&lx.word));
+        /* The word after << or <<- is a here-document delimiter. */
+        if (!io_number && out->n >= 2 &&
+            (out->v[out->n - 2].kind == T_DLESS || out->v[out->n - 2].kind == T_DLESSDASH)) {
+            size_t *gp = realloc(pending, (npending + 1) * sizeof *gp);
+            int *gd = gp ? realloc(dash, (npending + 1) * sizeof *gd) : NULL;
+            if (gp == NULL || gd == NULL) {
+                perror("ash: realloc");
+                exit(2);
+            }
+            pending = gp;
+            dash = gd;
+            pending[npending] = out->n - 1;
+            dash[npending] = out->v[out->n - 2].kind == T_DLESSDASH;
+            npending++;
+        }
     }
 }
 

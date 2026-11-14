@@ -84,8 +84,10 @@ static void free_words(char **v, size_t n) {
 void node_free(struct node *n) {
     if (n == NULL)
         return;
-    for (size_t r = 0; r < n->nredir; r++)
+    for (size_t r = 0; r < n->nredir; r++) {
         free(n->redirs[r].target);
+        free(n->redirs[r].body);
+    }
     free(n->redirs);
     free_words(n->words, n->nwords);
     for (size_t k = 0; k < n->nkids; k++)
@@ -122,6 +124,7 @@ struct node *node_copy(const struct node *n) {
         for (size_t r = 0; r < n->nredir; r++) {
             c->redirs[r] = n->redirs[r];
             c->redirs[r].target = xstrdup(n->redirs[r].target);
+            c->redirs[r].body = n->redirs[r].body ? xstrdup(n->redirs[r].body) : NULL;
         }
         c->nredir = n->nredir;
     }
@@ -210,6 +213,7 @@ static int is_redir_op(enum tok_kind k) {
     switch (k) {
     case T_LESS: case T_GREAT: case T_DGREAT: case T_LESSGREAT:
     case T_CLOBBER: case T_LESSAND: case T_GREATAND:
+    case T_DLESS: case T_DLESSDASH:
         return 1;
     default:
         return 0;
@@ -235,11 +239,6 @@ static enum parse_status parse_redirect(struct parser *p, struct node *n, int *g
         p->pos++;
     }
     enum tok_kind op = cur(p)->kind;
-    if (op == T_DLESS || op == T_DLESSDASH) {
-        if (!p->quiet)
-            fprintf(stderr, "ash: not supported yet: here-documents (<<) arrive in stage 8\n");
-        return PARSE_ERROR;
-    }
     if (!is_redir_op(op)) {
         p->pos = start;
         return PARSE_OK;
@@ -247,10 +246,18 @@ static enum parse_status parse_redirect(struct parser *p, struct node *n, int *g
     p->pos++;
     if (cur(p)->kind != T_WORD)
         return unexpected(p);
+    int input = op == T_LESS || op == T_LESSGREAT || op == T_LESSAND ||
+                op == T_DLESS || op == T_DLESSDASH;
     if (fd < 0)
-        fd = (op == T_LESS || op == T_LESSGREAT || op == T_LESSAND) ? 0 : 1;
+        fd = input ? 0 : 1;
+    const struct token *w = cur(p);
+    int heredoc = op == T_DLESS || op == T_DLESSDASH;
     n->redirs = xrealloc(n->redirs, (n->nredir + 1) * sizeof *n->redirs);
-    n->redirs[n->nredir++] = (struct redir){ fd, op, xstrdup(cur(p)->text) };
+    n->redirs[n->nredir++] = (struct redir){
+        fd, op, xstrdup(w->text),
+        heredoc ? xstrdup(w->heredoc ? w->heredoc : "") : NULL,
+        w->heredoc_quoted,
+    };
     p->pos++;
     *got = 1;
     return PARSE_OK;

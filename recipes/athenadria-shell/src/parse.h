@@ -16,7 +16,8 @@
  *               | for name [in word*] do list done
  *               | case word in ( ['('] pattern ('|' pattern)* ')' list ';;' )* esac
  *   simple     := ( word | redirect )+
- *   redirect   := [IO_NUMBER] ('<' | '>' | '>>' | '<>' | '>|' | '<&' | '>&') word
+ *   redirect   := [IO_NUMBER] ('<' | '>' | '>>' | '<>' | '>|' | '<&' | '>&'
+ *                               | '<<' | '<<-') word
  *
  * Inside compound commands, newlines separate commands like ';'. Reserved
  * words (if then else elif fi do done case esac while until for { } ! in
@@ -39,7 +40,9 @@
 struct redir {
     int fd;
     enum tok_kind op;
-    char *target;                       /* raw word */
+    char *target;                       /* raw word (a here-document's delimiter) */
+    char *body;                         /* here-document body, else NULL */
+    int body_quoted;                    /* delimiter was quoted: body taken literally */
 };
 
 enum node_kind {

@@ -92,6 +92,7 @@ struct exp {
     int split;          /* 1: a word -> fields; 0: one string (assignments, patterns) */
     int pattern;        /* escape quoted glob characters for fnmatch */
     int rhs;            /* > 0 inside the word of ${x-word}: its unquoted text splits too */
+    int here;           /* a here-document body: " is an ordinary character */
     /* "$@" with no parameters must vanish, but "" must not. While a
      * double-quoted section is walked these say whether it held only $@. */
     int dq_only_at, dq_saw_at;
@@ -714,11 +715,15 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
             }
         }
 
+        if (c == '\\' && e->here && i + 1 < len && s[i + 1] == '\n') {
+            i += 2;                     /* line continuation inside the body */
+            continue;
+        }
         if (c == '\\') {
             if (i + 1 >= len) {         /* a lone trailing backslash stays */
                 emit_lit(e, c, 1);
                 i++;
-            } else if (!dq || strchr("$`\"\\", s[i + 1]) != NULL ||
+            } else if (!dq || strchr(e->here ? "$`\\" : "$`\"\\", s[i + 1]) != NULL ||
                        (e->rhs && s[i + 1] == '}')) {
                 emit_lit(e, s[i + 1], 1);
                 i += 2;
@@ -739,7 +744,7 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
             continue;
         }
 
-        if (c == '"') {
+        if (c == '"' && !e->here) {
             size_t end = dq_end(s, i, len);
             int only = e->dq_only_at, saw = e->dq_saw_at;
             e->dq_only_at = 1;
@@ -892,6 +897,19 @@ char **expand_word(const char *raw, size_t *n, int *status) {
     free(e.cur.s);
     free(e.pat.s);
     return glob_fields(&e, n);
+}
+
+char *expand_heredoc(const char *body, int *status) {
+    struct exp e;
+    exp_init(&e, 0, 0);
+    e.here = 1;
+    expand_text(&e, body, strlen(body), 1, 0);
+    if (e.err) {
+        *status = e.err;
+        free(e.cur.s);
+        return NULL;
+    }
+    return sb_take(&e.cur);
 }
 
 /* One string, no splitting, ~ only at the start: the word after `case`. */

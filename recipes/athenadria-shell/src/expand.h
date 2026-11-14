@@ -45,6 +45,11 @@ char *expand_assign_value(const char *raw, int *status);
 char *expand_case_word(const char *raw, int *status);
 char *expand_pattern(const char *raw, int *status);
 
+/* The body of an unquoted here-document: $x ${x} $( ) ` ` $(( )) expand,
+ * backslash quotes only $ ` \ and newline, and quotes are ordinary
+ * characters. One string, never split or globbed. NULL on error. */
+char *expand_heredoc(const char *body, int *status);
+
 void fields_free(char **fields);
 
 /* Provided by the shell (ash.c): run src as a command list in a forked

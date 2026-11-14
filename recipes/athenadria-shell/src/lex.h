@@ -10,9 +10,9 @@
  * is expansion's job (expand.c), because "$x" and $x expand differently
  * and only the raw text can tell.
  *
- * The lexer knows every POSIX operator, including the ones ash cannot run
- * yet (pipes, redirections, subshells, case's ;;). That way 2>/dev/null is
- * an IO_NUMBER + GREAT + WORD today, and stage 3 only has to execute it.
+ * Here-documents (stage 8): after the newline that ends a command, the
+ * lexer reads the bodies of the << and <<- redirections on it, in order,
+ * and hangs each body on its delimiter word.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -49,11 +49,22 @@ enum tok_kind {
 struct token {
     enum tok_kind kind;
     char *text;     /* raw source text for T_WORD / T_IO_NUMBER, else NULL */
+    /* The delimiter word after << or <<- carries the here-document's body
+     * (the lines after the end of the command, up to the delimiter line;
+     * <<- has already stripped leading tabs). heredoc_quoted: the
+     * delimiter had quotes, so the body is not expanded. */
+    char *heredoc;
+    int heredoc_quoted;
 };
 
 struct token_list {
     struct token *v;
     size_t n;
+    /* A here-document ran into the end of the input before its delimiter
+     * line: interactively that means "read more lines"; in a script bash
+     * warns and uses what there is. heredoc_wanted names the delimiter. */
+    int heredoc_eof;
+    char *heredoc_wanted;
 };
 
 /* Lex src into *out. Returns 0 on success. On a syntax error (an unclosed
