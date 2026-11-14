@@ -1,9 +1,13 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.9, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.10, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.10, roadmap stage 7: globbing and full field splitting. Unquoted
+ *     words with * ? [ ] expand to the sorted matching paths (none: left
+ *     as written; never . or ..), and $IFS splitting follows POSIX for
+ *     non-blank characters too (IFS=: turns "a::b" into a, "", b).
  *   - 0.9, roadmap stage 6: functions and the built-ins scripts lean on.
  *     f() { ...; } and bash's `function f`, with $1..., return and
  *     dynamically scoped `local`; export, unset, readonly; set -- and
@@ -77,8 +81,8 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): globbing and the rest of
- * field splitting -- stage 7; here-documents -- 8; set -e and traps -- 9.
+ * Not yet (the roadmap to /bin/sh, in order): here-documents -- stage 8;
+ * set -e and traps -- 9.
  * bash remains /bin/sh and the system's script engine until ash passes the
  * bash-oracle harness (tests/ash/) for that stage.
  *
@@ -111,7 +115,7 @@
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.9"
+#define ASH_VERSION "0.10"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;

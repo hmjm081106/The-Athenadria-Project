@@ -1,5 +1,5 @@
 /*
- * expand.h -- word expansion (roadmap stages 2 and 4).
+ * expand.h -- word expansion (roadmap stages 2, 4 and 7).
  *
  * Takes a word exactly as the lexer kept it (quotes and all) and produces
  * what the command actually receives:
@@ -13,11 +13,11 @@
  *   command substitution   $(cmd) `cmd`  (trailing newlines removed)
  *   arithmetic expansion   $((expr))     (arith.c)
  *   field splitting        of unquoted expansion results only
+ *   pathname expansion     * ? [ ] in unquoted text (stage 7)
  *   quote removal
  *
- * Field splitting here honours only the whitespace characters of $IFS
- * (space, tab, newline by default; IFS= turns splitting off). Non-blank IFS
- * characters and globbing are stage 7.
+ * Field splitting follows POSIX for all of $IFS (space, tab, newline by
+ * default; IFS= turns splitting off).
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.

@@ -6,8 +6,8 @@
  * whether it came from an expansion:
  *
  *   - literal text and quoted text are copied as they are;
- *   - an UNQUOTED expansion result is field-split: an IFS blank ends the
- *     current field, so x='a b' makes `touch $x` see two arguments;
+ *   - an UNQUOTED expansion result is field-split on $IFS, so x='a b'
+ *     makes `touch $x` see two arguments (the rules: split_char);
  *   - a field that holds nothing but an unquoted empty expansion is dropped
  *     (`echo $unset x` passes one argument), while any quoting keeps it
  *     (`echo "" x` passes two). `exists` records that a field must be
@@ -16,6 +16,12 @@
  * Pattern words (${x#p}, ${x/p/r}) go through the same walker in "pattern
  * mode", where quoted glob characters get a backslash so fnmatch(3) takes
  * them literally: ${x%"*"} removes a literal star, ${x%*} anything.
+ *
+ * Globbing (stage 7) works the same way. Next to each field the walker
+ * keeps a second copy, `pat`, with the quoted glob characters escaped, and
+ * notes whether any UNQUOTED * ? [ went in. Only such a field is handed to
+ * glob(3): "a*" and a\* stay literal, $x holding a* expands. A pattern
+ * that matches nothing stays as it is, as in bash.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -26,6 +32,7 @@
 #include "vars.h"
 
 #include <fnmatch.h>
+#include <glob.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,8 +95,12 @@ struct exp {
     /* "$@" with no parameters must vanish, but "" must not. While a
      * double-quoted section is walked these say whether it held only $@. */
     int dq_only_at, dq_saw_at;
-    char ifs[4];        /* the blanks of $IFS that split fields */
+    char ifs[256];      /* $IFS when the expansion started */
+    int after_blank;    /* IFS blanks just ended a field (split_char) */
+    struct sbuf pat;    /* cur as a glob pattern: quoted * ? [ ] \ escaped */
+    int glob_meta;      /* an unquoted * ? [ went into cur */
     char **v;           /* finished fields */
+    char **pv;          /* their glob patterns, or NULL if not to be globbed */
     size_t n, cap;
     int err;            /* 0, or the exit status of an expansion error */
 };
@@ -99,31 +110,37 @@ static void exp_init(struct exp *e, int split, int pattern) {
     e->split = split;
     e->pattern = pattern;
     const char *ifs = var_get("IFS");
-    if (ifs == NULL) {
-        strcpy(e->ifs, " \t\n");
-    } else {
-        size_t k = 0;
-        for (const char *c = " \t\n"; *c; c++)
-            if (strchr(ifs, *c) != NULL)
-                e->ifs[k++] = *c;
-        e->ifs[k] = '\0';
-    }
+    snprintf(e->ifs, sizeof e->ifs, "%s", ifs == NULL ? " \t\n" : ifs);
 }
 
 static int is_ifs(const struct exp *e, char c) {
     return c != '\0' && strchr(e->ifs, c) != NULL;
 }
 
+static int is_ifs_blank(const struct exp *e, char c) {
+    return is_ifs(e, c) && strchr(" \t\n", c) != NULL;
+}
+
 static void push_field(struct exp *e) {
     if (e->n + 2 > e->cap) {
         e->cap = e->cap ? e->cap * 2 : 8;
         char **g = realloc(e->v, e->cap * sizeof *g);
-        if (g == NULL) {
+        char **pg = g ? realloc(e->pv, e->cap * sizeof *pg) : NULL;
+        if (g == NULL || pg == NULL) {
             perror("ash: realloc");
             exit(2);
         }
         e->v = g;
+        e->pv = pg;
     }
+    if (e->glob_meta) {
+        e->pv[e->n] = sb_take(&e->pat);
+    } else {
+        e->pv[e->n] = NULL;
+        free(e->pat.s);
+        e->pat = (struct sbuf){ 0 };
+    }
+    e->glob_meta = 0;
     e->v[e->n++] = sb_take(&e->cur);
     e->exists = 0;
 }
@@ -139,12 +156,45 @@ static void field_break(struct exp *e) {
         push_field(e);
 }
 
+/* Split at an unquoted IFS character from an expansion. POSIX's rules,
+ * which bash follows:
+ *   - IFS blanks (space, tab, newline) end a field and run together, and
+ *     leading or trailing ones make no field;
+ *   - any other IFS character ends a field even if it is empty, so with
+ *     IFS=: "a::b" is a, "", b and ":a" is "", a -- but a trailing one
+ *     makes no field ("a:" is just a);
+ *   - blanks next to such a character belong to it: "a : b" is a, b. */
+static void split_char(struct exp *e, char c) {
+    if (is_ifs_blank(e, c)) {
+        if (e->exists || e->cur.len > 0) {
+            push_field(e);
+            e->after_blank = 1;
+        }
+        return;
+    }
+    if (e->exists || e->cur.len > 0) {
+        push_field(e);
+    } else if (!e->after_blank) {
+        e->exists = 1;
+        push_field(e);
+    }
+    e->after_blank = 0;
+}
+
 static void emit_lit(struct exp *e, char c, int quoted) {
     if (e->pattern && quoted && strchr("*?[]\\", c) != NULL)
         sb_putc(&e->cur, '\\');
     sb_putc(&e->cur, c);
+    if (e->split) {
+        if (quoted && strchr("*?[]\\", c) != NULL)
+            sb_putc(&e->pat, '\\');
+        sb_putc(&e->pat, c);
+        if (!quoted && strchr("*?[", c) != NULL)
+            e->glob_meta = 1;
+    }
     e->exists = 1;
     e->dq_only_at = 0;
+    e->after_blank = 0;
 }
 
 /* The result of an expansion. Quoted, it is copied whole and keeps the
@@ -161,7 +211,7 @@ static void emit_value(struct exp *e, const char *v, int quoted) {
     }
     for (; *v; v++) {
         if (is_ifs(e, *v))
-            field_break(e);
+            split_char(e, *v);
         else
             emit_lit(e, *v, 0);
     }
@@ -756,7 +806,7 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
         }
 
         if (!dq && e->rhs && e->split && is_ifs(e, c))
-            field_break(e);
+            split_char(e, c);
         else
             emit_lit(e, c, dq);
         i++;
@@ -765,6 +815,62 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
 
 /* ---- public ------------------------------------------------------------- */
 
+/* Pathname expansion of the finished fields: each one that had an unquoted
+ * * ? [ is replaced by the sorted names it matches, or left alone if it
+ * matches none. Takes ownership of e's arrays. */
+static char **glob_fields(struct exp *e, size_t *n) {
+    size_t out_n = 0, out_cap = e->n + 1;
+    char **out = malloc(out_cap * sizeof *out);
+    if (out == NULL) {
+        perror("ash: malloc");
+        exit(2);
+    }
+    for (size_t k = 0; k < e->n; k++) {
+        glob_t g;
+        if (e->pv[k] != NULL && glob(e->pv[k], 0, NULL, &g) == 0 && g.gl_pathc > 0) {
+            if (out_n + g.gl_pathc + 1 > out_cap) {
+                out_cap = out_n + g.gl_pathc + 1 + (e->n - k);
+                char **grown = realloc(out, out_cap * sizeof *out);
+                if (grown == NULL) {
+                    perror("ash: realloc");
+                    exit(2);
+                }
+                out = grown;
+            }
+            size_t before = out_n;
+            for (size_t m = 0; m < g.gl_pathc; m++) {
+                /* Never . or .. (bash's globskipdots): `.*` means the
+                 * hidden files, not the directory and its parent. */
+                const char *slash = strrchr(g.gl_pathv[m], '/');
+                const char *base = slash ? slash + 1 : g.gl_pathv[m];
+                if (strcmp(base, ".") == 0 || strcmp(base, "..") == 0)
+                    continue;
+                out[out_n] = strdup(g.gl_pathv[m]);
+                if (out[out_n] == NULL) {
+                    perror("ash: strdup");
+                    exit(2);
+                }
+                out_n++;
+            }
+            globfree(&g);
+            if (out_n == before)        /* only . and .. matched: as if nothing */
+                out[out_n++] = e->v[k];
+            else
+                free(e->v[k]);
+        } else {
+            if (e->pv[k] != NULL)
+                globfree(&g);
+            out[out_n++] = e->v[k];
+        }
+        free(e->pv[k]);
+    }
+    free(e->v);
+    free(e->pv);
+    out[out_n] = NULL;
+    *n = out_n;
+    return out;
+}
+
 char **expand_word(const char *raw, size_t *n, int *status) {
     struct exp e;
     exp_init(&e, 1, 0);
@@ -772,25 +878,20 @@ char **expand_word(const char *raw, size_t *n, int *status) {
     if (e.err) {
         *status = e.err;
         free(e.cur.s);
-        for (size_t k = 0; k < e.n; k++)
+        free(e.pat.s);
+        for (size_t k = 0; k < e.n; k++) {
             free(e.v[k]);
+            free(e.pv[k]);
+        }
         free(e.v);
+        free(e.pv);
         return NULL;
     }
     if (e.exists || e.cur.len > 0)
         push_field(&e);
-    else
-        free(e.cur.s);
-    if (e.v == NULL) {
-        e.v = malloc(sizeof *e.v);
-        if (e.v == NULL) {
-            perror("ash: malloc");
-            exit(2);
-        }
-    }
-    e.v[e.n] = NULL;
-    *n = e.n;
-    return e.v;
+    free(e.cur.s);
+    free(e.pat.s);
+    return glob_fields(&e, n);
 }
 
 /* One string, no splitting, ~ only at the start: the word after `case`. */
