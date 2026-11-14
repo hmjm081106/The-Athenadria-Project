@@ -1,5 +1,5 @@
 /*
- * vars.h -- shell variables and parameters (roadmap stage 2).
+ * vars.h -- shell variables and parameters (roadmap stages 2 and 6).
  *
  * Two layers, so exporting stays simple:
  *   - exported variables live in the process environment (getenv/setenv),
@@ -7,9 +7,12 @@
  *   - the shell's own unexported variables (`x=1`) live in a private table
  *     and never reach a child.
  * Assigning to a name that is already in the environment updates the
- * environment, as in bash: `PATH=/x` changes what children see. The
- * `export` built-in (stage 6) moves a name from the table to the
- * environment.
+ * environment, as in bash: `PATH=/x` changes what children see. `export`
+ * moves a name from the table to the environment, `export -n` back.
+ *
+ * Functions get dynamically scoped `local` variables, as in bash: a
+ * function called from f sees f's locals, and every local is put back the
+ * way it was (value, exported or not, set or not) when f returns.
  *
  * Also here: the positional parameters ($0, $1 ... $#) and the shell
  * state the expander reads ($?, $$, $!).
@@ -32,16 +35,54 @@ extern pid_t last_bg_pid;       /* $!: 0 until the first background command */
  * with one. A name is [A-Za-z_][A-Za-z0-9_]*. */
 size_t name_len(const char *s, size_t max);
 int is_name_start(char c);
+int is_valid_name(const char *s);
 
 /* Value of a variable, or NULL if it is unset. */
 const char *var_get(const char *name);
-void var_set(const char *name, const char *value);
+
+/* Set a variable. Returns 0, or -1 (after printing why) if it is
+ * readonly. */
+int var_set(const char *name, const char *value);
+
+/* Unset a variable. -1 (after printing why) if it is readonly. */
+int var_unset(const char *name);
+
+/* export NAME: from now on NAME is in the environment of every command,
+ * including a value it is given later. export -n NAME: no longer. */
+void var_export(const char *name);
+void var_unexport(const char *name);
+
+void var_set_readonly(const char *name);
+int var_is_readonly(const char *name);
+
+/* Print every variable as NAME='value' lines (`set` with no arguments),
+ * or only the exported ones as `export NAME='value'` (`export -p`). */
+void var_print_all(void);
+void var_print_exported(void);
+
+/* Function scopes. local NAME saves NAME's current state in the innermost
+ * frame (once per frame) and leaves NAME unset; popping the frame puts
+ * every saved variable back. var_make_local returns -1 outside a
+ * function. */
+void var_push_frame(void);
+void var_pop_frame(void);
+int var_make_local(const char *name);
 
 /* Positional parameters. $0 is `zero`; $1..$n are params[0..n-1]. Both are
  * copied. */
 void pos_set(const char *zero, size_t n, char *const *params);
+/* Replace $1..$n only, keeping $0 (`set -- a b`, a function call). */
+void pos_set_params(size_t n, char *const *params);
 size_t pos_count(void);
 /* $i, or NULL if i > pos_count(). pos_get(0) is $0. */
 const char *pos_get(size_t i);
+/* Drop $1..$n (shift n). -1 if there are fewer than n. */
+int pos_shift(size_t n);
+
+/* Save the parameters around a function call or `. file args`, and put them
+ * back afterwards. */
+struct pos_saved;
+struct pos_saved *pos_save(void);
+void pos_restore(struct pos_saved *saved);
 
 #endif

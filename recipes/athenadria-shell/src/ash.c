@@ -1,9 +1,16 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.8, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.9, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.9, roadmap stage 6: functions and the built-ins scripts lean on.
+ *     f() { ...; } and bash's `function f`, with $1..., return and
+ *     dynamically scoped `local`; export, unset, readonly; set -- and
+ *     shift; . / source and eval; exec (a command, or redirections that
+ *     stay); command, builtin; read; wait; echo, :, true, false. A
+ *     function wins over a built-in of the same name, as in bash.
+ *     `ash script.sh args` runs a script file.
  *   - 0.8, roadmap stage 5: control flow. if/elif/else, while, until, for,
  *     case, { groups } and ( subshells ), with redirections on any of them
  *     (`while ...; done < f`), plus break and continue. The parser
@@ -70,11 +77,10 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): functions, `.`, more
- * built-ins -- stage 6; globbing and the rest of field splitting -- 7;
- * here-documents -- 8; set -e and traps -- 9. bash remains /bin/sh and the
- * system's script engine until ash passes the bash-oracle harness
- * (tests/ash/) for that stage.
+ * Not yet (the roadmap to /bin/sh, in order): globbing and the rest of
+ * field splitting -- stage 7; here-documents -- 8; set -e and traps -- 9.
+ * bash remains /bin/sh and the system's script engine until ash passes the
+ * bash-oracle harness (tests/ash/) for that stage.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -105,7 +111,7 @@
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.8"
+#define ASH_VERSION "0.9"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -138,6 +144,18 @@ static int subst_status = -1;
 static int loop_depth = 0;
 static int breaking = 0;
 static int continuing = 0;
+
+/* Functions being run and `.` files being read (where `return` is allowed),
+ * and a `return` on its way out: like break, it stops every list and loop
+ * until the function or file that it leaves. */
+static int func_depth = 0;
+static int source_depth = 0;
+static int returning = 0;
+static int return_status = 0;
+
+/* Set by `exec` with only redirections (`exec 3>log`): they stay for the
+ * rest of the shell instead of being undone after the command. */
+static int keep_redirs = 0;
 
 /* Ctrl-C while the interactive shell was itself busy (`while true; do
  * true; done` between two commands): nothing dies of it, so this flag is
@@ -368,6 +386,25 @@ static int loop_control(char **args, int *counter) {
 static int builtin_break(char **a)    { return loop_control(a, &breaking); }
 static int builtin_continue(char **a) { return loop_control(a, &continuing); }
 
+/* The built-ins that need the tree walker are defined after it. */
+static int builtin_colon(char **args);
+static int builtin_false(char **args);
+static int builtin_echo(char **args);
+static int builtin_return(char **args);
+static int builtin_local(char **args);
+static int builtin_export(char **args);
+static int builtin_readonly(char **args);
+static int builtin_unset(char **args);
+static int builtin_set(char **args);
+static int builtin_shift(char **args);
+static int builtin_dot(char **args);
+static int builtin_eval(char **args);
+static int builtin_exec(char **args);
+static int builtin_command(char **args);
+static int builtin_builtin(char **args);
+static int builtin_read(char **args);
+static int builtin_wait(char **args);
+
 /* help lists the table, so forward-declare it. */
 static const builtin builtins[];
 static size_t builtins_count(void);
@@ -394,6 +431,25 @@ static const builtin builtins[] = {
     { "exit",    builtin_exit,    "exit            leave the shell" },
     { "break",   builtin_break,   "break [n]       leave the innermost n loops" },
     { "continue", builtin_continue, "continue [n]    next round of the nth enclosing loop" },
+    { "return",  builtin_return,  "return [n]      leave a function or . file with status n" },
+    { ":",       builtin_colon,   ":               do nothing, successfully" },
+    { "true",    builtin_colon,   "true            do nothing, successfully" },
+    { "false",   builtin_false,   "false           do nothing, unsuccessfully" },
+    { "echo",    builtin_echo,    "echo [-neE] ... print the arguments" },
+    { "local",   builtin_local,   "local x[=v]     a variable that lives until the function returns" },
+    { "export",  builtin_export,  "export x[=v]    give a variable to every command run from here" },
+    { "readonly", builtin_readonly, "readonly x[=v]  a variable that cannot change" },
+    { "unset",   builtin_unset,   "unset [-fv] x   remove a variable or function" },
+    { "set",     builtin_set,     "set [--] args   set $1 $2 ... (no args: list variables)" },
+    { "shift",   builtin_shift,   "shift [n]       drop $1 .. $n" },
+    { ".",       builtin_dot,     ". file [args]   run a file's commands in this shell" },
+    { "source",  builtin_dot,     "source file     the same as ." },
+    { "eval",    builtin_eval,    "eval args       run the arguments as a command" },
+    { "exec",    builtin_exec,    "exec cmd        replace the shell (no cmd: keep redirections)" },
+    { "command", builtin_command, "command [-v] c  run c skipping functions; -v: say what c is" },
+    { "builtin", builtin_builtin, "builtin b ...   run the built-in b, even if a function hides it" },
+    { "read",    builtin_read,    "read [-r] x ... read a line into variables" },
+    { "wait",    builtin_wait,    "wait [pid]      wait for background commands" },
     /* Athenadria-native: Minerva's dependency intelligence as shell verbs. */
     { "why",     builtin_why,     "why <soname>    what loads this library, and from where" },
     { "deps",    builtin_deps,    "deps <pkg>      packages this one links against" },
@@ -528,11 +584,125 @@ static char *xstrdup(const char *s) {
     return d;
 }
 
-static int dispatch(char **argv) {
+static const builtin *find_builtin(const char *name) {
     for (size_t b = 0; b < builtins_count(); b++)
-        if (strcmp(argv[0], builtins[b].name) == 0)
-            return builtins[b].fn(argv);
+        if (strcmp(name, builtins[b].name) == 0)
+            return &builtins[b];
+    return NULL;
+}
+
+/* ---- functions ---------------------------------------------------------- */
+
+/* A function's body is a copy of its definition, reference-counted: a
+ * function that redefines itself while it runs must not free the tree it
+ * is running. */
+struct funcdef {
+    char *name;
+    struct node *body;
+    int refs;
+};
+
+static struct funcdef **funcs;
+static size_t nfuncs;
+
+/* Recursion without end (f() { f; }) gets an error, not a stack overflow. */
+#define MAX_FUNC_DEPTH 1000
+
+static struct funcdef *find_func(const char *name) {
+    for (size_t k = 0; k < nfuncs; k++)
+        if (strcmp(funcs[k]->name, name) == 0)
+            return funcs[k];
+    return NULL;
+}
+
+static void func_release(struct funcdef *f) {
+    if (--f->refs > 0)
+        return;
+    node_free(f->body);
+    free(f->name);
+    free(f);
+}
+
+static int unset_function(const char *name) {
+    for (size_t k = 0; k < nfuncs; k++) {
+        if (strcmp(funcs[k]->name, name) == 0) {
+            func_release(funcs[k]);
+            funcs[k] = funcs[--nfuncs];
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void define_function(const char *name, const struct node *body) {
+    unset_function(name);
+    struct funcdef *f = malloc(sizeof *f);
+    if (f == NULL) {
+        perror("ash: malloc");
+        exit(2);
+    }
+    f->name = strdup(name);
+    f->body = node_copy(body);
+    f->refs = 1;
+    if (f->name == NULL) {
+        perror("ash: strdup");
+        exit(2);
+    }
+    funcs = realloc(funcs, (nfuncs + 1) * sizeof *funcs);
+    if (funcs == NULL) {
+        perror("ash: realloc");
+        exit(2);
+    }
+    funcs[nfuncs++] = f;
+}
+
+static int exec_node(const struct node *n);
+static void expansion_failed(void);
+
+/* Run a function: its arguments become $1 $2 ... ($0 stays), it gets a
+ * scope for `local`, and `return` ends it. */
+static int call_function(struct funcdef *f, char **argv) {
+    if (func_depth >= MAX_FUNC_DEPTH) {
+        fprintf(stderr, "ash: %s: maximum function nesting level exceeded (%d)\n",
+                argv[0], MAX_FUNC_DEPTH);
+        expansion_failed();
+        return 1;
+    }
+    size_t argc = 0;
+    while (argv[argc] != NULL)
+        argc++;
+    f->refs++;
+    struct pos_saved *saved = pos_save();
+    pos_set_params(argc - 1, argv + 1);
+    var_push_frame();
+    func_depth++;
+    int status = exec_node(f->body);
+    if (returning) {
+        status = return_status;
+        returning = 0;
+    }
+    func_depth--;
+    var_pop_frame();
+    pos_restore(saved);
+    func_release(f);
+    return status;
+}
+
+/* Built-ins, then programs on PATH: what `command` runs. */
+static int dispatch_no_functions(char **argv) {
+    const builtin *b = find_builtin(argv[0]);
+    if (b != NULL)
+        return b->fn(argv);
     return spawn(argv);
+}
+
+/* Functions first, as in bash, so a function can wrap a command of the
+ * same name (and reach the real one with `command`). */
+static int dispatch(char **argv) {
+    struct funcdef *f = find_func(argv[0]);
+    if (f != NULL)
+        return call_function(f, argv);
+    return dispatch_no_functions(argv);
 }
 
 /* NAME=value, with NAME unquoted. `'x'=1` is a command, not an assignment. */
@@ -561,7 +731,7 @@ static int stopping(void) {
         if (interactive)
             putchar('\n');
     }
-    return !shell_running || interrupted || breaking || continuing;
+    return !shell_running || interrupted || breaking || continuing || returning;
 }
 
 /* ---- redirections ------------------------------------------------------- */
@@ -602,6 +772,16 @@ static void undo_redirs(struct redir_undo *u) {
             close(u->v[k].fd);
         }
     }
+    free(u->v);
+    u->v = NULL;
+    u->n = 0;
+}
+
+/* `exec 3>f`: keep the new fds, drop the parked originals. */
+static void keep_redirs_now(struct redir_undo *u) {
+    for (size_t k = 0; k < u->n; k++)
+        if (u->v[k].copy >= 0)
+            close(u->v[k].copy);
     free(u->v);
     u->v = NULL;
     u->n = 0;
@@ -717,9 +897,41 @@ static int run_simple(const struct node *sc) {
     char **argv = NULL;
     size_t argc = 0;
     int failed = 0;
+    /* export / local / readonly take NAME=value arguments the way an
+     * assignment does -- no field splitting -- so `local d=$x` keeps a
+     * value with spaces in one piece, as in bash. */
+    int declaration = 0;
     for (size_t w = na; w < sc->nwords && !failed; w++) {
         size_t nf;
-        char **f = expand_word(sc->words[w], &nf, &status);
+        char **f;
+        if (declaration && is_assignment(sc->words[w])) {
+            const char *raw = sc->words[w];
+            const char *eq = strchr(raw, '=');
+            char *val = expand_assign_value(eq + 1, &status);
+            if (val == NULL) {
+                failed = 1;
+                break;
+            }
+            size_t nl = (size_t)(eq - raw) + 1;
+            char *field = malloc(nl + strlen(val) + 1);
+            if (field == NULL) {
+                perror("ash: malloc");
+                exit(2);
+            }
+            memcpy(field, raw, nl);
+            strcpy(field + nl, val);
+            free(val);
+            f = malloc(2 * sizeof *f);
+            if (f == NULL) {
+                perror("ash: malloc");
+                exit(2);
+            }
+            f[0] = field;
+            f[1] = NULL;
+            nf = 1;
+        } else {
+            f = expand_word(sc->words[w], &nf, &status);
+        }
         if (f == NULL) {
             failed = 1;
             break;
@@ -729,6 +941,10 @@ static int run_simple(const struct node *sc) {
         argc += nf;
         argv[argc] = NULL;
         free(f);                        /* the strings now belong to argv */
+        if (argc > 0 && argc == nf && !find_func(argv[0]) &&
+            (strcmp(argv[0], "export") == 0 || strcmp(argv[0], "local") == 0 ||
+             strcmp(argv[0], "readonly") == 0))
+            declaration = 1;
     }
     if (failed) {
         expansion_failed();
@@ -765,6 +981,15 @@ static int run_simple(const struct node *sc) {
             perror("ash: strndup");
             exit(2);
         }
+        if (var_is_readonly(name)) {
+            fprintf(stderr, "ash: %s: readonly variable\n", name);
+            free(name);
+            free(val);
+            status = 1;
+            failed = 1;
+            expansion_failed();         /* bash -c stops here too */
+            break;
+        }
         if (argc == 0) {
             var_set(name, val);
             free(name);
@@ -793,7 +1018,12 @@ static int run_simple(const struct node *sc) {
         free(saved[a].old);
     }
     free(saved);
-    undo_redirs(&undo);
+    if (keep_redirs) {
+        keep_redirs = 0;
+        keep_redirs_now(&undo);
+    } else {
+        undo_redirs(&undo);
+    }
 
     for (size_t k = 0; k < argc; k++)
         free(argv[k]);
@@ -1095,6 +1325,7 @@ static int exec_node(const struct node *n) {
     case N_UNTIL:    status = run_while(n, 1); break;
     case N_FOR:      status = run_for(n); break;
     case N_CASE:     status = run_case(n); break;
+    case N_FUNCDEF:  define_function(n->name, n->body); status = 0; break;
     default:         status = 2; break;
     }
     if (n->kind != N_SIMPLE && n->nredir > 0)
@@ -1110,22 +1341,29 @@ static void reap_background(void) {
 /* Lex and run a whole command string. Like bash, it parses and runs one
  * complete command (one line, or a compound command over several lines)
  * at a time, so a syntax error on line 2 does not stop line 1 from running.
- * A syntax error sets status 2 and abandons the rest of the string. */
-static void run_line(const char *src) {
+ * A syntax error sets status 2 and abandons the rest of the string.
+ *
+ * nested: the string is an `eval` or a `. file` inside a running command,
+ * so a break, continue or return in it must carry on outwards instead of
+ * being cleared. Returns how many commands ran (eval of nothing is 0). */
+static int run_source(const char *src, int nested) {
     struct token_list tl;
     char err[128];
     if (lex(src, &tl, err, sizeof err) < 0) {
         fprintf(stderr, "ash: %s\n", err);
         last_status = 2;
         tokens_free(&tl);
-        return;
+        return 1;
     }
 
     const struct token *t = tl.v;
     size_t pos = 0;
-    interrupted = 0;
-    pending_sigint = 0;
-    while (shell_running && !interrupted) {
+    int ran = 0;
+    if (!nested) {
+        interrupted = 0;
+        pending_sigint = 0;
+    }
+    while (shell_running && !interrupted && !(nested && stopping())) {
         while (t[pos].kind == T_NEWLINE)
             pos++;
         if (t[pos].kind == T_EOF)
@@ -1141,9 +1379,16 @@ static void run_line(const char *src) {
         }
         exec_node(cmd);
         node_free(cmd);
-        breaking = continuing = 0;      /* break outside any loop goes no further */
+        ran++;
+        if (!nested)
+            breaking = continuing = 0;  /* break outside any loop goes no further */
     }
     tokens_free(&tl);
+    return ran;
+}
+
+static void run_line(const char *src) {
+    run_source(src, 0);
 }
 
 /* Does src need more lines before it can run? (An open quote, an
@@ -1180,6 +1425,746 @@ static int line_incomplete(const char *src) {
     }
     tokens_free(&tl);
     return more;
+}
+
+/* ---- built-ins that run shell code (stage 6) ---------------------------- */
+
+/* Read a whole file into a string. NULL with *err = errno on failure. */
+static char *read_file(const char *path, int *err) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        *err = errno;
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        close(fd);
+        *err = EISDIR;
+        return NULL;
+    }
+    size_t len = 0, cap = 4096;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        perror("ash: malloc");
+        exit(2);
+    }
+    for (;;) {
+        if (len + 1 >= cap)
+            buf = xrealloc(buf, cap *= 2);
+        ssize_t got = read(fd, buf + len, cap - len - 1);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0) {
+            *err = errno;
+            close(fd);
+            free(buf);
+            return NULL;
+        }
+        if (got == 0)
+            break;
+        len += (size_t)got;
+    }
+    close(fd);
+    buf[len] = '\0';
+    return buf;
+}
+
+/* Where PATH finds name, malloc'd, or NULL. want_exec: an executable
+ * program (command -v); otherwise a readable file (`. name`). */
+static char *path_search(const char *name, int want_exec) {
+    const char *path = getenv("PATH");
+    if (path == NULL || *name == '\0')
+        return NULL;
+    size_t nl = strlen(name);
+    for (const char *p = path; ; ) {
+        const char *colon = strchr(p, ':');
+        size_t dl = colon ? (size_t)(colon - p) : strlen(p);
+        char *full = malloc(dl + 1 + nl + 1);
+        if (full == NULL) {
+            perror("ash: malloc");
+            exit(2);
+        }
+        if (dl == 0)
+            strcpy(full, name);         /* an empty PATH entry is the current directory */
+        else
+            snprintf(full, dl + 1 + nl + 1, "%.*s/%s", (int)dl, p, name);
+        struct stat st;
+        if (stat(full, &st) == 0 && S_ISREG(st.st_mode) &&
+            access(full, want_exec ? X_OK : R_OK) == 0)
+            return full;
+        free(full);
+        if (colon == NULL)
+            return NULL;
+        p = colon + 1;
+    }
+}
+
+/* Parse a status argument (return, exit-like); -1 if it is not a number. */
+static int parse_status_arg(const char *s, int *out) {
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (*s == '\0' || *end != '\0' || errno != 0)
+        return -1;
+    *out = (int)(v & 0xff);
+    return 0;
+}
+
+static int builtin_colon(char **args) {
+    (void)args;
+    return 0;
+}
+
+static int builtin_false(char **args) {
+    (void)args;
+    return 1;
+}
+
+/* Write all of buf to fd 1, after anything stdio still holds. */
+static int write_out(const char *buf, size_t len) {
+    flush_all();
+    while (len > 0) {
+        ssize_t w = write(STDOUT_FILENO, buf, len);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        buf += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
+struct sbuf_out {
+    char *s;
+    size_t len, cap;
+};
+
+static void out_putc(struct sbuf_out *o, char c) {
+    if (o->len + 1 >= o->cap)
+        o->s = xrealloc(o->s, o->cap = o->cap ? o->cap * 2 : 128);
+    o->s[o->len++] = c;
+}
+
+static void out_puts(struct sbuf_out *o, const char *s) {
+    while (*s)
+        out_putc(o, *s++);
+}
+
+/* echo -e escapes. Returns 1 if \c was seen (stop all output there). */
+static int echo_escapes(struct sbuf_out *o, const char *s) {
+    for (; *s; s++) {
+        if (*s != '\\' || s[1] == '\0') {
+            out_putc(o, *s);
+            continue;
+        }
+        s++;
+        switch (*s) {
+        case 'a': out_putc(o, '\a'); break;
+        case 'b': out_putc(o, '\b'); break;
+        case 'c': return 1;
+        case 'e': case 'E': out_putc(o, '\033'); break;
+        case 'f': out_putc(o, '\f'); break;
+        case 'n': out_putc(o, '\n'); break;
+        case 'r': out_putc(o, '\r'); break;
+        case 't': out_putc(o, '\t'); break;
+        case 'v': out_putc(o, '\v'); break;
+        case '\\': out_putc(o, '\\'); break;
+        case '0': {                     /* \0nnn: up to three octal digits */
+            int v = 0, k = 0;
+            while (k < 3 && s[1] >= '0' && s[1] <= '7') {
+                v = v * 8 + (*++s - '0');
+                k++;
+            }
+            out_putc(o, (char)v);
+            break;
+        }
+        case 'x': {                     /* \xHH: one or two hex digits */
+            int v = 0, k = 0;
+            for (;;) {
+                char h = s[1];
+                int d = (h >= '0' && h <= '9') ? h - '0'
+                      : (h >= 'a' && h <= 'f') ? h - 'a' + 10
+                      : (h >= 'A' && h <= 'F') ? h - 'A' + 10 : -1;
+                if (d < 0 || k == 2)
+                    break;
+                v = v * 16 + d;
+                s++;
+                k++;
+            }
+            if (k == 0) {
+                out_putc(o, '\\');
+                out_putc(o, 'x');
+            } else {
+                out_putc(o, (char)v);
+            }
+            break;
+        }
+        default:
+            out_putc(o, '\\');
+            out_putc(o, *s);
+        }
+    }
+    return 0;
+}
+
+/* echo [-neE]... [args]: bash's built-in echo. Options are only words made
+ * of n, e and E; anything else is printed. Output goes out in one write, so
+ * a write error (`echo x >&-`) is reported and nothing is left buffered to
+ * appear later. */
+static int builtin_echo(char **args) {
+    int newline = 1, escapes = 0;
+    size_t i = 1;
+    for (; args[i] != NULL && args[i][0] == '-' && args[i][1] != '\0'; i++) {
+        const char *f = args[i] + 1;
+        if (strspn(f, "neE") != strlen(f))
+            break;
+        for (; *f; f++) {
+            if (*f == 'n')
+                newline = 0;
+            else
+                escapes = *f == 'e';
+        }
+    }
+    struct sbuf_out o = { 0 };
+    int stop = 0;
+    for (size_t first = i; args[i] != NULL && !stop; i++) {
+        if (i > first)
+            out_putc(&o, ' ');
+        if (escapes)
+            stop = echo_escapes(&o, args[i]);
+        else
+            out_puts(&o, args[i]);
+    }
+    if (newline && !stop)
+        out_putc(&o, '\n');
+    int rc = write_out(o.s ? o.s : "", o.len);
+    free(o.s);
+    if (rc < 0) {
+        fprintf(stderr, "ash: echo: write error: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+static int builtin_return(char **args) {
+    int status = last_status;
+    if (args[1] != NULL && parse_status_arg(args[1], &status) < 0) {
+        fprintf(stderr, "ash: return: %s: numeric argument required\n", args[1]);
+        status = 2;
+    }
+    if (func_depth == 0 && source_depth == 0) {
+        fprintf(stderr, "ash: return: can only `return' from a function or sourced script\n");
+        return 1;
+    }
+    returning = 1;
+    return_status = status;
+    return status;
+}
+
+/* Split NAME=value (or NAME) for local / export / readonly. Returns the
+ * name (malloc'd) and points *value at the value or NULL; NULL if the name
+ * is not valid (after saying so). */
+static char *decl_name(const char *cmd, const char *arg, const char **value) {
+    const char *eq = strchr(arg, '=');
+    size_t nl = eq ? (size_t)(eq - arg) : strlen(arg);
+    char *name = strndup(arg, nl);
+    if (name == NULL) {
+        perror("ash: strndup");
+        exit(2);
+    }
+    if (!is_valid_name(name)) {
+        fprintf(stderr, "ash: %s: `%s': not a valid identifier\n", cmd, arg);
+        free(name);
+        return NULL;
+    }
+    *value = eq ? eq + 1 : NULL;
+    return name;
+}
+
+static int builtin_local(char **args) {
+    if (func_depth == 0) {
+        fprintf(stderr, "ash: local: can only be used in a function\n");
+        return 1;
+    }
+    int status = 0;
+    for (size_t i = 1; args[i] != NULL; i++) {
+        const char *value;
+        char *name = decl_name("local", args[i], &value);
+        if (name == NULL) {
+            status = 1;
+            continue;
+        }
+        if (var_is_readonly(name)) {
+            fprintf(stderr, "ash: local: %s: readonly variable\n", name);
+            status = 1;
+        } else {
+            var_make_local(name);
+            if (value != NULL && var_set(name, value) < 0)
+                status = 1;
+        }
+        free(name);
+    }
+    return status;
+}
+
+static int builtin_export(char **args) {
+    int unexport = 0;
+    size_t i = 1;
+    for (; args[i] != NULL && args[i][0] == '-'; i++) {
+        if (strcmp(args[i], "--") == 0) {
+            i++;
+            break;
+        }
+        if (strcmp(args[i], "-n") == 0) {
+            unexport = 1;
+        } else if (strcmp(args[i], "-p") != 0) {
+            fprintf(stderr, "ash: export: %s: invalid option\n", args[i]);
+            return 2;
+        }
+    }
+    if (args[i] == NULL) {
+        var_print_exported();
+        return 0;
+    }
+    int status = 0;
+    for (; args[i] != NULL; i++) {
+        const char *value;
+        char *name = decl_name("export", args[i], &value);
+        if (name == NULL) {
+            status = 1;
+            continue;
+        }
+        if (value != NULL && var_set(name, value) < 0)
+            status = 1;
+        else if (unexport)
+            var_unexport(name);
+        else
+            var_export(name);
+        free(name);
+    }
+    return status;
+}
+
+static int builtin_readonly(char **args) {
+    size_t i = 1;
+    if (args[i] != NULL && strcmp(args[i], "-p") == 0)
+        i++;
+    int status = 0;
+    for (; args[i] != NULL; i++) {
+        const char *value;
+        char *name = decl_name("readonly", args[i], &value);
+        if (name == NULL) {
+            status = 1;
+            continue;
+        }
+        if (value != NULL && var_set(name, value) < 0)
+            status = 1;
+        else
+            var_set_readonly(name);
+        free(name);
+    }
+    return status;
+}
+
+static int builtin_unset(char **args) {
+    int funcs_only = 0, vars_only = 0;
+    size_t i = 1;
+    for (; args[i] != NULL && args[i][0] == '-'; i++) {
+        if (strcmp(args[i], "-f") == 0) {
+            funcs_only = 1;
+        } else if (strcmp(args[i], "-v") == 0) {
+            vars_only = 1;
+        } else if (strcmp(args[i], "--") == 0) {
+            i++;
+            break;
+        } else {
+            fprintf(stderr, "ash: unset: %s: invalid option\n", args[i]);
+            return 2;
+        }
+    }
+    int status = 0;
+    for (; args[i] != NULL; i++) {
+        if (funcs_only) {
+            unset_function(args[i]);
+            continue;
+        }
+        if (!is_valid_name(args[i])) {
+            fprintf(stderr, "ash: unset: `%s': not a valid identifier\n", args[i]);
+            status = 1;
+            continue;
+        }
+        /* Plain `unset f` removes a variable f, or else a function f. */
+        if (!vars_only && var_get(args[i]) == NULL && find_func(args[i]) != NULL) {
+            unset_function(args[i]);
+            continue;
+        }
+        if (var_unset(args[i]) < 0)
+            status = 1;
+    }
+    return status;
+}
+
+/* set: list variables, or set the positional parameters. Shell options
+ * (-e, -u, -x, -o pipefail) are stage 9; refusing them out loud beats a
+ * script believing it runs under -e when it does not. */
+static int builtin_set(char **args) {
+    if (args[1] == NULL) {
+        var_print_all();
+        return 0;
+    }
+    size_t i = 1;
+    if (strcmp(args[1], "--") == 0) {
+        i = 2;
+    } else if (args[1][0] == '-' || args[1][0] == '+') {
+        fprintf(stderr, "ash: set: %s: not supported yet (shell options arrive in stage 9)\n",
+                args[1]);
+        return 2;
+    }
+    size_t n = 0;
+    while (args[i + n] != NULL)
+        n++;
+    pos_set_params(n, args + i);
+    return 0;
+}
+
+static int builtin_shift(char **args) {
+    long n = 1;
+    if (args[1] != NULL) {
+        char *end;
+        n = strtol(args[1], &end, 10);
+        if (*args[1] == '\0' || *end != '\0' || n < 0) {
+            fprintf(stderr, "ash: shift: %s: numeric argument required\n", args[1]);
+            return 1;
+        }
+    }
+    return pos_shift((size_t)n) < 0 ? 1 : 0;
+}
+
+/* . file [args]: run the file's commands in this shell. A name without a
+ * slash is looked for on PATH first and then in the current directory
+ * (bash does the same). `return` leaves the file. */
+static int builtin_dot(char **args) {
+    if (args[1] == NULL) {
+        fprintf(stderr, "ash: %s: filename argument required\n", args[0]);
+        return 2;
+    }
+    char *found = strchr(args[1], '/') ? NULL : path_search(args[1], 0);
+    const char *path = found ? found : args[1];
+    int err;
+    char *src = read_file(path, &err);
+    if (src == NULL) {
+        fprintf(stderr, "ash: %s: %s\n", args[1], strerror(err));
+        free(found);
+        return 1;
+    }
+    free(found);
+
+    struct pos_saved *saved = NULL;
+    if (args[2] != NULL) {
+        size_t n = 0;
+        while (args[2 + n] != NULL)
+            n++;
+        saved = pos_save();
+        pos_set_params(n, args + 2);
+    }
+    source_depth++;
+    int ran = run_source(src, 1);
+    source_depth--;
+    int status = ran ? last_status : 0;
+    if (returning) {
+        status = return_status;
+        returning = 0;
+    }
+    if (saved != NULL)
+        pos_restore(saved);
+    free(src);
+    return status;
+}
+
+/* eval args: join them with spaces and run the result as shell code. */
+static int builtin_eval(char **args) {
+    size_t len = 0;
+    for (size_t i = 1; args[i] != NULL; i++)
+        len += strlen(args[i]) + 1;
+    if (len == 0)
+        return 0;
+    char *src = malloc(len);
+    if (src == NULL) {
+        perror("ash: malloc");
+        exit(2);
+    }
+    src[0] = '\0';
+    for (size_t i = 1; args[i] != NULL; i++) {
+        if (i > 1)
+            strcat(src, " ");
+        strcat(src, args[i]);
+    }
+    int ran = run_source(src, 1);
+    free(src);
+    return ran ? last_status : 0;
+}
+
+/* exec cmd args: become cmd (this never returns; a cmd that cannot run
+ * ends the shell with 126/127, as in bash). exec with only redirections:
+ * keep them. */
+static int builtin_exec(char **args) {
+    if (args[1] == NULL) {
+        keep_redirs = 1;
+        return 0;
+    }
+    flush_all();
+    child_signals();
+    signal(SIGQUIT, SIG_DFL);
+    exec_command(args + 1);
+    return 127;                         /* not reached */
+}
+
+static int builtin_command(char **args) {
+    int describe = 0;
+    size_t i = 1;
+    for (; args[i] != NULL && args[i][0] == '-' && args[i][1] != '\0'; i++) {
+        if (strcmp(args[i], "--") == 0) {
+            i++;
+            break;
+        }
+        if (strcmp(args[i], "-v") == 0)
+            describe = 1;
+        else if (strcmp(args[i], "-p") != 0)
+            break;
+    }
+    if (args[i] == NULL)
+        return 0;
+    if (!describe)
+        return dispatch_no_functions(args + i);
+
+    /* command -v: a name for built-ins and functions, a path for programs,
+     * nothing (status 1) for what cannot be found. */
+    int status = 0;
+    for (; args[i] != NULL; i++) {
+        if (find_func(args[i]) != NULL || find_builtin(args[i]) != NULL) {
+            puts(args[i]);
+            continue;
+        }
+        if (strchr(args[i], '/') != NULL) {
+            if (access(args[i], X_OK) == 0)
+                puts(args[i]);
+            else
+                status = 1;
+            continue;
+        }
+        char *found = path_search(args[i], 1);
+        if (found != NULL) {
+            puts(found);
+            free(found);
+        } else {
+            status = 1;
+        }
+    }
+    return status;
+}
+
+static int builtin_builtin(char **args) {
+    if (args[1] == NULL)
+        return 0;
+    const builtin *b = find_builtin(args[1]);
+    if (b == NULL) {
+        fprintf(stderr, "ash: builtin: %s: not a shell builtin\n", args[1]);
+        return 1;
+    }
+    return b->fn(args + 1);
+}
+
+/* read [-r] [-p prompt] [name ...]: read one line from standard input and
+ * split it with IFS into the names; the last name gets the rest of the
+ * line. Without -r a backslash quotes the next character (which then never
+ * splits) and backslash-newline continues the line. One byte at a time, so
+ * nothing after the line is taken from a pipe that something else will
+ * read. Status 1 at end of input, even if part of a line was read. */
+static int builtin_read(char **args) {
+    int raw = 0;
+    const char *prompt = NULL;
+    size_t i = 1;
+    for (; args[i] != NULL && args[i][0] == '-' && args[i][1] != '\0'; i++) {
+        if (strcmp(args[i], "--") == 0) {
+            i++;
+            break;
+        }
+        if (strcmp(args[i], "-r") == 0) {
+            raw = 1;
+        } else if (strcmp(args[i], "-p") == 0 && args[i + 1] != NULL) {
+            prompt = args[++i];
+        } else {
+            fprintf(stderr, "ash: read: %s: invalid option\n", args[i]);
+            return 2;
+        }
+    }
+    char **names = args + i;
+    for (char **n = names; *n != NULL; n++) {
+        if (!is_valid_name(*n)) {
+            fprintf(stderr, "ash: read: `%s': not a valid identifier\n", *n);
+            return 1;
+        }
+    }
+    if (prompt != NULL && isatty(STDIN_FILENO)) {
+        fputs(prompt, stderr);
+        fflush(stderr);
+    }
+
+    /* The line, and which of its bytes were escaped by a backslash. */
+    struct sbuf_out line = { 0 }, esc = { 0 };
+    int eof = 0;
+    for (;;) {
+        char c;
+        ssize_t r = read(STDIN_FILENO, &c, 1);
+        if (r < 0 && errno == EINTR) {
+            if (pending_sigint) {
+                free(line.s);
+                free(esc.s);
+                stopping();             /* turns the Ctrl-C into `interrupted` */
+                return 130;
+            }
+            continue;
+        }
+        if (r <= 0) {
+            eof = 1;
+            break;
+        }
+        if (c == '\n')
+            break;
+        if (c == '\\' && !raw) {
+            char n;
+            ssize_t r2;
+            do
+                r2 = read(STDIN_FILENO, &n, 1);
+            while (r2 < 0 && errno == EINTR && !pending_sigint);
+            if (r2 <= 0) {
+                eof = 1;
+                break;
+            }
+            if (n == '\n')
+                continue;               /* line continuation */
+            out_putc(&line, n);
+            out_putc(&esc, 1);
+            continue;
+        }
+        out_putc(&line, c);
+        out_putc(&esc, 0);
+    }
+    out_putc(&line, '\0');
+    size_t len = line.len - 1;
+
+    if (*names == NULL) {
+        var_set("REPLY", line.s);
+    } else {
+        const char *ifs = var_get("IFS");
+        if (ifs == NULL)
+            ifs = " \t\n";
+        #define IS_DELIM(k) (!esc.s[k] && line.s[k] != '\0' && strchr(ifs, line.s[k]) != NULL)
+        #define IS_WS(k)    (IS_DELIM(k) && strchr(" \t\n", line.s[k]) != NULL)
+        size_t pos = 0;
+        while (pos < len && IS_WS(pos))
+            pos++;
+        for (char **n = names; *n != NULL; n++) {
+            struct sbuf_out field = { 0 };
+            if (n[1] == NULL) {
+                /* The last name: everything left, minus trailing IFS
+                 * blanks. */
+                size_t end = len;
+                while (end > pos && IS_WS(end - 1))
+                    end--;
+                /* One trailing non-blank delimiter (with the blanks around
+                 * it, which make one delimiter together) goes too, if it is
+                 * the only delimiter left: "a:b:" with IFS=: gives b, while
+                 * "a:b:c:" keeps "b:c:" (bash's rule). */
+                if (end > pos && IS_DELIM(end - 1) && !IS_WS(end - 1)) {
+                    size_t start = end - 1;
+                    while (start > pos && IS_WS(start - 1))
+                        start--;
+                    int alone = 1;
+                    for (size_t k = pos; k < start; k++)
+                        if (IS_DELIM(k))
+                            alone = 0;
+                    if (alone)
+                        end = start;
+                }
+                for (size_t k = pos; k < end; k++)
+                    out_putc(&field, line.s[k]);
+                pos = len;
+            } else {
+                while (pos < len && !IS_DELIM(pos))
+                    out_putc(&field, line.s[pos++]);
+                /* One delimiter: blanks, optionally one non-blank IFS
+                 * character, more blanks. */
+                while (pos < len && IS_WS(pos))
+                    pos++;
+                if (pos < len && IS_DELIM(pos) && !IS_WS(pos)) {
+                    pos++;
+                    while (pos < len && IS_WS(pos))
+                        pos++;
+                }
+            }
+            out_putc(&field, '\0');
+            if (var_set(*n, field.s) < 0) {
+                free(field.s);
+                free(line.s);
+                free(esc.s);
+                return 1;
+            }
+            free(field.s);
+        }
+        #undef IS_DELIM
+        #undef IS_WS
+    }
+    free(line.s);
+    free(esc.s);
+    return eof ? 1 : 0;
+}
+
+/* wait [pid ...]: wait for background commands; with no pid, for all of
+ * them. The status is the last pid's (127 if it is not our child). */
+static int builtin_wait(char **args) {
+    flush_all();
+    if (args[1] == NULL) {
+        for (;;) {
+            pid_t r = waitpid(-1, NULL, 0);
+            if (r > 0)
+                continue;
+            if (errno == EINTR && !pending_sigint)
+                continue;
+            break;
+        }
+        if (pending_sigint) {
+            stopping();
+            return 130;
+        }
+        return 0;
+    }
+    int status = 0;
+    for (size_t i = 1; args[i] != NULL; i++) {
+        char *end;
+        long pid = strtol(args[i], &end, 10);
+        if (*args[i] == '\0' || *end != '\0' || pid <= 0) {
+            fprintf(stderr, "ash: wait: `%s': not a pid\n", args[i]);
+            status = 1;
+            continue;
+        }
+        int st;
+        pid_t r;
+        while ((r = waitpid((pid_t)pid, &st, 0)) < 0 && errno == EINTR && !pending_sigint)
+            ;
+        if (r < 0) {
+            if (pending_sigint) {
+                stopping();
+                return 130;
+            }
+            status = 127;
+        } else {
+            status = WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+        }
+    }
+    return status;
 }
 
 /* ---- command substitution ----------------------------------------------- */
@@ -1292,6 +2277,8 @@ int main(int argc, char **argv) {
     int have_c = 0;
     const char *command = NULL;
     int command_at = 0;
+    const char *script = NULL;
+    int script_at = 0;
     for (int a = 1; a < argc; a++) {
         const char *arg = argv[a];
         if (strcmp(arg, "--version") == 0) {
@@ -1329,9 +2316,11 @@ int main(int argc, char **argv) {
             command_at = a;
             break;
         }
-        fprintf(stderr, "ash: %s: running script files is not supported yet "
-                        "(stage 6); run it with bash or sh\n", arg);
-        return 2;
+        /* ash script [args]: run a file, with $0 the file and $1 ... the
+         * rest. */
+        script = arg;
+        script_at = a;
+        break;
     }
 
     if (have_c) {
@@ -1343,6 +2332,19 @@ int main(int argc, char **argv) {
             pos_set(argv[command_at + 1], (size_t)(argc - command_at - 2),
                     argv + command_at + 2);
         run_line(command);
+        return last_status;
+    }
+
+    if (script != NULL) {
+        int err;
+        char *src = read_file(script, &err);
+        if (src == NULL) {
+            fprintf(stderr, "ash: %s: %s\n", script, strerror(err));
+            return err == ENOENT ? 127 : 126;
+        }
+        pos_set(script, (size_t)(argc - script_at - 1), argv + script_at + 1);
+        run_line(src);
+        free(src);
         return last_status;
     }
 
@@ -1370,7 +2372,7 @@ int main(int argc, char **argv) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_sigint;
-    sa.sa_flags = SA_RESTART;
+    sa.sa_flags = 0;                    /* no SA_RESTART: Ctrl-C interrupts `read` and `wait` */
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, NULL);
     signal(SIGQUIT, SIG_IGN);

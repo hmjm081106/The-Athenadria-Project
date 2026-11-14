@@ -1,5 +1,5 @@
 name=athenadria-shell
-version=0.8
+version=0.9
 release=1
 summary="Athenadria Shell (ash) - the native command environment of Athenadria"
 homepage=https://athenadria.local

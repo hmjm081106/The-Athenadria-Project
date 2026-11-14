@@ -1,5 +1,5 @@
 /*
- * parse.h -- the ash parser (roadmap stage 5): tokens in, a command tree out.
+ * parse.h -- the ash parser (roadmap stages 5-6): tokens in, a command tree out.
  *
  * The grammar (POSIX XCU 2.10, the parts ash runs so far):
  *
@@ -7,7 +7,9 @@
  *   list       := and_or ( (';' | '&') and_or )* [';' | '&']
  *   and_or     := pipeline ( ('&&' | '||') newline* pipeline )*
  *   pipeline   := ['!'] command ( '|' newline* command )*
- *   command    := simple | compound redirect*
+ *   command    := simple | compound redirect* | funcdef
+ *   funcdef    := name '(' ')' newline* compound redirect*
+ *               | 'function' name ['(' ')'] newline* compound redirect*
  *   compound   := '{' list '}' | '(' list ')'
  *               | if list then list (elif list then list)* [else list] fi
  *               | while list do list done | until list do list done
@@ -17,7 +19,8 @@
  *   redirect   := [IO_NUMBER] ('<' | '>' | '>>' | '<>' | '>|' | '<&' | '>&') word
  *
  * Inside compound commands, newlines separate commands like ';'. Reserved
- * words (if then else elif fi do done case esac while until for { } ! in)
+ * words (if then else elif fi do done case esac while until for { } ! in
+ * function)
  * are only reserved where a command could start (and `in` after for/case),
  * so `echo if` still prints "if".
  *
@@ -51,6 +54,7 @@ enum node_kind {
     N_UNTIL,        /* until cond; do body; done */
     N_FOR,          /* for name in words; do body; done */
     N_CASE,         /* case words[0] in items esac */
+    N_FUNCDEF,      /* name() body */
 };
 
 struct case_item {
@@ -69,7 +73,7 @@ struct node {
     size_t nkids;
     int *ops;
     struct node *cond, *body, *alt;
-    char *name;                         /* FOR variable */
+    char *name;                         /* FOR variable, FUNCDEF name */
     int bang;                           /* PIPELINE: leading ! */
     int has_in;                         /* FOR: an `in` list was given (else "$@") */
     struct case_item *items;
@@ -94,5 +98,9 @@ enum parse_status parse_complete_command(const struct token *t, size_t *pos,
 extern int parse_error_status;
 
 void node_free(struct node *n);
+
+/* A deep copy, so a function body outlives the command line that defined
+ * it. */
+struct node *node_copy(const struct node *n);
 
 #endif

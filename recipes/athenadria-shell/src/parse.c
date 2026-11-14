@@ -104,6 +104,49 @@ void node_free(struct node *n) {
     free(n);
 }
 
+static char **copy_words(char **v, size_t n) {
+    if (n == 0)
+        return NULL;
+    char **c = xrealloc(NULL, n * sizeof *c);
+    for (size_t k = 0; k < n; k++)
+        c[k] = xstrdup(v[k]);
+    return c;
+}
+
+struct node *node_copy(const struct node *n) {
+    if (n == NULL)
+        return NULL;
+    struct node *c = new_node(n->kind);
+    if (n->nredir) {
+        c->redirs = xrealloc(NULL, n->nredir * sizeof *c->redirs);
+        for (size_t r = 0; r < n->nredir; r++) {
+            c->redirs[r] = n->redirs[r];
+            c->redirs[r].target = xstrdup(n->redirs[r].target);
+        }
+        c->nredir = n->nredir;
+    }
+    c->words = copy_words(n->words, n->nwords);
+    c->nwords = n->nwords;
+    for (size_t k = 0; k < n->nkids; k++)
+        add_kid(c, node_copy(n->kids[k]), n->ops[k]);
+    c->cond = node_copy(n->cond);
+    c->body = node_copy(n->body);
+    c->alt = node_copy(n->alt);
+    c->name = n->name ? xstrdup(n->name) : NULL;
+    c->bang = n->bang;
+    c->has_in = n->has_in;
+    if (n->nitems) {
+        c->items = xrealloc(NULL, n->nitems * sizeof *c->items);
+        for (size_t i = 0; i < n->nitems; i++) {
+            c->items[i].patterns = copy_words(n->items[i].patterns, n->items[i].npat);
+            c->items[i].npat = n->items[i].npat;
+            c->items[i].body = node_copy(n->items[i].body);
+        }
+        c->nitems = n->nitems;
+    }
+    return c;
+}
+
 /* ---- tokens and errors -------------------------------------------------- */
 
 static const struct token *cur(struct parser *p) {
@@ -457,6 +500,45 @@ static enum parse_status parse_command_at_depth(struct parser *p, struct node **
         return PARSE_OK;
     }
 
+    /* name() body, or bash's `function name [()] body`. */
+    int keyword = t->kind == T_WORD && strcmp(t->text, "function") == 0 &&
+                  p->t[p->pos + 1].kind == T_WORD;
+    if (keyword ||
+        (t->kind == T_WORD && p->t[p->pos + 1].kind == T_LPAREN &&
+         p->t[p->pos + 2].kind == T_RPAREN)) {
+        if (keyword)
+            p->pos++;
+        const char *fname = cur(p)->text;
+        if (!is_valid_name(fname)) {
+            if (!p->quiet)
+                fprintf(stderr, "ash: `%s': not a valid identifier\n", fname);
+            return PARSE_ERROR;
+        }
+        n = new_node(N_FUNCDEF);
+        *out = n;
+        n->name = xstrdup(fname);
+        p->pos++;
+        if (cur(p)->kind == T_LPAREN) {
+            if (p->t[p->pos + 1].kind != T_RPAREN) {
+                p->pos++;
+                return unexpected(p);
+            }
+            p->pos += 2;
+        }
+        skip_newlines(p);
+        st = parse_command(p, &n->body);
+        if (st != PARSE_OK)
+            return st;
+        if (n->body->kind == N_SIMPLE || n->body->kind == N_FUNCDEF) {
+            /* POSIX: the body must be a compound command. */
+            if (!p->quiet)
+                fprintf(stderr, "ash: syntax error: a function body must be a compound "
+                                "command, e.g. { ...; }\n");
+            return PARSE_ERROR;
+        }
+        return PARSE_OK;
+    }
+
     /* A reserved word that closes something cannot start a command. */
     if (is_terminator(p) && t->kind == T_WORD)
         return unexpected(p);
@@ -478,14 +560,8 @@ static enum parse_status parse_command_at_depth(struct parser *p, struct node **
     }
     if (n->nwords == 0 && n->nredir == 0)
         return unexpected(p);
-    if (cur(p)->kind == T_LPAREN) {
-        if (n->nwords == 1 && n->nredir == 0) {
-            if (!p->quiet)
-                fprintf(stderr, "ash: not supported yet: functions arrive in stage 6\n");
-            return PARSE_ERROR;
-        }
+    if (cur(p)->kind == T_LPAREN)
         return unexpected(p);
-    }
     return PARSE_OK;
 }
 
