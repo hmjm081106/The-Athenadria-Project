@@ -1,9 +1,15 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.7, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.8, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.8, roadmap stage 5: control flow. if/elif/else, while, until, for,
+ *     case, { groups } and ( subshells ), with redirections on any of them
+ *     (`while ...; done < f`), plus break and continue. The parser
+ *     (parse.c) builds a command tree that a tree walker runs. At the prompt
+ *     an unfinished command (`if true` <Enter>) asks for more with "> ",
+ *     and Ctrl-C now stops a loop even when the shell itself is busy.
  *   - 0.7, roadmap stage 4: command substitution and arithmetic.
  *         echo "built on $(uname -r)"; n=$((n + 1)); v=`cat VERSION`
  *     $( ) and ` ` run in a forked copy of the shell and their output,
@@ -64,11 +70,11 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): if/for/while/case -- stage 5;
- * functions, `.`, more built-ins -- 6; globbing and the rest of field
- * splitting -- 7; here-documents -- 8; set -e and traps -- 9. bash remains
- * /bin/sh and the system's script engine until ash passes the bash-oracle
- * harness (tests/ash/) for that stage.
+ * Not yet (the roadmap to /bin/sh, in order): functions, `.`, more
+ * built-ins -- stage 6; globbing and the rest of field splitting -- 7;
+ * here-documents -- 8; set -e and traps -- 9. bash remains /bin/sh and the
+ * system's script engine until ash passes the bash-oracle harness
+ * (tests/ash/) for that stage.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -88,16 +94,18 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 
 
 #include "expand.h"
 #include "lex.h"
 #include "lineedit.h"
+#include "parse.h"
 #include "vars.h"
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.7"
+#define ASH_VERSION "0.8"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -123,6 +131,28 @@ static int no_fork = 0;
 /* Exit status of the latest $( ) in the command being expanded, or -1 if
  * it had none. A command with no words left (`x=$(false)`) takes it. */
 static int subst_status = -1;
+
+/* Loops being run, and how many of them a break / continue still has to
+ * unwind (`break 2` leaves two). Set by the built-ins, consumed by the
+ * loops in the tree walker. */
+static int loop_depth = 0;
+static int breaking = 0;
+static int continuing = 0;
+
+/* Ctrl-C while the interactive shell was itself busy (`while true; do
+ * true; done` between two commands): nothing dies of it, so this flag is
+ * how the loop learns to stop. A Ctrl-C that arrives while the shell is
+ * waiting for a command belongs to that command -- if it dies of it,
+ * wait_for stops the line; if it handled it (an editor, a REPL), the shell
+ * carries on, as bash does. */
+static volatile sig_atomic_t pending_sigint = 0;
+static volatile sig_atomic_t waiting_for_child = 0;
+
+static void on_sigint(int sig) {
+    (void)sig;
+    if (!waiting_for_child)
+        pending_sigint = 1;
+}
 
 static char history_path[PATH_MAX];
 
@@ -169,12 +199,15 @@ static void exec_command(char **argv) {
  * killed by Ctrl-C at the prompt abandons the rest of the line. */
 static int wait_for(pid_t pid) {
     int status;
+    waiting_for_child = 1;
     while (waitpid(pid, &status, 0) < 0) {
         if (errno != EINTR) {
+            waiting_for_child = 0;
             perror("ash: waitpid");
             return 1;
         }
     }
+    waiting_for_child = 0;
     if (WIFSIGNALED(status)) {
         if (WTERMSIG(status) == SIGINT && interactive && !interrupted) {
             interrupted = 1;
@@ -304,6 +337,37 @@ static int builtin_rdeps(char **a)   { return minerva_front("rdeps", a); }
 static int builtin_owns(char **a)    { return minerva_front("owns", a); }
 static int builtin_inspect(char **a) { return minerva_front("info", a); }
 
+/* break [n] / continue [n]: hand the loops a count to unwind. As in bash,
+ * outside a loop they complain and do nothing (status 0), and a count
+ * below 1 is an error that still leaves one loop. */
+static int loop_control(char **args, int *counter) {
+    long n = 1;
+    int status = 0;
+    if (args[1] != NULL) {
+        char *end;
+        n = strtol(args[1], &end, 10);
+        if (*args[1] == '\0' || *end != '\0') {
+            fprintf(stderr, "ash: %s: %s: numeric argument required\n", args[0], args[1]);
+            n = 1;
+            status = 1;
+        } else if (n < 1) {
+            fprintf(stderr, "ash: %s: %s: loop count out of range\n", args[0], args[1]);
+            n = 1;
+            status = 1;
+        }
+    }
+    if (loop_depth == 0) {
+        fprintf(stderr, "ash: %s: only meaningful in a `for', `while', or `until' loop\n",
+                args[0]);
+        return 0;
+    }
+    *counter = n > loop_depth ? loop_depth : (int)n;
+    return status;
+}
+
+static int builtin_break(char **a)    { return loop_control(a, &breaking); }
+static int builtin_continue(char **a) { return loop_control(a, &continuing); }
+
 /* help lists the table, so forward-declare it. */
 static const builtin builtins[];
 static size_t builtins_count(void);
@@ -328,6 +392,8 @@ static const builtin builtins[] = {
     { "clear",   builtin_clear,   "clear           clear the screen" },
     { "help",    builtin_help,    "help            show this menu" },
     { "exit",    builtin_exit,    "exit            leave the shell" },
+    { "break",   builtin_break,   "break [n]       leave the innermost n loops" },
+    { "continue", builtin_continue, "continue [n]    next round of the nth enclosing loop" },
     /* Athenadria-native: Minerva's dependency intelligence as shell verbs. */
     { "why",     builtin_why,     "why <soname>    what loads this library, and from where" },
     { "deps",    builtin_deps,    "deps <pkg>      packages this one links against" },
@@ -442,50 +508,7 @@ static void ensure_local_bin_on_path(void) {
     free(newpath);
 }
 
-/* ---- running a command line --------------------------------------------- */
-
-/* The grammar ash runs so far (POSIX names):
- *
- *   list      := and_or ( (';' | '&') and_or )* [';' | '&']
- *   and_or    := pipeline ( ('&&' | '||') newline* pipeline )*
- *   pipeline  := ['!'] command ( '|' newline* command )*
- *   command   := ( word | redirect )+
- *   redirect  := [IO_NUMBER] ('<' | '>' | '>>' | '<>' | '>|' | '<&' | '>&') word
- */
-
-/* One redirection: `2>err` is { fd 2, T_GREAT, "err" }. */
-struct redir {
-    int fd;                             /* the fd being redirected */
-    enum tok_kind op;
-    char *target;                       /* raw word, expanded when it runs */
-};
-
-/* One simple command. The words stay raw (quotes and all) until the command
- * is about to run. Expanding while parsing would be wrong: in
- * `x=1 && echo $x` the whole chain is parsed before x=1 has run. */
-struct simple_cmd {
-    char **words;
-    size_t n;
-    struct redir *redirs;
-    size_t nredir;
-};
-
-/* `a | b | c`, or `! a | b`, and how it connects to the next pipeline in
- * its and-or chain: T_AND_IF (&&), T_OR_IF (||), or T_EOF for the last. */
-struct pipeline {
-    struct simple_cmd *cmds;
-    size_t n;
-    int bang;                           /* leading `!`: invert the status */
-    enum tok_kind next_op;
-};
-
-/* An and-or chain: `a && b || c`, run in the foreground or, with a
- * trailing '&', in the background. */
-struct and_or {
-    struct pipeline *pipes;
-    size_t n;
-    int background;
-};
+/* ---- running a command tree --------------------------------------------- */
 
 static void *xrealloc(void *p, size_t n) {
     void *q = realloc(p, n);
@@ -503,166 +526,6 @@ static char *xstrdup(const char *s) {
         exit(2);
     }
     return d;
-}
-
-static void simple_free(struct simple_cmd *sc) {
-    for (size_t w = 0; w < sc->n; w++)
-        free(sc->words[w]);
-    free(sc->words);
-    for (size_t r = 0; r < sc->nredir; r++)
-        free(sc->redirs[r].target);
-    free(sc->redirs);
-}
-
-static void pipeline_free(struct pipeline *pl) {
-    for (size_t c = 0; c < pl->n; c++)
-        simple_free(&pl->cmds[c]);
-    free(pl->cmds);
-    pl->cmds = NULL;
-    pl->n = 0;
-}
-
-static void and_or_free(struct and_or *ao) {
-    for (size_t p = 0; p < ao->n; p++)
-        pipeline_free(&ao->pipes[p]);
-    free(ao->pipes);
-    ao->pipes = NULL;
-    ao->n = 0;
-}
-
-static void syntax_error(const struct token *t) {
-    if (t->kind == T_EOF)
-        fprintf(stderr, "ash: syntax error: unexpected end of file\n");
-    else
-        fprintf(stderr, "ash: syntax error near unexpected token `%s'\n",
-                t->kind == T_WORD || t->kind == T_IO_NUMBER
-                    ? t->text : tok_spelling(t->kind));
-}
-
-/* Operators the lexer knows but ash cannot run yet. Saying so plainly beats
- * silently doing the wrong thing. Returns 1 if t is one of them. */
-static int not_yet(const struct token *t) {
-    const char *what;
-    switch (t->kind) {
-    case T_LPAREN:
-        what = "subshells ( ) arrive in stage 5";
-        break;
-    case T_DLESS: case T_DLESSDASH:
-        what = "here-documents (<<) arrive in stage 8";
-        break;
-    default:
-        return 0;
-    }
-    fprintf(stderr, "ash: not supported yet: %s\n", what);
-    return 1;
-}
-
-static int is_redir_op(enum tok_kind k) {
-    switch (k) {
-    case T_LESS: case T_GREAT: case T_DGREAT: case T_LESSGREAT:
-    case T_CLOBBER: case T_LESSAND: case T_GREATAND:
-        return 1;
-    default:
-        return 0;
-    }
-}
-
-/* Parse one simple command at *pos: words and redirections in any order
- * (`>f echo hi` is fine). Returns 0, or -1 after printing why not. */
-static int parse_command(const struct token *t, size_t *pos, struct simple_cmd *out) {
-    memset(out, 0, sizeof *out);
-    for (;;) {
-        const struct token *tk = &t[*pos];
-        if (tk->kind == T_WORD) {
-            out->words = xrealloc(out->words, (out->n + 1) * sizeof *out->words);
-            out->words[out->n++] = xstrdup(tk->text);
-            (*pos)++;
-            continue;
-        }
-        int fd = -1;
-        if (tk->kind == T_IO_NUMBER) {
-            errno = 0;
-            long v = strtol(tk->text, NULL, 10);
-            if (errno != 0 || v > INT_MAX) {
-                fprintf(stderr, "ash: %s: bad file descriptor\n", tk->text);
-                return -1;
-            }
-            fd = (int)v;
-            tk = &t[++(*pos)];          /* the lexer only makes IO_NUMBER before < or > */
-        }
-        if (is_redir_op(tk->kind)) {
-            const struct token *target = &t[*pos + 1];
-            if (target->kind != T_WORD) {
-                if (!not_yet(target))
-                    syntax_error(target);
-                return -1;
-            }
-            enum tok_kind op = tk->kind;
-            if (fd < 0)
-                fd = (op == T_LESS || op == T_LESSGREAT || op == T_LESSAND) ? 0 : 1;
-            out->redirs = xrealloc(out->redirs, (out->nredir + 1) * sizeof *out->redirs);
-            out->redirs[out->nredir++] = (struct redir){ fd, op, xstrdup(target->text) };
-            *pos += 2;
-            continue;
-        }
-        if (not_yet(tk))                /* a here-document, `2<<EOF` too */
-            return -1;
-        break;
-    }
-    if (out->n == 0 && out->nredir == 0) {
-        syntax_error(&t[*pos]);
-        return -1;
-    }
-    return 0;
-}
-
-/* Parse a pipeline at *pos:  ['!'] command ( '|' newline* command )*  */
-static int parse_pipeline(const struct token *t, size_t *pos, struct pipeline *pl) {
-    memset(pl, 0, sizeof *pl);
-    pl->next_op = T_EOF;
-    /* `!` is a reserved word only as the first word of a pipeline. */
-    while (t[*pos].kind == T_WORD && strcmp(t[*pos].text, "!") == 0) {
-        pl->bang = !pl->bang;
-        (*pos)++;
-    }
-    for (;;) {
-        struct simple_cmd sc;
-        if (parse_command(t, pos, &sc) < 0) {
-            simple_free(&sc);
-            return -1;
-        }
-        pl->cmds = xrealloc(pl->cmds, (pl->n + 1) * sizeof *pl->cmds);
-        pl->cmds[pl->n++] = sc;
-        if (t[*pos].kind != T_PIPE)
-            return 0;
-        (*pos)++;
-        while (t[*pos].kind == T_NEWLINE)   /* `a |<newline> b` continues */
-            (*pos)++;
-    }
-}
-
-/* Parse an and-or chain at *pos:  pipeline ( (&& | ||) newline* pipeline )*  */
-static int parse_and_or(const struct token *t, size_t *pos, struct and_or *ao) {
-    ao->pipes = NULL;
-    ao->n = 0;
-    ao->background = 0;
-    for (;;) {
-        struct pipeline pl;
-        if (parse_pipeline(t, pos, &pl) < 0) {
-            pipeline_free(&pl);
-            return -1;
-        }
-        ao->pipes = xrealloc(ao->pipes, (ao->n + 1) * sizeof *ao->pipes);
-        ao->pipes[ao->n++] = pl;
-
-        enum tok_kind k = t[*pos].kind;
-        if (k != T_AND_IF && k != T_OR_IF)
-            return 0;
-        ao->pipes[ao->n - 1].next_op = k;
-        (*pos)++;
-        while (t[*pos].kind == T_NEWLINE)   /* `a &&<newline> b` continues */
-            (*pos)++;
-    }
 }
 
 static int dispatch(char **argv) {
@@ -688,13 +551,27 @@ static void expansion_failed(void) {
         shell_running = 0;
 }
 
+/* Should the command now running stop early? Set by exit, Ctrl-C, an
+ * expansion error, and break/continue (which unwind to their loop). */
+static int stopping(void) {
+    if (pending_sigint && !interrupted) {
+        /* Ctrl-C while the shell itself was busy (a loop of built-ins):
+         * no child died of it, so nothing else would notice. */
+        interrupted = 1;
+        if (interactive)
+            putchar('\n');
+    }
+    return !shell_running || interrupted || breaking || continuing;
+}
+
 /* ---- redirections ------------------------------------------------------- */
 
 /* Redirections are applied to the shell's own file descriptors around the
  * command and then undone, so one path serves built-ins (`help > f`, which
- * run inside the shell) and external commands (which inherit the fds when
- * they are forked). The original fds are parked above 10 with close-on-exec
- * set, so no command ever sees the parked copies. */
+ * run inside the shell), compound commands (`while ...; done < f`) and
+ * external commands (which inherit the fds when they are forked). The
+ * original fds are parked above 10 with close-on-exec set, so no command
+ * ever sees the parked copies. */
 struct saved_fd {
     int fd;
     int copy;                           /* parked original, or -1 if fd was closed */
@@ -811,7 +688,16 @@ static int apply_redir(const struct redir *r, struct redir_undo *u) {
     return 0;
 }
 
-/* ---- running ------------------------------------------------------------ */
+static int apply_redirs(const struct node *n, struct redir_undo *u) {
+    for (size_t r = 0; r < n->nredir; r++) {
+        int st = apply_redir(&n->redirs[r], u);
+        if (st != 0)
+            return st;
+    }
+    return 0;
+}
+
+/* ---- simple commands ---------------------------------------------------- */
 
 /* Expand and run one simple command, in this order (POSIX 2.9.1): expand
  * the command words, perform the redirections, then the assignments.
@@ -821,17 +707,17 @@ static int apply_redir(const struct redir *r, struct redir_undo *u) {
  * the environment for that command alone and taken back afterwards. The
  * command words are expanded before any assignment takes effect, so
  * `x=1 echo $x` prints the old x. */
-static int run_simple(const struct simple_cmd *sc) {
+static int run_simple(const struct node *sc) {
     subst_status = -1;
     size_t na = 0;
-    while (na < sc->n && is_assignment(sc->words[na]))
+    while (na < sc->nwords && is_assignment(sc->words[na]))
         na++;
 
     int status = 0;
     char **argv = NULL;
     size_t argc = 0;
     int failed = 0;
-    for (size_t w = na; w < sc->n && !failed; w++) {
+    for (size_t w = na; w < sc->nwords && !failed; w++) {
         size_t nf;
         char **f = expand_word(sc->words[w], &nf, &status);
         if (f == NULL) {
@@ -853,11 +739,9 @@ static int run_simple(const struct simple_cmd *sc) {
     }
 
     struct redir_undo undo = { 0 };
-    for (size_t r = 0; r < sc->nredir && !failed; r++) {
-        status = apply_redir(&sc->redirs[r], &undo);
-        if (status != 0)
-            failed = 1;
-    }
+    status = apply_redirs(sc, &undo);
+    if (status != 0)
+        failed = 1;
 
     /* Assignments take effect left to right, each expanded just before it
      * is made, so `a=1 b=$a` gives b=1. In front of a command they go into
@@ -917,17 +801,38 @@ static int run_simple(const struct simple_cmd *sc) {
     return status;
 }
 
-/* Run `a | b | c`. Every member is forked, built-ins included (so `cd x | cat`
+/* ---- the tree walker ---------------------------------------------------- */
+
+static int exec_node(const struct node *n);
+
+/* Run n in a forked copy of the shell and exit with its status. Used for
+ * pipeline members, ( subshells ) and background jobs; the copy's changes
+ * (cd, variables, exit) never reach this shell. */
+static void exec_in_child(const struct node *n) {
+    interactive = 0;                    /* no farewell banner, no prompt-only behaviour */
+    loop_depth = 0;                     /* break in a subshell cannot leave our loop */
+    /* A lone simple command has nothing to come back to: exec it in place. */
+    no_fork = n->kind == N_SIMPLE ||
+              (n->kind == N_PIPELINE && n->nkids == 1 && !n->bang &&
+               n->kids[0]->kind == N_SIMPLE);
+    int st = exec_node(n);
+    flush_all();                        /* _exit skips stdio's flush */
+    _exit(st);
+}
+
+/* `a | b | c`. Every member is forked, built-ins included (so `cd x | cat`
  * changes nothing in this shell, as in bash), all run at once joined by
  * pipes, and the status is the last member's. A single command is not a
  * pipeline and runs in the shell itself. */
-static int run_pipeline(const struct pipeline *pl) {
+static int run_pipeline(const struct node *pl) {
     int status;
-    if (pl->n == 1) {
-        status = run_simple(&pl->cmds[0]);
+    if (pl->nkids == 0) {               /* a lone `!` */
+        status = 0;
+    } else if (pl->nkids == 1) {
+        status = exec_node(pl->kids[0]);
     } else {
         flush_all();
-        pid_t *pids = calloc(pl->n, sizeof *pids);
+        pid_t *pids = calloc(pl->nkids, sizeof *pids);
         if (pids == NULL) {
             perror("ash: calloc");
             exit(2);
@@ -935,9 +840,9 @@ static int run_pipeline(const struct pipeline *pl) {
         size_t started = 0;
         int prev = -1;                  /* read end of the pipe from the last member */
         status = 0;
-        for (size_t c = 0; c < pl->n; c++) {
+        for (size_t c = 0; c < pl->nkids; c++) {
             int fds[2] = { -1, -1 };
-            if (c + 1 < pl->n && pipe2(fds, O_CLOEXEC) < 0) {
+            if (c + 1 < pl->nkids && pipe2(fds, O_CLOEXEC) < 0) {
                 perror("ash: pipe");
                 status = 1;
                 break;
@@ -963,11 +868,7 @@ static int run_pipeline(const struct pipeline *pl) {
                     close(fds[1]);
                     close(fds[0]);
                 }
-                interactive = 0;        /* no farewell banner, no prompt-only behaviour */
-                no_fork = 1;
-                int st = run_simple(&pl->cmds[c]);
-                flush_all();            /* _exit skips stdio's flush */
-                _exit(st);
+                exec_in_child(pl->kids[c]);
             }
             pids[started++] = pid;
             if (prev >= 0)
@@ -980,7 +881,7 @@ static int run_pipeline(const struct pipeline *pl) {
             close(prev);
         for (size_t k = 0; k < started; k++) {
             int st = wait_for(pids[k]);
-            if (k == pl->n - 1)
+            if (k == pl->nkids - 1)
                 status = st;
         }
         free(pids);
@@ -988,38 +889,30 @@ static int run_pipeline(const struct pipeline *pl) {
     return pl->bang ? !status : status;
 }
 
-/* Run a chain left to right. A command after && runs only if the status so
- * far is 0; after || only if it is not. A skipped command leaves the status
- * alone, so `false && a || b` runs b. */
-static int run_chain(const struct and_or *ao) {
-    int status = run_pipeline(&ao->pipes[0]);
-    for (size_t c = 1; c < ao->n && shell_running && !interrupted; c++) {
-        enum tok_kind op = ao->pipes[c - 1].next_op;
-        if ((op == T_AND_IF && status != 0) || (op == T_OR_IF && status == 0))
+/* `a && b || c`: a command after && runs only if the status so far is 0;
+ * after || only if it is not. A skipped command leaves the status alone,
+ * so `false && a || b` runs b. */
+static int run_and_or(const struct node *ao) {
+    int status = exec_node(ao->kids[0]);
+    for (size_t c = 1; c < ao->nkids && !stopping(); c++) {
+        if ((ao->ops[c] == T_AND_IF && status != 0) || (ao->ops[c] == T_OR_IF && status == 0))
             continue;
-        last_status = status;
-        status = run_pipeline(&ao->pipes[c]);
+        status = exec_node(ao->kids[c]);
     }
     return status;
 }
 
-static void run_and_or(const struct and_or *ao) {
-    if (!ao->background) {
-        last_status = run_chain(ao);
-        return;
-    }
-    /* `a && b &`: the whole chain runs in a child; the shell carries on at
-     * once with status 0. No job control yet -- finished background
-     * children are reaped before each prompt (reap_background). */
+/* `a & `: run a in a forked copy of the shell and carry on at once with
+ * status 0. No job control yet -- finished background children are reaped
+ * before each prompt (reap_background). */
+static int run_background(const struct node *n) {
     flush_all();
     pid_t pid = fork();
     if (pid < 0) {
         perror("ash: fork");
-        last_status = 1;
-        return;
+        return 1;
     }
     if (pid == 0) {
-        interactive = 0;                /* no farewell banner from `exit` */
         in_background = 1;
         signal(SIGINT, SIG_IGN);
         signal(SIGQUIT, SIG_IGN);
@@ -1029,12 +922,184 @@ static void run_and_or(const struct and_or *ao) {
             if (devnull != STDIN_FILENO)
                 close(devnull);
         }
-        int status = run_chain(ao);
-        flush_all();                    /* _exit skips stdio's flush */
-        _exit(status);
+        exec_in_child(n);
     }
     last_bg_pid = pid;
-    last_status = 0;
+    return 0;
+}
+
+static int run_list(const struct node *list) {
+    int status = 0;
+    for (size_t k = 0; k < list->nkids && !stopping(); k++)
+        status = list->ops[k] ? run_background(list->kids[k]) : exec_node(list->kids[k]);
+    return status;
+}
+
+static int run_subshell(const struct node *n) {
+    flush_all();
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("ash: fork");
+        return 1;
+    }
+    if (pid == 0) {
+        child_signals();
+        exec_in_child(n->body);
+    }
+    return wait_for(pid);
+}
+
+static int run_if(const struct node *n) {
+    int c = exec_node(n->cond);
+    if (stopping())
+        return c;
+    if (c == 0)
+        return exec_node(n->body);
+    return n->alt ? exec_node(n->alt) : 0;
+}
+
+/* After a break or continue reached a loop: does this loop stop? Consumes
+ * one level. `break N` stops N loops; `continue N` stops N-1 loops and the
+ * Nth one goes round again. */
+static int loop_should_stop(void) {
+    if (breaking) {
+        breaking--;
+        return 1;
+    }
+    return --continuing > 0;
+}
+
+static int run_while(const struct node *n, int until) {
+    int status = 0;
+    loop_depth++;
+    for (;;) {
+        int c = exec_node(n->cond);
+        if (breaking || continuing) {
+            if (loop_should_stop())
+                break;
+            continue;
+        }
+        if (stopping() || (c == 0) == until)
+            break;
+        status = exec_node(n->body);
+        if (breaking || continuing) {
+            if (loop_should_stop())
+                break;
+            continue;
+        }
+        if (stopping())
+            break;
+    }
+    loop_depth--;
+    return status;
+}
+
+static int run_for(const struct node *n) {
+    char **items = NULL;
+    size_t nitems = 0;
+    if (n->has_in) {
+        for (size_t w = 0; w < n->nwords; w++) {
+            size_t nf;
+            int st = 0;
+            char **f = expand_word(n->words[w], &nf, &st);
+            if (f == NULL) {
+                expansion_failed();
+                for (size_t k = 0; k < nitems; k++)
+                    free(items[k]);
+                free(items);
+                return st;
+            }
+            items = xrealloc(items, (nitems + nf + 1) * sizeof *items);
+            memcpy(items + nitems, f, nf * sizeof *f);
+            nitems += nf;
+            free(f);
+        }
+    } else {                            /* for x; do ... -- the positional parameters */
+        size_t np = pos_count();
+        items = xrealloc(items, (np + 1) * sizeof *items);
+        for (size_t k = 1; k <= np; k++)
+            items[nitems++] = xstrdup(pos_get(k));
+    }
+
+    int status = 0;
+    loop_depth++;
+    for (size_t k = 0; k < nitems; k++) {
+        var_set(n->name, items[k]);
+        status = exec_node(n->body);
+        if (breaking || continuing) {
+            if (loop_should_stop())
+                break;
+            continue;
+        }
+        if (stopping())
+            break;
+    }
+    loop_depth--;
+    for (size_t k = 0; k < nitems; k++)
+        free(items[k]);
+    free(items);
+    return status;
+}
+
+static int run_case(const struct node *n) {
+    int st = 0;
+    char *subject = expand_case_word(n->words[0], &st);
+    if (subject == NULL) {
+        expansion_failed();
+        return st;
+    }
+    int status = 0;
+    for (size_t i = 0; i < n->nitems; i++) {
+        const struct case_item *item = &n->items[i];
+        for (size_t p = 0; p < item->npat; p++) {
+            char *pat = expand_pattern(item->patterns[p], &st);
+            if (pat == NULL) {
+                expansion_failed();
+                free(subject);
+                return st;
+            }
+            int hit = fnmatch(pat, subject, 0) == 0;
+            free(pat);
+            if (hit) {
+                status = item->body ? exec_node(item->body) : 0;
+                free(subject);
+                return status;
+            }
+        }
+    }
+    free(subject);
+    return status;
+}
+
+/* Run one node of the tree. Every node that finishes leaves its status in
+ * $?, so `if false; then :; else echo $?; fi` sees the condition's 1. */
+static int exec_node(const struct node *n) {
+    struct redir_undo undo = { 0 };
+    int status;
+    if (n->kind != N_SIMPLE && n->nredir > 0) {
+        status = apply_redirs(n, &undo);
+        if (status != 0) {
+            undo_redirs(&undo);
+            return last_status = status;
+        }
+    }
+    switch (n->kind) {
+    case N_SIMPLE:   status = run_simple(n); break;
+    case N_PIPELINE: status = run_pipeline(n); break;
+    case N_AND_OR:   status = run_and_or(n); break;
+    case N_LIST:     status = run_list(n); break;
+    case N_GROUP:    status = exec_node(n->body); break;
+    case N_SUBSHELL: status = run_subshell(n); break;
+    case N_IF:       status = run_if(n); break;
+    case N_WHILE:    status = run_while(n, 0); break;
+    case N_UNTIL:    status = run_while(n, 1); break;
+    case N_FOR:      status = run_for(n); break;
+    case N_CASE:     status = run_case(n); break;
+    default:         status = 2; break;
+    }
+    if (n->kind != N_SIMPLE && n->nredir > 0)
+        undo_redirs(&undo);
+    return last_status = status;
 }
 
 static void reap_background(void) {
@@ -1043,7 +1108,7 @@ static void reap_background(void) {
 }
 
 /* Lex and run a whole command string. Like bash, it parses and runs one
- * complete command (one line, or several joined by && / || at a line end)
+ * complete command (one line, or a compound command over several lines)
  * at a time, so a syntax error on line 2 does not stop line 1 from running.
  * A syntax error sets status 2 and abandons the rest of the string. */
 static void run_line(const char *src) {
@@ -1059,62 +1124,62 @@ static void run_line(const char *src) {
     const struct token *t = tl.v;
     size_t pos = 0;
     interrupted = 0;
+    pending_sigint = 0;
     while (shell_running && !interrupted) {
         while (t[pos].kind == T_NEWLINE)
             pos++;
         if (t[pos].kind == T_EOF)
             break;
-
-        /* One complete command: and-or chains separated by ; or &, up to a
-         * newline or the end. Parse it all before running any of it. */
-        struct and_or *list = NULL;
-        size_t n = 0;
-        int bad = 0;
-        for (;;) {
-            struct and_or ao;
-            if (parse_and_or(t, &pos, &ao) < 0) {
-                and_or_free(&ao);
-                bad = 1;
-                break;
-            }
-            enum tok_kind k = t[pos].kind;
-            if (k == T_AMP)
-                ao.background = 1;
-            struct and_or *grown = realloc(list, (n + 1) * sizeof *grown);
-            if (grown == NULL) {
-                perror("ash: realloc");
-                exit(2);
-            }
-            list = grown;
-            list[n++] = ao;
-
-            if (k == T_SEMI || k == T_AMP) {
-                pos++;
-                k = t[pos].kind;        /* a trailing ; or & may end the line */
-            }
-            if (k == T_NEWLINE || k == T_EOF)
-                break;
-            if (t[pos - 1].kind != T_SEMI && t[pos - 1].kind != T_AMP) {
-                /* two commands with no separator between them, e.g. `a )` */
-                if (!not_yet(&t[pos]))
-                    syntax_error(&t[pos]);
-                bad = 1;
-                break;
-            }
+        struct node *cmd;
+        enum parse_status st = parse_complete_command(t, &pos, &cmd, 0);
+        if (st == PARSE_INCOMPLETE)
+            fprintf(stderr, "ash: syntax error: unexpected end of file\n");
+        if (st != PARSE_OK) {
+            node_free(cmd);
+            last_status = st == PARSE_ERROR ? parse_error_status : 2;
+            break;
         }
+        exec_node(cmd);
+        node_free(cmd);
+        breaking = continuing = 0;      /* break outside any loop goes no further */
+    }
+    tokens_free(&tl);
+}
 
-        if (!bad)
-            for (size_t a = 0; a < n && shell_running && !interrupted; a++)
-                run_and_or(&list[a]);
-        for (size_t a = 0; a < n; a++)
-            and_or_free(&list[a]);
-        free(list);
-        if (bad) {
-            last_status = 2;
+/* Does src need more lines before it can run? (An open quote, an
+ * unfinished if/while/for/case/{ / (, a trailing | && || or backslash.)
+ * Parses quietly; a real syntax error is "finished" and gets reported when
+ * the line runs. */
+static int line_incomplete(const char *src) {
+    size_t len = strlen(src), bs = 0;
+    while (bs < len && src[len - 1 - bs] == '\\')
+        bs++;
+    if (bs % 2 == 1)
+        return 1;
+
+    struct token_list tl;
+    char err[128];
+    if (lex(src, &tl, err, sizeof err) < 0) {
+        tokens_free(&tl);
+        return strncmp(err, "unexpected EOF", 14) == 0;
+    }
+    size_t pos = 0;
+    int more = 0;
+    for (;;) {
+        while (tl.v[pos].kind == T_NEWLINE)
+            pos++;
+        if (tl.v[pos].kind == T_EOF)
+            break;
+        struct node *cmd;
+        enum parse_status st = parse_complete_command(tl.v, &pos, &cmd, 1);
+        node_free(cmd);
+        if (st != PARSE_OK) {
+            more = st == PARSE_INCOMPLETE;
             break;
         }
     }
     tokens_free(&tl);
+    return more;
 }
 
 /* ---- command substitution ----------------------------------------------- */
@@ -1298,25 +1363,66 @@ int main(int argc, char **argv) {
      * SIGINT (Ctrl-C), SIGQUIT (Ctrl-\, which used to kill the session) and
      * SIGTERM, as bash does; each command gets them back before it runs
      * (child_signals). */
-    signal(SIGINT, SIG_IGN);
+    /* Ctrl-C is caught rather than ignored, so a loop of built-ins can be
+     * interrupted too; the handler only raises a flag (pending_sigint). At
+     * the prompt the line editor turns the terminal's signal keys off, so
+     * no Ctrl-C reaches the shell there at all. */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_sigint;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, NULL);
     signal(SIGQUIT, SIG_IGN);
     signal(SIGTERM, SIG_IGN);
 
     interactive = 1;
     history_init();
 
+    /* A command can span lines (`if true` <Enter> `then ...`): while what has
+     * been typed is unfinished, ask for more with "> ", then run it whole.
+     * Each physical line goes into the history as typed. */
     char prompt[PATH_MAX + 64];
+    char *pending = NULL;
     while (shell_running) {
-        reap_background();
-        build_prompt(prompt, sizeof prompt);
+        if (pending == NULL) {
+            reap_background();
+            build_prompt(prompt, sizeof prompt);
+        } else {
+            strcpy(prompt, "> ");
+        }
 
         char *line = le_readline(prompt);
-        if (line == NULL) {             /* Ctrl-D / EOF: leave cleanly */
+        if (line == NULL) {             /* Ctrl-D / EOF */
             putchar('\n');
+            if (pending != NULL) {
+                fprintf(stderr, "ash: syntax error: unexpected end of file\n");
+                free(pending);
+                pending = NULL;
+                last_status = 2;
+                continue;
+            }
             break;
         }
         history_record(line);
 
+        if (pending != NULL) {
+            size_t len = strlen(pending) + 1 + strlen(line) + 1;
+            char *joined = malloc(len);
+            if (joined == NULL) {
+                perror("ash: malloc");
+                exit(2);
+            }
+            snprintf(joined, len, "%s\n%s", pending, line);
+            free(pending);
+            free(line);
+            line = joined;
+        }
+        if (line_incomplete(line)) {
+            pending = line;
+            continue;
+        }
+        pending = NULL;
         run_line(line);
         free(line);
     }

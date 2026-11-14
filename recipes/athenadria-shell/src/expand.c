@@ -793,6 +793,32 @@ char **expand_word(const char *raw, size_t *n, int *status) {
     return e.v;
 }
 
+/* One string, no splitting, ~ only at the start: the word after `case`. */
+char *expand_case_word(const char *raw, int *status) {
+    struct exp e;
+    exp_init(&e, 0, 0);
+    expand_text(&e, raw, strlen(raw), 0, 1);
+    if (e.err) {
+        *status = e.err;
+        free(e.cur.s);
+        return NULL;
+    }
+    return sb_take(&e.cur);
+}
+
+/* A case pattern for fnmatch: quoted characters match themselves. */
+char *expand_pattern(const char *raw, int *status) {
+    struct exp e;
+    exp_init(&e, 0, 1);
+    expand_text(&e, raw, strlen(raw), 0, 1);
+    if (e.err) {
+        *status = e.err;
+        free(e.cur.s);
+        return NULL;
+    }
+    return sb_take(&e.cur);
+}
+
 char *expand_assign_value(const char *raw, int *status) {
     struct exp e;
     exp_init(&e, 0, 0);

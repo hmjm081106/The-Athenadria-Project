@@ -39,6 +39,12 @@ char **expand_word(const char *raw, size_t *n, int *status);
  * each ':' (PATH=~/bin:~/.local/bin). NULL on error, as above. */
 char *expand_assign_value(const char *raw, int *status);
 
+/* The word after `case` (one string, no splitting), and a case pattern
+ * (one string for fnmatch(3), with quoted characters escaped so they match
+ * literally: "*" matches only a star). NULL on error, as above. */
+char *expand_case_word(const char *raw, int *status);
+char *expand_pattern(const char *raw, int *status);
+
 void fields_free(char **fields);
 
 /* Provided by the shell (ash.c): run src as a command list in a forked
