@@ -21,6 +21,7 @@
  * No licence is granted; see LICENSE at the repository root.
  */
 #include "expand.h"
+#include "arith.h"
 #include "lex.h"
 #include "vars.h"
 
@@ -599,6 +600,55 @@ static void expand_brace(struct exp *e, const char *b, size_t blen, int dq) {
     free(tofree);
 }
 
+/* $(cmd) and `cmd`: run cmd, and its output, minus trailing newlines, is
+ * the value. Inside backquotes a backslash still quotes $ ` \ (and " when
+ * the backquotes are themselves in double quotes); that is undone first. */
+static void expand_command(struct exp *e, const char *s, size_t len, int dq, int backquoted) {
+    char *src;
+    if (backquoted) {
+        struct sbuf b = { 0 };
+        for (size_t k = 0; k < len; k++) {
+            if (s[k] == '\\' && k + 1 < len &&
+                (strchr("$`\\", s[k + 1]) != NULL || (dq && s[k + 1] == '"')))
+                k++;
+            sb_putc(&b, s[k]);
+        }
+        src = sb_take(&b);
+    } else {
+        src = xstrndup(s, len);
+    }
+    char *out = shell_capture(src);
+    free(src);
+    if (out == NULL) {
+        e->err = 1;
+        return;
+    }
+    size_t n = strlen(out);
+    while (n > 0 && out[n - 1] == '\n')
+        out[--n] = '\0';
+    emit_value(e, out, dq);
+    free(out);
+}
+
+/* $((expr)): the text is expanded as if in double quotes ($x, $(cmd) work
+ * inside), then evaluated. */
+static void expand_arith(struct exp *e, const char *s, size_t len, int dq) {
+    char *expr = expand_string(e, s, len, 1, 0, 0);
+    if (expr == NULL)
+        return;
+    long v;
+    char err[128];
+    if (arith_eval(expr, &v, err, sizeof err) < 0) {
+        fprintf(stderr, "ash: %s: %s\n", expr, err);
+        e->err = 1;
+    } else {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%ld", v);
+        emit_value(e, buf, dq);
+    }
+    free(expr);
+}
+
 /* Walk s[0..len). dq: inside double quotes. tilde: 0 none, 1 a ~ at the
  * start, 2 also after every ':' (assignment values). */
 static void expand_text(struct exp *e, const char *s, size_t len, int dq, int tilde) {
@@ -685,12 +735,21 @@ static void expand_text(struct exp *e, const char *s, size_t len, int dq, int ti
             }
         }
 
-        /* $( ), $(( )) and ` ` are stage 4: copied through literally. */
-        if (c == '`' || (c == '$' && i + 1 < len && s[i + 1] == '(')) {
+        if (c == '$' && i + 1 < len && s[i + 1] == '(') {
             size_t cl = construct_len(s, i, len);
-            if (cl > 0) {
-                for (size_t k = 0; k < cl; k++)
-                    emit_lit(e, s[i + k], dq);
+            if (cl >= 5 && s[i + 2] == '(' && s[i + cl - 2] == ')')
+                expand_arith(e, s + i + 3, cl - 5, dq);         /* $(( expr )) */
+            else if (cl >= 3)
+                expand_command(e, s + i + 2, cl - 3, dq, 0);    /* $( cmd ) */
+            if (cl >= 3) {
+                i += cl;
+                continue;
+            }
+        }
+        if (c == '`') {
+            size_t cl = construct_len(s, i, len);
+            if (cl >= 2) {
+                expand_command(e, s + i + 1, cl - 2, dq, 1);
                 i += cl;
                 continue;
             }

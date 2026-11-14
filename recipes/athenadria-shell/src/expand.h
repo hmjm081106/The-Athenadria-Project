@@ -1,5 +1,5 @@
 /*
- * expand.h -- word expansion (roadmap stage 2).
+ * expand.h -- word expansion (roadmap stages 2 and 4).
  *
  * Takes a word exactly as the lexer kept it (quotes and all) and produces
  * what the command actually receives:
@@ -10,13 +10,14 @@
  *                          ${x:+w} ${x?w} ${x:?w} ${x#p} ${x##p} ${x%p}
  *                          ${x%%p}, and bash's ${x/p/r} ${x//p/r}
  *                          ${x/#p/r} ${x/%p/r} (recipes use ${version//./_})
+ *   command substitution   $(cmd) `cmd`  (trailing newlines removed)
+ *   arithmetic expansion   $((expr))     (arith.c)
  *   field splitting        of unquoted expansion results only
  *   quote removal
  *
  * Field splitting here honours only the whitespace characters of $IFS
  * (space, tab, newline by default; IFS= turns splitting off). Non-blank IFS
- * characters and globbing are stage 7. $( ), $(( )) and ` ` are stage 4 and
- * pass through literally, as they did before.
+ * characters and globbing are stage 7.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -39,5 +40,11 @@ char **expand_word(const char *raw, size_t *n, int *status);
 char *expand_assign_value(const char *raw, int *status);
 
 void fields_free(char **fields);
+
+/* Provided by the shell (ash.c): run src as a command list in a forked
+ * subshell and return everything it wrote to standard output (malloc'd).
+ * Records its exit status as the status of the latest command
+ * substitution. NULL if the subshell could not be started. */
+char *shell_capture(const char *src);
 
 #endif

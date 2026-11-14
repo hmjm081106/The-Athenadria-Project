@@ -1,9 +1,15 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.6, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.7, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.7, roadmap stage 4: command substitution and arithmetic.
+ *         echo "built on $(uname -r)"; n=$((n + 1)); v=`cat VERSION`
+ *     $( ) and ` ` run in a forked copy of the shell and their output,
+ *     less trailing newlines, is the value; $? and the status of a
+ *     command left with no words (x=$(false)) are its exit status.
+ *     $(( )) is 64-bit C arithmetic with assignments (arith.c).
  *   - 0.6, roadmap stage 3: pipelines and redirections.
  *         ls /x 2>&1 | grep -c denied; ! true; sort < in > out; cmd >&2
  *     Every member of a pipeline is forked and the status is the last
@@ -58,11 +64,11 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): $( ) and $(( )) -- stage 4;
- * if/for/while/case -- 5; functions, `.`, more built-ins -- 6; globbing and
- * the rest of field splitting -- 7; here-documents -- 8; set -e and traps
- * -- 9. bash remains /bin/sh and the system's script engine until ash
- * passes the bash-oracle harness (tests/ash/) for that stage.
+ * Not yet (the roadmap to /bin/sh, in order): if/for/while/case -- stage 5;
+ * functions, `.`, more built-ins -- 6; globbing and the rest of field
+ * splitting -- 7; here-documents -- 8; set -e and traps -- 9. bash remains
+ * /bin/sh and the system's script engine until ash passes the bash-oracle
+ * harness (tests/ash/) for that stage.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
  * No licence is granted; see LICENSE at the repository root.
@@ -91,7 +97,7 @@
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.6"
+#define ASH_VERSION "0.7"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
@@ -114,6 +120,9 @@ static int interrupted = 0;
 /* 1 inside a forked pipeline member: there is no shell left to return to,
  * so an external command replaces the process instead of forking again. */
 static int no_fork = 0;
+/* Exit status of the latest $( ) in the command being expanded, or -1 if
+ * it had none. A command with no words left (`x=$(false)`) takes it. */
+static int subst_status = -1;
 
 static char history_path[PATH_MAX];
 
@@ -813,6 +822,7 @@ static int apply_redir(const struct redir *r, struct redir_undo *u) {
  * command words are expanded before any assignment takes effect, so
  * `x=1 echo $x` prints the old x. */
 static int run_simple(const struct simple_cmd *sc) {
+    subst_status = -1;
     size_t na = 0;
     while (na < sc->n && is_assignment(sc->words[na]))
         na++;
@@ -883,8 +893,10 @@ static int run_simple(const struct simple_cmd *sc) {
         free(val);
     }
 
-    if (!failed)
-        status = argc == 0 ? 0 : dispatch(argv);
+    if (!failed && interrupted)
+        status = subst_status;          /* Ctrl-C killed a $( ): the command does not run */
+    else if (!failed)
+        status = argc == 0 ? (subst_status >= 0 ? subst_status : 0) : dispatch(argv);
 
     for (size_t a = made; a-- > 0; ) {  /* reverse, so `x=1 x=2 cmd` restores right */
         if (saved[a].name == NULL)
@@ -1103,6 +1115,66 @@ static void run_line(const char *src) {
         }
     }
     tokens_free(&tl);
+}
+
+/* ---- command substitution ----------------------------------------------- */
+
+/* $(cmd): run cmd in a forked copy of the shell with its stdout on a pipe,
+ * and collect everything it writes. The copy has the same variables and
+ * parameters, but nothing it changes (cd, x=1, exit) reaches this shell. */
+char *shell_capture(const char *src) {
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC) < 0) {
+        perror("ash: pipe");
+        return NULL;
+    }
+    flush_all();
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("ash: fork");
+        close(fds[0]);
+        close(fds[1]);
+        return NULL;
+    }
+    if (pid == 0) {
+        child_signals();
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[1]);
+        close(fds[0]);
+        interactive = 0;
+        no_fork = 0;
+        run_line(src);
+        flush_all();
+        _exit(last_status);
+    }
+    close(fds[1]);
+
+    size_t len = 0, cap = 256;
+    char *buf = malloc(cap);
+    if (buf == NULL) {
+        perror("ash: malloc");
+        exit(2);
+    }
+    for (;;) {
+        if (len + 1 >= cap)
+            buf = xrealloc(buf, cap *= 2);
+        ssize_t got = read(fds[0], buf + len, cap - len - 1);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            break;
+        /* A NUL cannot be part of a shell string; drop it, as bash does. */
+        size_t kept = len;
+        for (size_t k = len; k < len + (size_t)got; k++)
+            if (buf[k] != '\0')
+                buf[kept++] = buf[k];
+        len = kept;
+    }
+    close(fds[0]);
+    buf[len] = '\0';
+    subst_status = wait_for(pid);
+    last_status = subst_status;         /* $? right after it, as in x=$(false); echo $? */
+    return buf;
 }
 
 /* ---- main --------------------------------------------------------------- */
