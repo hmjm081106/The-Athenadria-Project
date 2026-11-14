@@ -1,15 +1,20 @@
 /*
  * ash -- the Athenadria Shell.
  *
- * Version 0.4, grown from the original Project.c foundation (read -> tokenize
+ * Version 0.5, grown from the original Project.c foundation (read -> tokenize
  * -> fork/exec). Highlights:
  *
+ *   - 0.5, roadmap stage 2: variables and expansion (vars.c, expand.c).
+ *     x=1, $x, ${x}, $? $# $@ $* $$ $! $0-$9, the whole ${x:-w} / ${x#p} /
+ *     ${x%p} family plus bash's ${x//p/r}, ~ and ~user, prefix assignments
+ *     (LANG=C sort), and `ash -c 'cmd' name arg...` setting $0 $1 ....
+ *     Words are expanded when their command runs, not when it is parsed.
+ *     Unquoted expansions split on the blanks of $IFS; the rest of IFS and
+ *     globbing are stage 7.
  *   - 0.4, roadmap stage 1: a real lexer (lex.c). Quotes ('...', "...",
  *     backslash), comments, and command lists all work:
  *         echo 'a b' && ls -l; false || echo "it failed"; sleep 9 &
- *     Words keep their raw text and a temporary quote-removal pass stands in
- *     for expansion until stage 2, so $x is still printed literally. Pipes,
- *     redirections and ( ) are recognised but refused with a clear
+ *     Pipes, redirections and ( ) are recognised but refused with a clear
  *     "not supported yet" instead of being mangled.
  *   - Line editing + history through Athenadria's own line editor
  *     (lineedit.c, replacing GNU readline): arrow keys, Ctrl-R, Tab
@@ -47,11 +52,10 @@
  * longer cut short; the prompt no longer reads an unset buffer when the
  * current directory has been deleted.
  *
- * Not yet (the roadmap to /bin/sh, in order): expansions and variables
- * ($x, $?, ${x:-y}) -- stage 2; pipes and redirections -- 3; $( ) and
- * $(( )) -- 4; if/for/while/case -- 5; functions, `.`, more built-ins -- 6;
- * globbing and field splitting -- 7; here-documents -- 8; set -e and
- * traps -- 9. bash remains /bin/sh and the system's script engine until
+ * Not yet (the roadmap to /bin/sh, in order): pipes and redirections --
+ * stage 3; $( ) and $(( )) -- 4; if/for/while/case -- 5; functions, `.`,
+ * more built-ins -- 6; globbing and the rest of field splitting -- 7;
+ * here-documents -- 8; set -e and traps -- 9. bash remains /bin/sh and the system's script engine until
  * ash passes the bash-oracle harness (tests/ash/) for that stage.
  *
  * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
@@ -65,6 +69,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <limits.h>
+#include <stdint.h>
 #include <pwd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -72,17 +77,22 @@
 #include <fcntl.h>
 
 
+#include "expand.h"
 #include "lex.h"
 #include "lineedit.h"
+#include "vars.h"
 
 #define MAX_ARGS 64
 #define HISTORY_MAX 2000
-#define ASH_VERSION "0.4"
+#define ASH_VERSION "0.5"
 
 /* Set to 0 by the exit built-in to end the main loop cleanly. */
 static int shell_running = 1;
-/* Exit status of the last command (return value of main(); future $?). */
-static int last_status = 0;
+/* Exit status of the last command: $?, and the return value of main(). */
+int last_status = 0;
+/* $$ and $! (see vars.h). */
+pid_t shell_pid;
+pid_t last_bg_pid;
 /* 1 at the prompt, 0 under -c, on piped input, or in a background child. */
 static int interactive = 0;
 /* 1 inside a background (&) child: its commands keep ignoring SIGINT and
@@ -90,7 +100,8 @@ static int interactive = 0;
 static int in_background = 0;
 /* Set when a foreground command was killed by Ctrl-C. At the prompt that
  * abandons the rest of the line, as bash does: Ctrl-C during
- * `sleep 100; rm x` must not go on to run the rm. */
+ * `sleep 100; rm x` must not go on to run the rm. An expansion error at
+ * the prompt (`${x:?}`) abandons the line the same way. */
 static int interrupted = 0;
 
 static char history_path[PATH_MAX];
@@ -403,9 +414,14 @@ static void ensure_local_bin_on_path(void) {
 /* ---- running a command line (stage 1: lexer + lists) -------------------- */
 
 /* One simple command and how it connects to the next one in its and-or
- * chain: T_AND_IF (&&), T_OR_IF (||), or T_EOF for the last command. */
+ * chain: T_AND_IF (&&), T_OR_IF (||), or T_EOF for the last command.
+ *
+ * The words stay raw (quotes and all) until the command is about to run.
+ * Expanding while parsing would be wrong: in `x=1 && echo $x` the whole
+ * chain is parsed before x=1 has run. */
 struct simple_cmd {
-    char **argv;                        /* quote-removed words, NULL-terminated */
+    char **words;                       /* raw words */
+    size_t n;
     enum tok_kind next_op;
 };
 
@@ -419,9 +435,9 @@ struct and_or {
 
 static void and_or_free(struct and_or *ao) {
     for (size_t c = 0; c < ao->n; c++) {
-        for (char **w = ao->cmds[c].argv; *w != NULL; w++)
-            free(*w);
-        free(ao->cmds[c].argv);
+        for (size_t w = 0; w < ao->cmds[c].n; w++)
+            free(ao->cmds[c].words[w]);
+        free(ao->cmds[c].words);
     }
     free(ao->cmds);
     ao->cmds = NULL;
@@ -476,14 +492,19 @@ static int parse_simple(const struct token *t, size_t *pos, struct simple_cmd *o
         return -1;
 
     size_t n = *pos - start;
-    out->argv = malloc((n + 1) * sizeof *out->argv);
-    if (out->argv == NULL) {
+    out->words = malloc(n * sizeof *out->words);
+    if (out->words == NULL) {
         perror("ash: malloc");
         exit(2);
     }
-    for (size_t w = 0; w < n; w++)
-        out->argv[w] = word_unquote(t[start + w].text);
-    out->argv[n] = NULL;
+    for (size_t w = 0; w < n; w++) {
+        out->words[w] = strdup(t[start + w].text);
+        if (out->words[w] == NULL) {
+            perror("ash: strdup");
+            exit(2);
+        }
+    }
+    out->n = n;
     out->next_op = T_EOF;
     return 0;
 }
@@ -515,24 +536,136 @@ static int parse_and_or(const struct token *t, size_t *pos, struct and_or *ao) {
     }
 }
 
-static int run_simple(char **argv) {
+static int dispatch(char **argv) {
     for (size_t b = 0; b < builtins_count(); b++)
         if (strcmp(argv[0], builtins[b].name) == 0)
             return builtins[b].fn(argv);
     return spawn(argv);
 }
 
+/* NAME=value, with NAME unquoted. `'x'=1` is a command, not an assignment. */
+static int is_assignment(const char *word) {
+    size_t k = name_len(word, strlen(word));
+    return k > 0 && word[k] == '=';
+}
+
+/* An expansion error stops the shell from going on as if nothing happened:
+ * at the prompt the rest of the line is abandoned, and a script or -c
+ * string ends, as in bash. */
+static void expansion_failed(void) {
+    if (interactive)
+        interrupted = 1;
+    else
+        shell_running = 0;
+}
+
+/* Expand and run one simple command. Leading NAME=value words are
+ * assignments. With no command left they set shell variables; in front of
+ * a command (`LANG=C sort`) they are put in the environment for that
+ * command alone and taken back afterwards. As POSIX orders it, the command
+ * words are expanded before any assignment takes effect, so `x=1 echo $x`
+ * prints the old x. */
+static int run_simple(const struct simple_cmd *sc) {
+    size_t na = 0;
+    while (na < sc->n && is_assignment(sc->words[na]))
+        na++;
+
+    int status = 0;
+    char **argv = NULL;
+    size_t argc = 0;
+    int failed = 0;
+    for (size_t w = na; w < sc->n && !failed; w++) {
+        size_t nf;
+        char **f = expand_word(sc->words[w], &nf, &status);
+        if (f == NULL) {
+            failed = 1;
+            break;
+        }
+        char **grown = realloc(argv, (argc + nf + 1) * sizeof *grown);
+        if (grown == NULL) {
+            perror("ash: realloc");
+            exit(2);
+        }
+        argv = grown;
+        memcpy(argv + argc, f, nf * sizeof *f);
+        argc += nf;
+        argv[argc] = NULL;
+        free(f);                        /* the strings now belong to argv */
+    }
+
+    /* Assignments take effect left to right, each expanded just before it
+     * is made, so `a=1 b=$a` gives b=1. In front of a command they go into
+     * the environment and the old values are remembered for afterwards. */
+    struct { char *name, *old; } *saved = calloc(na + 1, sizeof *saved);
+    if (saved == NULL) {
+        perror("ash: calloc");
+        exit(2);
+    }
+    size_t made = 0;
+    for (; made < na && !failed; made++) {
+        const char *word = sc->words[made];
+        char *val = expand_assign_value(strchr(word, '=') + 1, &status);
+        if (val == NULL) {
+            failed = 1;
+            break;
+        }
+        char *name = strndup(word, name_len(word, SIZE_MAX));
+        if (name == NULL) {
+            perror("ash: strndup");
+            exit(2);
+        }
+        if (argc == 0) {
+            var_set(name, val);
+            free(name);
+        } else {
+            const char *old = getenv(name);
+            saved[made].old = old ? strdup(old) : NULL;
+            if (old && saved[made].old == NULL) {
+                perror("ash: strdup");
+                exit(2);
+            }
+            saved[made].name = name;
+            setenv(name, val, 1);
+        }
+        free(val);
+    }
+
+    if (failed)
+        expansion_failed();
+    else if (argc == 0)
+        status = 0;                     /* only assignments, or nothing left */
+    else
+        status = dispatch(argv);
+
+    for (size_t a = made; a-- > 0; ) {  /* reverse, so `x=1 x=2 cmd` restores right */
+        if (saved[a].name == NULL)
+            continue;
+        if (saved[a].old)
+            setenv(saved[a].name, saved[a].old, 1);
+        else
+            unsetenv(saved[a].name);
+        free(saved[a].name);
+        free(saved[a].old);
+    }
+    free(saved);
+
+    for (size_t k = 0; k < argc; k++)
+        free(argv[k]);
+    free(argv);
+    return status;
+}
+
 /* Run a chain left to right. A command after && runs only if the status so
  * far is 0; after || only if it is not. A skipped command leaves the status
  * alone, so `false && a || b` runs b. */
 static int run_chain(const struct and_or *ao) {
-    int status = run_simple(ao->cmds[0].argv);
+    int status = run_simple(&ao->cmds[0]);
     for (size_t c = 1; c < ao->n && shell_running && !interrupted; c++) {
         enum tok_kind op = ao->cmds[c - 1].next_op;
         if ((op == T_AND_IF && status != 0) || (op == T_OR_IF && status == 0))
             continue;
         last_status = status;
-        status = run_simple(ao->cmds[c].argv);
+        status = run_simple(&ao->cmds[c]);
     }
     return status;
 }
@@ -567,6 +700,7 @@ static void run_and_or(const struct and_or *ao) {
         flush_all();                    /* _exit skips stdio's flush */
         _exit(status);
     }
+    last_bg_pid = pid;
     last_status = 0;
 }
 
@@ -686,6 +820,8 @@ static char *read_all_stdin(void) {
 int main(int argc, char **argv) {
     /* PATH continuity first, so even `ash -c "some-tool ..."` finds ~/.local/bin. */
     ensure_local_bin_on_path();
+    shell_pid = getpid();
+    pos_set(argv[0], 0, NULL);
 
     /* Options, the way login programs and tools actually call a shell:
      *   ash -c 'cmd'   ssh, scp, rsync, launchers
@@ -697,6 +833,7 @@ int main(int argc, char **argv) {
      * waiting for input that would never come. */
     int have_c = 0;
     const char *command = NULL;
+    int command_at = 0;
     for (int a = 1; a < argc; a++) {
         const char *arg = argv[a];
         if (strcmp(arg, "--version") == 0) {
@@ -728,9 +865,10 @@ int main(int argc, char **argv) {
             continue;
         }
         if (have_c) {
-            /* The command string. Words after it would be $0 $1 ...;
-             * positional parameters arrive with expansion in stage 2. */
+            /* The command string. As in every sh, the words after it are
+             * $0 $1 $2 ...:  ash -c 'echo $1' name arg  */
             command = arg;
+            command_at = a;
             break;
         }
         fprintf(stderr, "ash: %s: running script files is not supported yet "
@@ -743,6 +881,9 @@ int main(int argc, char **argv) {
             fprintf(stderr, "ash: -c: option requires an argument\n");
             return 2;
         }
+        if (command_at + 1 < argc)
+            pos_set(argv[command_at + 1], (size_t)(argc - command_at - 2),
+                    argv + command_at + 2);
         run_line(command);
         return last_status;
     }

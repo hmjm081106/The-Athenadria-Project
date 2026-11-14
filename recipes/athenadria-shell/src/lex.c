@@ -398,79 +398,17 @@ int lex(const char *src, struct token_list *out, char *err, size_t errlen) {
     }
 }
 
-/* ---- temporary quote removal (until stage 2) ---------------------------- */
+/* ---- construct extents, for the expander ------------------------------- */
 
-char *word_unquote(const char *raw) {
-    struct sbuf out = { 0 };
-    /* Reuse the scanners to step over $( ), ${ } and ` ` verbatim: they are
-     * not expanded yet, so they pass through exactly as written. The input
-     * already lexed cleanly, so the scanners cannot fail here. */
-    struct lexer lx = { .s = raw, .i = 0 };
-
-    while (raw[lx.i] != '\0') {
-        char c = raw[lx.i];
-
-        if (c == '\\') {
-            if (raw[lx.i + 1] != '\0') {
-                sb_putc(&out, raw[lx.i + 1]);
-                lx.i += 2;
-            } else {
-                sb_putc(&out, c);
-                lx.i++;
-            }
-            continue;
-        }
-        if (c == '\'') {
-            lx.i++;
-            while (raw[lx.i] != '\0' && raw[lx.i] != '\'')
-                sb_putc(&out, raw[lx.i++]);
-            if (raw[lx.i] == '\'')
-                lx.i++;
-            continue;
-        }
-        if (c == '"') {
-            lx.i++;
-            while (raw[lx.i] != '\0' && raw[lx.i] != '"') {
-                char d = raw[lx.i];
-                /* Inside "...", backslash quotes only $ ` " \ (and newline,
-                 * which the lexer already removed). Elsewhere it is literal. */
-                if (d == '\\' && raw[lx.i + 1] != '\0' &&
-                    strchr("$`\"\\", raw[lx.i + 1]) != NULL) {
-                    sb_putc(&out, raw[lx.i + 1]);
-                    lx.i += 2;
-                    continue;
-                }
-                if (d == '`' || (d == '$' && (raw[lx.i + 1] == '(' || raw[lx.i + 1] == '{'))) {
-                    lx.word = (struct sbuf){ 0 };
-                    if (d == '`')
-                        scan_backquote(&lx);
-                    else
-                        try_dollar(&lx);
-                    for (size_t k = 0; k < lx.word.len; k++)
-                        sb_putc(&out, lx.word.s[k]);
-                    free(lx.word.s);
-                    continue;
-                }
-                sb_putc(&out, d);
-                lx.i++;
-            }
-            if (raw[lx.i] == '"')
-                lx.i++;
-            continue;
-        }
-        if (c == '`' || (c == '$' && (raw[lx.i + 1] == '(' || raw[lx.i + 1] == '{'))) {
-            lx.word = (struct sbuf){ 0 };
-            if (c == '`')
-                scan_backquote(&lx);
-            else
-                try_dollar(&lx);
-            for (size_t k = 0; k < lx.word.len; k++)
-                sb_putc(&out, lx.word.s[k]);
-            free(lx.word.s);
-            continue;
-        }
-        sb_putc(&out, c);
-        lx.i++;
-    }
-    return sb_take(&out);
+size_t lex_construct_len(const char *s) {
+    /* The same scanners the lexer used, so the expander and the lexer can
+     * never disagree about where a $( ), ${ } or ` ` ends. */
+    struct lexer lx = { .s = s, .i = 0 };
+    int ok;
+    if (s[0] == '`')
+        ok = nest(&lx, scan_backquote) == 0;
+    else
+        ok = try_dollar(&lx) > 0;
+    free(lx.word.s);
+    return ok ? lx.i : 0;
 }

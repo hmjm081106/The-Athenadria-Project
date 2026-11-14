@@ -7,8 +7,8 @@
  *   -> WORD(echo) WORD('a b') AND_IF WORD(ls) WORD(-l) SEMI WORD(true) EOF
  *
  * Words keep their quotes and backslashes exactly as written. Removing them
- * is a later step (word_unquote below, and in stage 2 real expansion),
- * because "$x" and $x expand differently and only the raw text can tell.
+ * is expansion's job (expand.c), because "$x" and $x expand differently
+ * and only the raw text can tell.
  *
  * The lexer knows every POSIX operator, including the ones ash cannot run
  * yet (pipes, redirections, subshells, case's ;;). That way 2>/dev/null is
@@ -66,9 +66,10 @@ void tokens_free(struct token_list *tl);
 /* The spelling of an operator, for error messages: T_AND_IF -> "&&". */
 const char *tok_spelling(enum tok_kind k);
 
-/* Temporary quote removal, standing in until stage 2's expansion: returns a
- * new string with quotes and quoting backslashes removed, everything else
- * ($x, $(cmd), `cmd`) left literal. Caller frees. */
-char *word_unquote(const char *raw);
+/* Length of the $( ), $(( )), ${ } or ` ` construct that starts at s,
+ * delimiters included, measured exactly as the lexer measures it; 0 if s
+ * does not start one or it is unclosed. The expander (expand.c) uses it to
+ * find where a nested construct ends. */
+size_t lex_construct_len(const char *s);
 
 #endif

@@ -113,8 +113,62 @@ CASES = [
     (2, "false; echo $?"),
     (2, "echo ${unset_athenadria:-default}"),
     (2, "x=file.tar.gz; echo ${x%%.*} ${x#*.}"),
-    (2, "echo \"$LC_ALL\" | cat"),
     (2, "echo '$x' \"\\$x\""),
+    # plain and braced references, literal dollars
+    (2, "x=v; echo ${x}y $x.y"),
+    (2, "echo $unset_athenadria x"),
+    (2, "printf '[%s]\\n' \"$unset_athenadria\" x"),
+    (2, "echo $ a$ \"$\" x$"),
+    (2, "x=1 y=2; echo $x$y"),
+    # ${#x} and the unset/null family
+    (2, "x=hello; echo ${#x}"),
+    (2, "x=; echo [${x-dash}] [${x:-colon}]"),
+    (2, "x=set; echo ${x+alt} [${unset_athenadria+alt}] ${x:+calt}"),
+    (2, "echo ${unset_athenadria:=assigned}; echo $unset_athenadria"),
+    (2, "x=; echo [${x=no}] ${x:=yes}; echo $x"),
+    (2, "echo ${unset_athenadria:?gone}; echo not reached"),
+    (2, "x=ok; echo ${x:?never}"),
+    (2, "y=inner; echo ${unset_athenadria:-$y}"),
+    (2, "echo ${unset_athenadria:-'a  b'}"),
+    # pattern removal
+    (2, "x=a/b/c; echo ${x#*/} ${x##*/} ${x%/*} ${x%%/*}"),
+    (2, "x=aaa; echo ${x#a} ${x##a*} [${x%%a*}]"),
+    (2, "x=abc; echo ${x%z} ${x#z}"),
+    (2, "x=v1.2.3; echo ${x#v} ${x%.[0-9]}"),
+    # status
+    (2, "true; echo $?"),
+    (2, "nonexistent_cmd_athenadria; echo $?"),
+    (2, "false || echo $?"),
+    # assignments: value is not field-split, prefix is per-command
+    (2, "x='a  b'; y=$x; echo \"$y\""),
+    (2, "X_ATH=pre printenv X_ATH; echo [$X_ATH]"),
+    (2, "x=1 && echo $x"),
+    (2, "x=old; x=new; echo $x"),
+    (2, "a=1 b=$a; echo $b"),
+    (2, "x=1; x=2 y=$x printenv y; echo $x"),
+    (2, "x='  lead  trail  '; printf '[%s]' $x \"$x\" \"\"$x; echo"),
+    (2, "PATH_ATH=1; printenv PATH_ATH || echo unexported"),
+    (2, "HOME=/athenadria; echo $HOME"),
+    (2, "echo x=1"),
+    (2, "'x'=1; echo $?"),
+    # unquoted expansions split on default IFS; empty ones vanish
+    (2, "x='a b'; printf '[%s]\\n' $x \"$x\""),
+    (2, "x=; printf '[%s]\\n' $x \"$x\" end"),
+    # positional parameters (no $0 value test: bash vs ash name differs)
+    (2, "echo $# [$1] [$@]"),
+    (2, "printf '[%s]\\n' \"$@\" end"),
+    (2, "echo ${#} ${#@} $@x"),
+    (2, "echo $10 ${10}"),
+    # bash's substitution form -- recipes use ${version//./_}
+    (2, "v=1.2.3; echo ${v//./_} ${v/./-} ${v/#1/X} ${v/%3/Y} ${v//[0-9]}"),
+    (2, "x=1; echo ${x//}"),
+    # quoting inside the word of ${x-word}, and quoted patterns
+    (2, "printf '[%s]\\n' \"${u_athenadria:-'a'}\" ${u_athenadria:-\"b  c\"} ${u_athenadria:-d  e}"),
+    (2, "x='a*'; echo ${#x} \"${x%\\*}\" ${x%\"*\"}"),
+    (2, "echo ${x_athenadria!}; echo after"),
+    (2, "echo ${1:=a}; echo after"),
+    # tilde
+    (2, "HOME=/h; echo ~ ~/x a~ \"~\" '~'; x=~/y:~/z; echo $x"),
 
     # ---- stage 3: pipelines and redirections ------------------------------
     (3, "echo a | tr a b"),
@@ -125,6 +179,7 @@ CASES = [
     (3, "ls /nonexistent_athenadria 2>/dev/null || echo quiet"),
     (3, "echo err 1>&2"),
     (3, "false | true"),
+    (3, "echo \"$LC_ALL\" | cat"),
 
     # ---- stage 4: command and arithmetic substitution ---------------------
     (4, "echo $(echo a   b)"),

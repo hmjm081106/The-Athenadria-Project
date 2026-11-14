@@ -1,6 +1,6 @@
 name=athenadria-shell
-version=0.4
-release=3
+version=0.5
+release=1
 summary="Athenadria Shell (ash) - the native command environment of Athenadria"
 homepage=https://athenadria.local
 license="All Rights Reserved"
@@ -16,7 +16,8 @@ _src=/var/lib/minerva/recipes/athenadria-shell/src
 build() {
     # build() and stage() share this workdir, so ./ash is here for stage().
     # Line editing is ash's own (lineedit.c); no readline, no other library.
-    cc -O2 -Wall -Wextra -o ash "$_src/ash.c" "$_src/lex.c" "$_src/lineedit.c"
+    cc -O2 -Wall -Wextra -o ash "$_src/ash.c" "$_src/lex.c" "$_src/lineedit.c" \
+        "$_src/expand.c" "$_src/vars.c"
 }
 
 stage() {
