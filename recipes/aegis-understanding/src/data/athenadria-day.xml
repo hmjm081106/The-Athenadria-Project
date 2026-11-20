@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Athenadria by day: lapis on parchment, gold accents (the rice's colours). -->
+<style-scheme id="athenadria-day" name="Athenadria Day" version="1.0">
+  <author>The Athenadria Project</author>
+  <description>Lapis on parchment, for Aegis Understanding</description>
+  <color name="parchment"   value="#f7e7c1"/>
+  <color name="parchment-2" value="#efdcae"/>
+  <color name="parchment-3" value="#e6cf98"/>
+  <color name="lapis"       value="#0e1e3d"/>
+  <color name="lapis-2"     value="#1b3a6b"/>
+  <color name="gold"        value="#8a6a1a"/>
+  <color name="sand"        value="#6b5d3f"/>
+  <color name="teal"        value="#1f5e5b"/>
+  <color name="clay"        value="#7a3b1a"/>
+  <color name="red"         value="#a12a2a"/>
+  <style name="text"                    foreground="lapis" background="parchment"/>
+  <style name="selection"               background="#c9d6ee"/>
+  <style name="cursor"                  foreground="lapis-2"/>
+  <style name="current-line"            background="parchment-2"/>
+  <style name="line-numbers"            foreground="sand" background="parchment-3"/>
+  <style name="current-line-number"     foreground="lapis" background="parchment-2" bold="true"/>
+  <style name="bracket-match"           background="#d8c27a" bold="true"/>
+  <style name="def:comment"             foreground="sand" italic="true"/>
+  <style name="def:string"              foreground="gold"/>
+  <style name="def:character"           foreground="gold"/>
+  <style name="def:decimal"             foreground="clay"/>
+  <style name="def:keyword"             foreground="lapis-2" bold="true"/>
+  <style name="def:boolean"             foreground="clay" bold="true"/>
+  <style name="def:type"                foreground="teal" bold="true"/>
+  <style name="def:builtin"             foreground="teal"/>
+  <style name="def:function"            foreground="lapis-2" underline="single"/>
+  <style name="def:warning"             foreground="red" bold="true"/>
+</style-scheme>

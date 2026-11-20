@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Aegis Understanding
+GenericName=Aegis IDE
+Comment=Write, check, build and run programs in Aegis
+Exec=aegis-understand %F
+Icon=org.athenadria.aegisunderstand
+Terminal=false
+Categories=Development;IDE;
+MimeType=text/x-aegis;
+Keywords=Aegis;programming;compiler;editor;

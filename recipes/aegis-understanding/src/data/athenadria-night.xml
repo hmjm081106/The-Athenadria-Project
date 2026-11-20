@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Athenadria by night: parchment and gold on lapis (the rice's colours). -->
+<style-scheme id="athenadria-night" name="Athenadria Night" version="1.0">
+  <author>The Athenadria Project</author>
+  <description>Gold on lapis, for Aegis Understanding</description>
+  <color name="lapis"       value="#0e1e3d"/>
+  <color name="lapis-2"     value="#16294f"/>
+  <color name="lapis-3"     value="#1b3a6b"/>
+  <color name="parchment"   value="#f7e7c1"/>
+  <color name="gold"        value="#d4af37"/>
+  <color name="gold-2"      value="#e8c872"/>
+  <color name="mist"        value="#8c9ab3"/>
+  <color name="teal"        value="#6cc3b8"/>
+  <color name="clay"        value="#e09a6b"/>
+  <color name="red"         value="#ff7b7b"/>
+  <style name="text"                    foreground="parchment" background="lapis"/>
+  <style name="selection"               background="#2f4f86"/>
+  <style name="cursor"                  foreground="gold"/>
+  <style name="current-line"            background="lapis-2"/>
+  <style name="line-numbers"            foreground="mist" background="lapis-2"/>
+  <style name="current-line-number"     foreground="gold" background="lapis-3" bold="true"/>
+  <style name="bracket-match"           background="lapis-3" bold="true"/>
+  <style name="def:comment"             foreground="mist" italic="true"/>
+  <style name="def:string"              foreground="gold-2"/>
+  <style name="def:character"           foreground="gold-2"/>
+  <style name="def:decimal"             foreground="clay"/>
+  <style name="def:keyword"             foreground="gold" bold="true"/>
+  <style name="def:boolean"             foreground="clay" bold="true"/>
+  <style name="def:type"                foreground="teal" bold="true"/>
+  <style name="def:builtin"             foreground="teal"/>
+  <style name="def:function"            foreground="gold" underline="single"/>
+  <style name="def:warning"             foreground="red" bold="true"/>
+</style-scheme>

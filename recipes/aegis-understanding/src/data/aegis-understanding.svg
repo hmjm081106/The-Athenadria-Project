@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Aegis Understanding: a lapis shield (the aegis) with gold brackets -->
+  <path d="M32 4 L56 12 V30 C56 45 45 55 32 60 C19 55 8 45 8 30 V12 Z"
+        fill="#1b3a6b" stroke="#d4af37" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M26 22 L18 32 L26 42" fill="none" stroke="#d4af37" stroke-width="4"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M38 22 L46 32 L38 42" fill="none" stroke="#d4af37" stroke-width="4"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 20 L30 44" fill="none" stroke="#f7e7c1" stroke-width="3" stroke-linecap="round"/>
+</svg>

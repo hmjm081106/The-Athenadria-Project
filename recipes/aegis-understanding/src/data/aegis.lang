@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Aegis, the programming language of Athenadria: its colours in
+     Aegis Understanding (GtkSourceView 5). -->
+<language id="aegis" name="Aegis" version="2.0" _section="Source">
+  <metadata>
+    <property name="mimetypes">text/x-aegis</property>
+    <property name="globs">*.aeg</property>
+    <property name="line-comment-start">--</property>
+  </metadata>
+
+  <styles>
+    <style id="comment"    name="Comment"             map-to="def:comment"/>
+    <style id="string"     name="Text"                map-to="def:string"/>
+    <style id="character"  name="Character"           map-to="def:character"/>
+    <style id="number"     name="Number"              map-to="def:decimal"/>
+    <style id="keyword"    name="Reserved word"       map-to="def:keyword"/>
+    <style id="boolean"    name="True and False"      map-to="def:boolean"/>
+    <style id="type"       name="Type"                map-to="def:type"/>
+    <style id="builtin"    name="Runtime name"        map-to="def:builtin"/>
+    <style id="unchecked"  name="Unchecked operation" map-to="def:warning"/>
+    <style id="definition" name="Definition"          map-to="def:function"/>
+  </styles>
+
+  <!-- Aegis, like Ada, does not care about case in names -->
+  <default-regex-options case-sensitive="false"/>
+
+  <definitions>
+    <context id="aegis" class="no-spell-check">
+      <include>
+        <context id="comment" style-ref="comment" end-at-line-end="true" class="comment" class-disabled="no-spell-check">
+          <start>--</start>
+          <include>
+            <context ref="def:in-comment"/>
+          </include>
+        </context>
+
+        <context id="string" style-ref="string" end-at-line-end="true" class="string" class-disabled="no-spell-check">
+          <start>"</start>
+          <end>"</end>
+        </context>
+
+        <context id="character" style-ref="character">
+          <match>'.'</match>
+        </context>
+
+        <!-- 42, 1_000_000, 16#FF#, 8#755#, 2#1010# -->
+        <context id="number" style-ref="number">
+          <match>\b([0-9][0-9_]*#[0-9a-f_]+#|[0-9][0-9_]*)\b</match>
+        </context>
+
+        <context id="definition">
+          <match>\b(function|procedure|type|subtype|package)\s+([a-z_][a-z0-9_]*)</match>
+          <include>
+            <context sub-pattern="1" style-ref="keyword"/>
+            <context sub-pattern="2" style-ref="definition"/>
+          </include>
+        </context>
+
+        <context id="unchecked" style-ref="unchecked">
+          <match>\bUnchecked_[a-z0-9_]+\b</match>
+        </context>
+
+        <context id="boolean" style-ref="boolean">
+          <keyword>True</keyword>
+          <keyword>False</keyword>
+        </context>
+
+        <context id="keywords" style-ref="keyword">
+          <keyword>access</keyword><keyword>all</keyword><keyword>and</keyword>
+          <keyword>array</keyword><keyword>as</keyword><keyword>begin</keyword>
+          <keyword>case</keyword><keyword>constant</keyword><keyword>else</keyword>
+          <keyword>elsif</keyword><keyword>end</keyword><keyword>exit</keyword>
+          <keyword>export</keyword><keyword>for</keyword><keyword>function</keyword>
+          <keyword>if</keyword><keyword>in</keyword><keyword>is</keyword>
+          <keyword>loop</keyword><keyword>mod</keyword><keyword>new</keyword>
+          <keyword>not</keyword><keyword>null</keyword><keyword>of</keyword>
+          <keyword>or</keyword><keyword>others</keyword><keyword>out</keyword>
+          <keyword>package</keyword><keyword>procedure</keyword><keyword>range</keyword>
+          <keyword>record</keyword><keyword>rem</keyword><keyword>return</keyword>
+          <keyword>reverse</keyword><keyword>subtype</keyword><keyword>then</keyword>
+          <keyword>type</keyword><keyword>when</keyword><keyword>while</keyword>
+          <keyword>with</keyword><keyword>xor</keyword>
+          <keyword>variadic</keyword><keyword>unlocked</keyword><keyword>version</keyword>
+        </context>
+
+        <context id="types" style-ref="type">
+          <keyword>Integer</keyword><keyword>Natural</keyword><keyword>Positive</keyword>
+          <keyword>Boolean</keyword><keyword>Character</keyword><keyword>Text</keyword>
+          <keyword>Address</keyword><keyword>I8</keyword><keyword>I16</keyword>
+          <keyword>I32</keyword><keyword>I64</keyword><keyword>U8</keyword>
+          <keyword>U16</keyword><keyword>U32</keyword><keyword>File_Info</keyword>
+          <keyword>File_Kind</keyword>
+        </context>
+
+        <context id="builtins" style-ref="builtin">
+          <keyword>Print</keyword><keyword>Put</keyword><keyword>Print_Error</keyword>
+          <keyword>Put_Error</keyword><keyword>Length</keyword><keyword>Image</keyword>
+          <keyword>Argument</keyword><keyword>Argument_Count</keyword><keyword>Command_Name</keyword>
+          <keyword>Set_Exit_Code</keyword><keyword>Stop</keyword><keyword>Flush</keyword>
+          <keyword>First</keyword><keyword>Last</keyword><keyword>Free</keyword>
+          <keyword>Shift_Left</keyword><keyword>Shift_Right</keyword>
+          <keyword>Read_Bytes</keyword><keyword>Write_Bytes</keyword><keyword>Write_All</keyword>
+          <keyword>Open_File</keyword><keyword>Create_File</keyword><keyword>Close_File</keyword>
+          <keyword>Exists</keyword><keyword>Is_Directory</keyword><keyword>Is_Regular_File</keyword>
+          <keyword>Is_Link</keyword><keyword>Make_Directory</keyword><keyword>Remove_File</keyword>
+          <keyword>Remove_Directory</keyword><keyword>Rename_File</keyword><keyword>Make_Link</keyword>
+          <keyword>Read_Link</keyword><keyword>Directory_Names</keyword><keyword>File_Size</keyword>
+          <keyword>Environment</keyword><keyword>Environment_Exists</keyword>
+          <keyword>Error_Message</keyword><keyword>Last_Error</keyword><keyword>Current_Time</keyword>
+          <keyword>Current_Directory</keyword><keyword>Change_Directory</keyword>
+          <keyword>Execute</keyword><keyword>Fork</keyword><keyword>Sleep</keyword>
+          <keyword>Process_Id</keyword><keyword>Send_Signal</keyword><keyword>Wait_Any</keyword>
+          <keyword>C_String</keyword><keyword>From_C_String</keyword><keyword>From_C_Int</keyword>
+          <keyword>C_Next_Argument</keyword><keyword>C_Next_Float</keyword><keyword>C_Va_List</keyword>
+          <keyword>Firmware_Image</keyword><keyword>Firmware_Table</keyword>
+        </context>
+      </include>
+    </context>
+  </definitions>
+</language>

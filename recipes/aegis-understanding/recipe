@@ -1,0 +1,24 @@
+name=aegis-understanding
+version=0.1
+release=1
+summary="Aegis Understanding - the IDE for Aegis: checks as you type, builds and runs"
+homepage=https://athenadria.local
+license="All Rights Reserved"
+
+# One of Athenadria's own tools: it installs into /usr/local.
+options=(local)
+
+# The source travels with the recipe (the athenadria-shell / leaena pattern).
+_src=/var/lib/minerva/recipes/aegis-understanding/src
+
+# C, GTK 4 + GtkSourceView 5 + VTE (Minerva finds those links itself).
+# What it cannot see: the IDE runs the aegis compiler (aegis check, aegis
+# build), so it needs the aegis package, 0.6-3 or later.
+build() {
+    rm -rf work && cp -r "$_src" work
+    make -C work PREFIX=/usr/local
+}
+
+stage() {
+    make -C work install DESTDIR="$STAGE" PREFIX=/usr/local
+}
