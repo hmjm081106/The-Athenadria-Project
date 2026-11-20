@@ -53,7 +53,21 @@ POSES = {name: f"{PIC}/{name}.png" for name in
          ("idle", "talking", "greet", "idea", "thinking", "alert", "stop",
           "appear",    # appear: the front avatar shown when she is summoned
           "leave")}    # leave: her back, shown as she withdraws
-HEIGHT = 360
+HEIGHT = 330   # her height on a 1080-line screen; scaled to the real one below
+
+
+def _fit_screen(h):
+    """Her height for this screen: the same share of it as 330 is of 1080
+    (under a third), so she never towers over a small screen. Not below 160."""
+    try:
+        d = Gdk.Display.get_default()
+        m = d.get_primary_monitor() or d.get_monitor(0)
+        return max(160, round(h * m.get_geometry().height / 1080))
+    except Exception:
+        return h
+
+
+HEIGHT = _fit_screen(HEIGHT)
 
 # --- Voice (installed by the leaena-voice package) ---
 PIPER  = "/usr/share/leaena/piper/piper"
