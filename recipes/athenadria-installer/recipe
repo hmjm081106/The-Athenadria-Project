@@ -1,0 +1,37 @@
+name=athenadria-installer
+version=1.0
+release=7
+summary="The Athenadria installer: one guided menu that installs Athenadria"
+homepage=https://athenadria.local
+license="All Rights Reserved"
+
+# One of Athenadria's own tools: it installs into /usr/local.
+options=(local)
+
+# The source travels with the recipe (the athenadria-shell / leaena pattern):
+# the repo's bin/ and lib/ installer files, copied here.
+_src=/var/lib/minerva/recipes/athenadria-installer/src
+
+# There is ONE installer: athenadria-install, the guided menu. The six stage
+# tools it runs (disk, packages, extras, system, boot, accounts) are its
+# machinery, in /usr/local/lib/athenadria-installer/bin - not on PATH.
+# An install medium (/etc/athenadria/live-installer) starts it on the first
+# screen: that is the vesta package's installer line.
+build() { :; }      # Python: nothing to compile
+
+stage() {
+    d="$STAGE/usr/local/lib/athenadria-installer"
+    for t in athenadria-install athenadria-disk athenadria-packages athenadria-extras \
+             athenadria-system athenadria-boot athenadria-accounts athenadria-stages \
+             athenadria-drivers; do
+        install -Dm755 "$_src/bin/$t" "$d/bin/$t"
+    done
+    for m in "$_src"/lib/athenadria_*.py; do
+        install -Dm644 "$m" "$d/lib/$(basename "$m")"
+    done
+    # the installer uses Minerva's own code (the database, export): the
+    # installed Minerva's, not a copy
+    ln -s ../../../lib/minerva "$d/minerva"   # relative: it must also resolve inside an install target
+    install -d "$STAGE/usr/local/sbin"
+    ln -s ../lib/athenadria-installer/bin/athenadria-install "$STAGE/usr/local/sbin/athenadria-install"
+}

@@ -14,8 +14,6 @@ database. 82,892 files are owned by nothing:
     /usr/local/{bin,sbin}      9 files    22 KiB   wrappers and the admin tools
     /usr/share/applications    2 files            the Code and Etcher launchers
     /usr/share/pixmaps         2 files   226 KiB   their icons
-    /usr/lib/systemd           1 file      3 KiB   the lid-close lock hook
-    /usr/share/grub            1 file    102 KiB   GRUB's unicode font
 
 "All the apps preinstalled" is why this exists. Steam and GIMP are flatpaks,
 so stage 2 would have installed neither, and an installed system would have
@@ -114,9 +112,9 @@ TREES = (
          "the Code and Etcher launchers; without these the apps are "
          "installed but absent from the menu"),
     Tree("/usr/share/pixmaps", "unowned", "the icons those launchers name"),
-    Tree("/usr/lib/systemd", "unowned",
-         "the system-sleep hook that locks the screen on lid close"),
-    Tree("/usr/share/grub", "unowned", "GRUB's unicode font, used by stage 4"),
+    # (/usr/lib/systemd - the lid-close lock hook - and /usr/share/grub -
+    # GRUB's font - went with systemd and GRUB: the lock hook is now the
+    # vesta package's /etc/vesta/sleep.d/athenadria-lock.)
     Tree("/usr/lib/gdk-pixbuf-2.0", "unowned", "the image loader cache"),
     # 5 GiB of weights. The app works without them - it downloads on demand -
     # so this is a size decision rather than a correctness one.

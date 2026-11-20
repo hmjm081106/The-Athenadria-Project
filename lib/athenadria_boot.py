@@ -6,32 +6,33 @@ or a bootloader in front of it.
 
 WHAT IS NOT IN ANY PACKAGE
 
-    /boot/athenadria/vmlinuz-7.2.8-pm3.efi    the kernel
-    /boot/athenadria/initramfs-<kernel>.img   the initramfs
-    /usr/lib/modules/<kernel>                 ~817 files, ~299 MiB
-    /boot/grub/*                              GRUB's own tree
+    /boot/athenadria/vmlinuz-<kernel>.efi           the kernel
+    /boot/athenadria/initramfs-<kernel>-vesta.img   the startup image
+    /boot/athenadria/victoria.conf                  Victoria's menu
+    /boot/EFI/BOOT/BOOTX64.EFI                      Victoria itself
+    /usr/lib/modules/<kernel>                       ~817 files, ~299 MiB
 
 The kernel is built by hand, so nothing owns it. The modules are checked
 against the database and unowned too, which is why they are here and not in
 stage 2b: modules without a matching vmlinuz are useless, and splitting them
 across two stages is how they come to disagree about a version.
 
-WHY THE INITRAMFS IS COPIED, NOT REBUILT
+THE BOOT CHAIN IS ATHENADRIA'S OWN (since 2026-11-20)
 
-/etc/dracut.conf.d/10-athenadria.conf sets hostonly="no", so dracut built a
-generic image: it carries every driver rather than this machine's, and takes
-the LUKS and LVM identity from the kernel command line. Checked rather than
-assumed - `lsinitrd` shows no /etc/crypttab, no /etc/fstab and no reference
-to either of this disk's UUIDs inside it.
+    firmware -> Victoria -> the Vesta startup image (vesta-early) -> Vesta
 
-That matters because the alternative is running dracut inside a chroot on
-the target, against a kernel that is not running, which is a long way to
-arrive at the same image. It also means one installer works on the laptop
-and the desktop: the generic image has the drivers for both.
+GRUB, dracut and systemd are gone from Athenadria. Victoria (the victoria
+package) is the bootloader: it starts the kernel through its EFI stub, with
+the command line and initrd= from victoria.conf. The startup image is made
+by vesta-initramfs (the vesta package).
 
-(A grep of the compressed image for those UUIDs is NOT evidence either way.
-The control proved it: "cryptsetup", which lsinitrd shows IS present, does
-not appear to grep. The answer came from lsinitrd and from hostonly="no".)
+WHY THE STARTUP IMAGE IS GENERIC
+
+One installer serves the laptop and the desktop, so the image is made with
+--no-detect (not from the drivers under THIS machine's root) and carries the
+disk drivers either may need - NVMe, SATA, USB storage, Intel VMD, virtio -
+and both vendors' CPU microcode (ALL_MICROCODE=1). It takes the LUKS and LVM
+identity from the kernel command line, never from this machine's files.
 
 WHY dm-crypt IS NOT IN THE INITRAMFS, AND THAT IS FINE
 
@@ -40,13 +41,14 @@ into the kernel, so there is no module to carry. Reading "dm-crypt: 0
 matches" as a missing driver is the mistake of conflating absent with
 compiled in.
 
-WHY --removable AND --no-nvram
+WHY THE REMOVABLE PATH, AND NO FIRMWARE VARIABLE
 
-The installer runs from a USB stick, possibly for a different machine. Left
-to itself grub-install writes an EFI boot variable into *this* machine's
-firmware, pointing at a disk that may be about to be unplugged. --removable
-installs to EFI/BOOT/BOOTX64.EFI, the path every UEFI tries without needing
-a variable at all, and --no-nvram leaves the firmware alone.
+The installer runs from a USB stick, possibly for a different machine.
+Writing an EFI boot variable would change *this* machine's firmware,
+pointing at a disk that may be about to be unplugged. Victoria goes to
+EFI/BOOT/BOOTX64.EFI, the path every UEFI tries without needing a variable
+at all (and to EFI/athenadria/victoria.efi, where victoria-install keeps it;
+`victoria-install --register` on the installed system adds the variable).
 """
 
 import os
@@ -76,11 +78,24 @@ KERNEL = os.uname().release
 
 # Where the kernel and initramfs live on the ESP, relative to its root. The
 # ESP is mounted at <target>/boot, so these are <target>/boot/athenadria/...
-# and GRUB refers to them as /athenadria/... because its root IS the ESP.
+# and Victoria refers to them as \athenadria\... because it reads the ESP.
 ESP_SUBDIR = "athenadria"
 
-GRUB_TARGET = "x86_64-efi"
-BOOTLOADER_ID = "Athenadria"
+BOOTLOADER_ID = "Athenadria"          # the one menu entry
+
+# What the installing system provides (the vesta and victoria packages).
+VICTORIA_EFI = "usr/local/lib/victoria/victoria.efi"
+VESTA_INITRAMFS = "usr/local/sbin/vesta-initramfs"
+
+# The disk drivers a generic startup image carries (each with what it needs;
+# one built into the kernel is simply not there to copy).
+GENERIC_MODULES = ("nvme ahci sd_mod usb_storage uas vmd virtio_blk "
+                   "virtio_scsi virtio_pci sdhci_pci mmc_block i2c_hid_acpi")
+
+
+def initramfs_name(kernel=KERNEL):
+    """The startup image's name on the ESP."""
+    return f"initramfs-{kernel}-vesta.img"
 
 
 class BootError(Exception):
@@ -140,60 +155,57 @@ def read_install_conf(target=TARGET):
     return out
 
 
-# ------------------------------------------------------------- the grub.cfg --
+# ------------------------------------------------------- Victoria's menu --
 
-def grub_cfg(cmdline, kernel=KERNEL, timeout=3):
-    """The target's /boot/grub/grub.cfg.
+def victoria_conf(cmdline, kernel=KERNEL, timeout=3):
+    """The target's \\athenadria\\victoria.conf (the ESP's athenadria/).
 
-    One entry, named Athenadria. The live USB accumulated four - one per
-    kernel built - and the point of a fresh install is that it starts with
-    exactly the one it was installed with.
-
-    `search --file` rather than a hard-coded (hd0,gpt1): the disk this is
-    installed to will not be the same device name on another machine, or
-    after a USB stick is moved to a different port.
+    One entry, named Athenadria: a fresh install offers the kernel it was
+    installed with and nothing else. Victoria reads the ESP it was started
+    from, so the paths need no disk name - the same file works on any
+    machine, wherever the disk ends up.
     """
-    return f"""# /boot/grub/grub.cfg - Athenadria
+    return f"""# Victoria's menu - Athenadria
 #
-# Written by athenadria-install, stage 4. One entry, on purpose: a fresh
-# install offers the kernel it was installed with and nothing else. Entries
-# accumulate as kernels are built; that is the running system's business, not
-# the installer's.
-#
-# The kernel command line here must match /etc/fstab and /etc/crypttab. All
-# three come from the UUIDs stage 3 recorded in /etc/athenadria/install.conf,
-# so they cannot drift apart.
-
-set timeout={timeout}
-set default=0
-set gfxpayload=keep
-
-# Find the partition holding the kernel, by looking for the kernel. The ESP
-# is GRUB's root here, so the path has no /boot prefix.
-search --no-floppy --file --set=root /{ESP_SUBDIR}/vmlinuz-{kernel}.efi
-
-menuentry "Athenadria" {{
-    linux  /{ESP_SUBDIR}/vmlinuz-{kernel}.efi {cmdline}
-    initrd /{ESP_SUBDIR}/initramfs-{kernel}.img
-}}
-
-menuentry "Reboot into firmware setup" {{
-    fwsetup
-}}
+# Written by athenadria-install, stage 4. One entry, on purpose. The kernel
+# command line here must match /etc/fstab and /etc/crypttab: all three come
+# from the UUIDs stage 3 recorded in /etc/athenadria/install.conf.
+timeout {timeout}
+entry {BOOTLOADER_ID}
+linux \\{ESP_SUBDIR}\\vmlinuz-{kernel}.efi
+initrd \\{ESP_SUBDIR}\\{initramfs_name(kernel)}
+options {cmdline}
 """
+
+
+def conf_entries(conf_text):
+    """The entry titles in a victoria.conf, in order."""
+    return [line[len("entry "):].strip() for line in conf_text.splitlines()
+            if line.startswith("entry ")]
 
 
 # ------------------------------------------------------------------- source --
 
 def source_files(kernel=KERNEL, source_root="/"):
-    """Where the kernel's four files are on the installing system."""
+    """Where stage 4's inputs are on the installing system.
+
+    System.map is not among them: it is optional (copied when there is
+    one), and a kernel that boots fine without it must not be refused.
+    """
     boot = os.path.join(source_root, "boot") if source_root != "/" else "/boot"
     return {
         "vmlinuz": os.path.join(boot, ESP_SUBDIR, f"vmlinuz-{kernel}.efi"),
-        "initramfs": os.path.join(boot, ESP_SUBDIR, f"initramfs-{kernel}.img"),
         "config": os.path.join(boot, f"config-{kernel}"),
-        "sysmap": os.path.join(boot, f"System.map-{kernel}"),
+        "victoria": os.path.join(source_root, VICTORIA_EFI),
+        "vesta-initramfs": os.path.join(source_root, VESTA_INITRAMFS),
     }
+
+
+def sysmap_file(kernel=KERNEL, source_root="/"):
+    """System.map, if the installing system has it (None if not)."""
+    boot = os.path.join(source_root, "boot") if source_root != "/" else "/boot"
+    path = os.path.join(boot, f"System.map-{kernel}")
+    return path if os.path.exists(path) else None
 
 
 # x86 takes microcode from an UNCOMPRESSED cpio archive concatenated onto the
@@ -254,15 +266,15 @@ def early_cpio_names(path, limit=64 * 1024 * 1024):
     return names
 
 
-def microcode_vendors(kernel=KERNEL, source_root="/"):
-    """Which CPU vendors' microcode the initramfs carries.
+def microcode_vendors(image):
+    """Which CPU vendors' microcode the startup image at `image` carries.
 
     Returns a sorted list of vendor ids ("AuthenticAMD", "GenuineIntel"), or
-    None if the image could not be read. The image is generic - hostonly="no"
-    - and one copy is installed on both machines, so BOTH vendors belong in
-    it regardless of which CPU built it.
+    None if the image could not be read. The image is generic - made with
+    ALL_MICROCODE=1 - and one installer serves both machines, so BOTH
+    vendors belong in it regardless of which CPU built it.
     """
-    names = early_cpio_names(source_files(kernel, source_root)["initramfs"])
+    names = early_cpio_names(image)
     if names is None:
         return None
     found = set()
@@ -283,9 +295,10 @@ def modules_dir(kernel=KERNEL, source_root="/"):
 def check_source(kernel=KERNEL, source_root="/"):
     """Refuse to plan an install of a kernel that is not all present.
 
-    A kernel without its initramfs, or with an empty one, produces a machine
-    that reaches GRUB and then stops - the worst place to discover a missing
-    file, because the disk is already written.
+    A kernel without its files, or with an empty one, or no Victoria or
+    vesta-initramfs to boot it with, produces a machine that stops at the
+    firmware - the worst place to discover a missing file, because the disk
+    is already written.
     """
     missing = []
     for label, path in source_files(kernel, source_root).items():
@@ -313,7 +326,7 @@ def check_target(target=TARGET):
     esp = os.path.join(target, "boot")
     if not os.path.ismount(esp):
         raise BootError(f"{esp} is not a mount point; the ESP must be mounted "
-                        f"there, or GRUB is installed onto the root "
+                        f"there, or Victoria is installed onto the root "
                         f"filesystem where the firmware cannot read it")
     dbdir = os.path.join(target, "var/lib/minerva/db")
     if not os.path.isdir(dbdir) or not os.listdir(dbdir):
@@ -331,18 +344,19 @@ def plan(target=TARGET, kernel=KERNEL, source_root="/", conf=None,
     src = source_files(kernel, source_root)
     esp = os.path.join(target, "boot")
     steps = [
-        Step("copy", "the kernel, onto the ESP where the firmware reads it",
+        Step("copy", "the kernel, onto the ESP where Victoria reads it",
              path=os.path.join(esp, ESP_SUBDIR, f"vmlinuz-{kernel}.efi"),
              source=src["vmlinuz"]),
-        Step("copy", "the initramfs: generic, so it works on either machine",
-             path=os.path.join(esp, ESP_SUBDIR, f"initramfs-{kernel}.img"),
-             source=src["initramfs"]),
         Step("copy", "the kernel config, so the target can say what it has",
              path=os.path.join(esp, f"config-{kernel}"),
              source=src["config"]),
-        Step("copy", "System.map, for anything that resolves kernel symbols",
-             path=os.path.join(esp, f"System.map-{kernel}"),
-             source=src["sysmap"]),
+    ]
+    sysmap = sysmap_file(kernel, source_root)
+    if sysmap:
+        steps.append(
+            Step("copy", "System.map, for anything that resolves kernel symbols",
+                 path=os.path.join(esp, f"System.map-{kernel}"), source=sysmap))
+    steps += [
         Step("tree", "the modules, including the NVIDIA ones",
              path=os.path.join(target, "usr/lib/modules", kernel),
              source=modules_dir(kernel, source_root)),
@@ -350,18 +364,21 @@ def plan(target=TARGET, kernel=KERNEL, source_root="/", conf=None,
         # names paths that exist there.
         Step("run", "rebuild the module dependency index in the target",
              argv=["depmod", "-a", "-b", target, kernel]),
-        Step("run", "install GRUB to the ESP, without touching this "
-                    "machine's firmware variables",
-             argv=["grub-install",
-                   f"--target={GRUB_TARGET}",
-                   f"--efi-directory={esp}",
-                   f"--boot-directory={esp}",
-                   f"--bootloader-id={BOOTLOADER_ID}",
-                   "--removable",
-                   "--no-nvram"]),
-        Step("write", "one menu entry, named Athenadria",
-             path=os.path.join(esp, "grub", "grub.cfg"),
-             content=grub_cfg(conf["cmdline"], kernel, timeout),
+        Step("run", "make the startup image: generic (any disk, both CPU "
+                    "vendors' microcode), so it works on either machine",
+             argv=["env", "ALL_MICROCODE=1", src["vesta-initramfs"],
+                   "-o", os.path.join(esp, ESP_SUBDIR, initramfs_name(kernel)),
+                   "-k", kernel, "--no-detect", "-m", GENERIC_MODULES]),
+        Step("copy", "Victoria, at the path every UEFI firmware tries "
+                     "(no firmware variable on this machine is touched)",
+             path=os.path.join(esp, "EFI", "BOOT", "BOOTX64.EFI"),
+             source=src["victoria"]),
+        Step("copy", "Victoria, where victoria-install keeps it",
+             path=os.path.join(esp, "EFI", "athenadria", "victoria.efi"),
+             source=src["victoria"]),
+        Step("write", "Victoria's menu: one entry, named Athenadria",
+             path=os.path.join(esp, ESP_SUBDIR, "victoria.conf"),
+             content=victoria_conf(conf["cmdline"], kernel, timeout),
              mode=0o644),
     ]
     return steps, conf
@@ -412,8 +429,8 @@ def execute(steps, dry_run=True, say=None):
 def advise(target=TARGET, kernel=KERNEL):
     """Things worth saying about the target that do not stop it booting.
 
-    Separate from verify() on purpose. verify() means "this target will reach
-    GRUB and stop", and the installer exits non-zero on it. An initramfs with
+    Separate from verify() on purpose. verify() means "this target will not
+    boot", and the installer exits non-zero on it. An initramfs with
     no microcode boots perfectly well - it just leaves the CPU on whatever
     revision the firmware loaded - so it belongs here. Folding the two
     together would either downgrade a real boot failure to a note or fail an
@@ -421,7 +438,7 @@ def advise(target=TARGET, kernel=KERNEL):
     """
     notes = []
     installed = os.path.join(target, "boot", ESP_SUBDIR,
-                             f"initramfs-{kernel}.img")
+                             initramfs_name(kernel))
     names = early_cpio_names(installed)
     if names is None:
         return notes            # unreadable: verify() already says so
@@ -431,10 +448,10 @@ def advise(target=TARGET, kernel=KERNEL):
         notes.append("the installed initramfs carries no CPU microcode at "
                      "all. CONFIG_MICROCODE_LATE_LOADING is off, so the early "
                      "cpio is the only route: every CPU will run the revision "
-                     "its firmware loaded. Check early_microcode in "
-                     "/etc/dracut.conf.d/10-athenadria.conf and rebuild.")
+                     "its firmware loaded. Make it again with "
+                     "ALL_MICROCODE=1 vesta-initramfs.")
     else:
-        # The image is generic - hostonly="no" - and one copy serves the
+        # The image is generic - ALL_MICROCODE=1 - and one copy serves the
         # Intel laptop and the AMD desktop, so a vendor missing from it is a
         # gap on the OTHER machine, which is exactly the one not around to
         # notice.
@@ -452,9 +469,9 @@ def advise(target=TARGET, kernel=KERNEL):
 def verify(target=TARGET, kernel=KERNEL):
     """Check the target can actually boot. Returns a list of problems.
 
-    Run after execute, because every one of these is a way to reach GRUB and
-    stop - which is discovered only on the first boot of a machine whose disk
-    has already been written.
+    Run after execute, because every one of these is a way to stop at the
+    firmware or at Victoria - which is discovered only on the first boot of
+    a machine whose disk has already been written.
     """
     esp = os.path.join(target, "boot")
     problems = []
@@ -467,32 +484,35 @@ def verify(target=TARGET, kernel=KERNEL):
 
     need(os.path.join(esp, ESP_SUBDIR, f"vmlinuz-{kernel}.efi"),
          "nothing to boot")
-    need(os.path.join(esp, ESP_SUBDIR, f"initramfs-{kernel}.img"),
+    need(os.path.join(esp, ESP_SUBDIR, initramfs_name(kernel)),
          "the kernel cannot unlock the root filesystem")
-    need(os.path.join(esp, "grub", "grub.cfg"), "GRUB has no menu")
+    need(os.path.join(esp, ESP_SUBDIR, "victoria.conf"), "Victoria has no menu")
     need(os.path.join(esp, "EFI", "BOOT", "BOOTX64.EFI"),
          "the firmware has nothing to load at the removable path")
     need(os.path.join(target, "usr/lib/modules", kernel, "modules.dep"),
          "the module index is missing, so modprobe finds nothing")
 
-    cfg_path = os.path.join(esp, "grub", "grub.cfg")
+    cfg_path = os.path.join(esp, ESP_SUBDIR, "victoria.conf")
     if os.path.exists(cfg_path):
         with open(cfg_path, encoding="utf-8") as fh:
             cfg = fh.read()
         if f"vmlinuz-{kernel}.efi" not in cfg:
-            problems.append("grub.cfg does not name the kernel that was "
+            problems.append("victoria.conf does not name the kernel that was "
                             "installed")
+        if initramfs_name(kernel) not in cfg:
+            problems.append("victoria.conf does not name the startup image "
+                            "that was made")
         if "rd.luks.uuid=" not in cfg:
-            problems.append("grub.cfg has no rd.luks.uuid; the initramfs will "
-                            "not know which container to unlock")
+            problems.append("victoria.conf has no rd.luks.uuid; the startup "
+                            "image will not know which container to unlock")
         if "rootflags=subvol=@" not in cfg:
-            problems.append("grub.cfg has no rootflags=subvol=@; the kernel "
-                            "will mount the btrfs top level and find no init")
-        entries = re.findall(r"^menuentry\s+\"([^\"]+)\"", cfg, re.M)
-        boot_entries = [e for e in entries if "firmware" not in e.lower()]
-        if boot_entries != [BOOTLOADER_ID]:
-            problems.append(f"grub.cfg should offer exactly one boot entry "
-                            f"named {BOOTLOADER_ID}, not {boot_entries}")
+            problems.append("victoria.conf has no rootflags=subvol=@; the "
+                            "kernel will mount the btrfs top level and find "
+                            "no init")
+        entries = conf_entries(cfg)
+        if entries != [BOOTLOADER_ID]:
+            problems.append(f"victoria.conf should offer exactly one entry "
+                            f"named {BOOTLOADER_ID}, not {entries}")
         # The cmdline must agree with what stage 3 wrote into fstab.
         fstab = os.path.join(target, "etc/fstab")
         if os.path.exists(fstab):
@@ -501,7 +521,7 @@ def verify(target=TARGET, kernel=KERNEL):
             m = re.search(r"root=UUID=(\S+)", cfg)
             if m and f"UUID={m.group(1)}" not in ft:
                 problems.append(
-                    f"grub.cfg boots root=UUID={m.group(1)}, which /etc/fstab "
-                    f"does not mention; the bootloader and the installed "
-                    f"system disagree about which filesystem is root")
+                    f"victoria.conf boots root=UUID={m.group(1)}, which "
+                    f"/etc/fstab does not mention; the bootloader and the "
+                    f"installed system disagree about which filesystem is root")
     return problems

@@ -14,7 +14,7 @@ import argparse
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))
 LIB = os.path.join(HERE, "..", "lib")
 sys.path.insert(0, LIB)
 
@@ -30,7 +30,7 @@ STAGES = (
     (4, "system", "athenadria-system",
      "fstab, crypttab, accounts, the /etc sweep, the desktop config"),
     (5, "boot", "athenadria-boot",
-     "the kernel, the modules, the initramfs and GRUB"),
+     "the kernel, the modules, the Vesta startup image and Victoria"),
     (6, "accounts", "athenadria-accounts",
      "the two passwords, and Timeshift's disk"),
 )
@@ -47,7 +47,7 @@ def state(target):
     done["apps"] = os.path.isdir(os.path.join(target, "var/lib/flatpak/app"))
     done["system"] = os.path.exists(
         os.path.join(target, "etc/athenadria/install.conf"))
-    done["boot"] = os.path.exists(os.path.join(target, "boot/grub/grub.cfg"))
+    done["boot"] = os.path.exists(os.path.join(target, "boot/athenadria/victoria.conf"))
     done["accounts"] = False
     try:
         sys.path.insert(0, LIB)

@@ -130,7 +130,12 @@ actions = S.etc_actions("LUKSUUID", "ROOTUUID", "ESPUUID", "SWAPUUID",
 mid = [a for a in actions if a.path == "/etc/machine-id"]
 check("machine-id is written, not copied",
       len(mid) == 1 and mid[0].kind == "write", str(mid))
-check("and it is written empty", mid[0].content == "", repr(mid[0].content))
+check("and it is a fresh id: 32 hexadecimal digits",
+      len(mid[0].content.strip()) == 32
+      and all(c in "0123456789abcdef" for c in mid[0].content.strip()),
+      repr(mid[0].content))
+check("and a different one for every install",
+      S.new_machine_id() != S.new_machine_id())
 check("machine-id is not in the copy list",
       "/etc/machine-id" not in S.COPY_ETC)
 check("shadow is not in the copy list either",
@@ -299,9 +304,9 @@ check("crypttab names the LUKS UUID", "LUKS-U" in f.target_text("/etc/crypttab")
 check("crypttab does NOT name the root UUID (a classic mix-up)",
       "ROOT-U" not in f.target_text("/etc/crypttab"))
 check("hostname is written", f.target_text("/etc/hostname").strip() == S.HOSTNAME)
-check("machine-id exists and is empty",
+check("machine-id exists and is a fresh 32-digit id",
       os.path.exists(f.target_path("/etc/machine-id"))
-      and f.target_text("/etc/machine-id") == "")
+      and len(f.target_text("/etc/machine-id").strip()) == 32)
 check("passwd came over with the user at uid 1001",
       f"{S.USERNAME}:x:1001:1001" in f.target_text("/etc/passwd"))
 check("shadow is locked on the target",
@@ -319,8 +324,8 @@ check("localtime is a symlink",
 check("localtime points into zoneinfo",
       os.readlink(f.target_path("/etc/localtime")).endswith(
           "zoneinfo/UTC"))
-check("resolv.conf is a symlink",
-      os.path.islink(f.target_path("/etc/resolv.conf")))
+check("resolv.conf is a plain file for vesta-net",
+      not os.path.islink(f.target_path("/etc/resolv.conf")))
 check("install.conf landed for the later stages",
       "cmdline=" in f.target_text("/etc/athenadria/install.conf"))
 check("the i3 config reached the target home",
@@ -345,8 +350,8 @@ check("the shadow backups are not copied",
       all(S.ETC_NEVER.search(f"/etc/{n}-")
           for n in ("passwd", "group", "shadow", "gshadow")))
 check("the runtime lock is not copied", S.ETC_NEVER.search("/etc/.pwd.lock"))
-check("the generated hwdb is not copied",
-      S.ETC_NEVER.search("/etc/udev/hwdb.bin"))
+check("the hwdb is copied (nothing can rebuild it now)",
+      not S.ETC_NEVER.search("/etc/udev/hwdb.bin"))
 check("the VPN's mutable session state is not copied",
       S.ETC_NEVER.search("/etc/opt/ivpn/mutable/settings.json"))
 check("editor leftovers are not copied",
@@ -489,8 +494,8 @@ check("the SSH host keys are regenerated, or sshd will not start",
       any("ssh-keygen" in c for c in cmds), str(cmds))
 check("with -A, which makes every type the config asks for",
       any("-A" in c for c in cmds), str(cmds))
-check("the hwdb is rebuilt",
-      any("systemd-hwdb" in c for c in cmds), str(cmds))
+check("nothing runs systemd-hwdb",
+      not any("systemd-hwdb" in c for c in cmds), str(cmds))
 check("every command runs inside the target",
       all(c[:2] == ["chroot", "/mnt/x"] for c in cmds), str(cmds))
 

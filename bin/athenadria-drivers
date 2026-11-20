@@ -229,19 +229,76 @@ def gpu_plan(vendor, cfg):
                      OK if have_icd("radeon_icd.x86_64.json", "radeon_icd.json")
                      else REBUILD, "RADV"))
     elif vendor == "nvidia":
-        # The proprietary module is out-of-tree, so the kernel config says
-        # nothing about it. Its presence on disk is the only honest test.
-        built = bool(_nvidia_module())
-        rows.append(("kernel", "nvidia.ko (out-of-tree)",
-                     OK if built else REBUILD,
-                     _nvidia_module() or "not built for this kernel"))
-        rows.append(("firmware", "(in the blob)", OK, "shipped with the driver"))
+        # The kernel module is out-of-tree, so the kernel config says nothing
+        # about it: what is on disk is the only honest test. It must be the
+        # OPEN module (licence "Dual MIT/GPL": the closed one does not
+        # support Blackwell, RTX 50), and the firmware and the user-space
+        # must be EXACTLY its version, or the driver refuses to load.
+        mod = _nvidia_module()
+        ver, lic = _modinfo(mod, "version"), _modinfo(mod, "license")
+        if not mod:
+            rows.append(("kernel", "nvidia.ko (out-of-tree)", REBUILD,
+                         "not built for this kernel"))
+        elif lic != "Dual MIT/GPL":
+            rows.append(("kernel", f"nvidia.ko {ver}", REBUILD,
+                         f"the closed module ({lic}); Blackwell needs the open one"))
+        else:
+            rows.append(("kernel", f"nvidia.ko {ver}", OK, "open module (Dual MIT/GPL)"))
+        gsp = f"/usr/lib/firmware/nvidia/{ver}" if ver else None
+        have_gsp = bool(gsp) and all(
+            any(os.path.exists(f"{gsp}/{b}{e}") for e in ("", ".xz", ".zst"))
+            for b in ("gsp_ga10x.bin", "gsp_tu10x.bin"))
+        rows.append(("firmware", f"nvidia/{ver or '?'}/gsp_*.bin",
+                     OK if have_gsp else MISSING,
+                     "GSP firmware, the module's version" if have_gsp
+                     else "linux-firmware has none for this version"))
         rows.append(("mesa", "(not used)", OK, "driver supplies its own GL"))
-        rows.append(("vulkan", "nvidia_icd.json",
-                     OK if have_icd("nvidia_icd.json",
-                                    "nvidia_icd.x86_64.json") else MISSING,
-                     "from the driver"))
+        user = _nvidia_userspace()
+        if user is None:
+            rows.append(("vulkan", "nvidia-driver (user-space)", MISSING,
+                         "no nvidia-driver package installed or in the cache"))
+        elif ver and user[0] != ver:
+            rows.append(("vulkan", f"nvidia-driver {user[0]}", REBUILD,
+                         f"does not match the kernel module ({ver}): build the same version"))
+        else:
+            rows.append(("vulkan", f"nvidia-driver {user[0]}", OK,
+                         "GL, Vulkan, EGL, CUDA " + ("(installed)" if user[1] else
+                                                     "(the installer adds it)")))
     return rows
+
+
+def _modinfo(path, field):
+    """One field of a kernel module's information ("" if it cannot be read)."""
+    if not path:
+        return ""
+    try:
+        return subprocess.run(["modinfo", "-F", field, path], capture_output=True,
+                              text=True).stdout.strip()
+    except OSError:
+        return ""
+
+
+def _nvidia_userspace():
+    """(version, installed?) of the nvidia-driver package, or None.
+
+    Installed here, or waiting in Minerva's cache for the installer to add
+    to a machine that has an NVIDIA card (it is never installed on one
+    without: there it would take over GLX from Mesa)."""
+    meta = "/var/lib/minerva/db/nvidia-driver/meta"
+    if os.path.exists(meta):
+        for line in open(meta, encoding="utf-8"):
+            if line.startswith("version="):
+                return line.split("=", 1)[1].strip(), True
+    best = None
+    try:
+        names = os.listdir("/var/cache/minerva/packages")
+    except OSError:
+        names = []
+    for n in sorted(names):
+        m = re.match(r"nvidia-driver-(.+)-\d+\.mnv\.zst$", n)
+        if m:
+            best = (m.group(1), False)
+    return best
 
 
 def _nvidia_module():

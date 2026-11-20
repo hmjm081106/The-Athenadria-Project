@@ -356,13 +356,14 @@ def plan(disk, swap_mib=2048, esp_mib=ESP_MIB, vg=VG_NAME,
     add("write the GPT: 1 EFI System, 2 Linux LUKS",
         ["sfdisk", "--wipe", "always", "--wipe-partitions", "always", disk],
         destroys=True, stdin=table)
-    # The kernel does not see the new table until it is told, and udev does
-    # not create the device nodes until it settles. Skipping either makes the
-    # next step fail on a device that "does not exist".
+    # The kernel does not see the new table until it is told, and the device
+    # manager (vesta-dev) does not make the device nodes and names until it
+    # settles. Skipping either makes the next step fail on a device that
+    # "does not exist".
     add("tell the kernel the partition table changed",
         ["partx", "--update", disk])
-    add("wait for udev to create the partition nodes",
-        ["udevadm", "settle"])
+    add("wait for the device manager to make the partition nodes",
+        ["/usr/local/sbin/vesta-dev", "--settle", "30"])
 
     # -- 3. the ESP ---------------------------------------------------------
     add("make the FAT32 EFI System filesystem",

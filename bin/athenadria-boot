@@ -4,7 +4,7 @@
     athenadria-boot --plan       what it would do
     athenadria-boot --apply      do it (needs root)
     athenadria-boot --verify     check an already-installed target can boot
-    athenadria-boot --show-cfg   print the grub.cfg it would write
+    athenadria-boot --show-cfg   print the victoria.conf it would write
 
 --plan is the default, and --apply is the only thing that writes. The UUIDs
 come from /etc/athenadria/install.conf, which stage 3 wrote, so the
@@ -15,7 +15,7 @@ import argparse
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
 import athenadria_boot as B  # noqa: E402
@@ -33,12 +33,12 @@ def main():
     mode.add_argument("--verify", action="store_true",
                       help="check a target that is already installed")
     mode.add_argument("--show-cfg", action="store_true",
-                      help="print the grub.cfg and stop")
+                      help="print Victoria's menu and stop")
     ap.add_argument("--target", default=B.TARGET)
     ap.add_argument("--kernel", default=B.KERNEL)
     ap.add_argument("--source-root", default="/")
     ap.add_argument("--timeout", type=int, default=3,
-                    help="GRUB menu timeout in seconds (default 3)")
+                    help="Victoria menu timeout in seconds (default 3)")
     args = ap.parse_args()
 
     if args.verify:
@@ -50,8 +50,8 @@ def main():
                 print(f"  {p}")
             return 1
         print(f"{args.target} looks bootable:")
-        print(f"  the kernel, the initramfs and grub.cfg are all present")
-        print(f"  grub.cfg names {args.kernel}, carries rd.luks.uuid and "
+        print(f"  the kernel, the startup image and victoria.conf are all present")
+        print(f"  victoria.conf names {args.kernel}, carries rd.luks.uuid and "
               f"rootflags=subvol=@,")
         print(f"  offers exactly one entry, and agrees with /etc/fstab about "
               f"root")
@@ -68,7 +68,7 @@ def main():
                        "rootflags=subvol=@ rw rootwait console=tty0")
             print("# no install.conf found; showing the shape with "
                   "placeholders\n")
-        print(B.grub_cfg(cmdline, args.kernel, args.timeout))
+        print(B.victoria_conf(cmdline, args.kernel, args.timeout))
         return 0
 
     try:
@@ -86,11 +86,12 @@ def main():
     if not args.apply:
         B.execute(steps, dry_run=True, say=print)
         print(f"\n{len(steps)} steps. Nothing has been written.")
-        print("\nGRUB goes to EFI/BOOT/BOOTX64.EFI (--removable) and the "
-              "firmware\nvariables are left alone (--no-nvram): the installer "
-              "runs from a USB\nstick, possibly for another machine, so "
-              "writing a boot entry here would\npoint this machine's firmware "
-              "at a disk that is about to be unplugged.")
+        print("\nVictoria goes to EFI/BOOT/BOOTX64.EFI (the path every UEFI "
+              "tries) and the\nfirmware variables are left alone: the "
+              "installer runs from a USB\nstick, possibly for another machine, "
+              "so writing a boot entry here would\npoint this machine's "
+              "firmware at a disk that is about to be unplugged.\n"
+              "(victoria-install --register adds one on the installed system.)")
         return 0
 
     # -- from here on it writes --
@@ -115,9 +116,9 @@ def main():
         for p in problems:
             print(f"  {p}")
         return 1
-    print("  ok   the kernel, initramfs, grub.cfg and BOOTX64.EFI are all "
+    print("  ok   the kernel, startup image, victoria.conf and BOOTX64.EFI are all "
           "present")
-    print("  ok   grub.cfg agrees with /etc/fstab about root")
+    print("  ok   victoria.conf agrees with /etc/fstab about root")
     vendors = B.microcode_vendors(args.kernel)
     if vendors:
         print(f"  ok   early microcode for {', '.join(vendors)}")

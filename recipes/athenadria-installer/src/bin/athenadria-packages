@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Stage 2 of the Athenadria installer: the package set into the target root.
+
+    athenadria-packages --plan              what it would install, and why
+    athenadria-packages --apply             install it (needs root)
+    athenadria-packages --cycles            the dependency cycles it breaks
+    athenadria-packages --audit-cache       does the cache match what is installed
+
+--plan is the default, and --apply is the only thing that writes.
+"""
+
+import argparse
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import athenadria_packages as P  # noqa: E402
+
+
+def human(n):
+    return f"{n / 2 ** 30:.2f} GiB" if n >= 2 ** 30 else f"{n / 2 ** 20:.0f} MiB"
+
+
+def show_plan(ordered, missing, unmeasured, cycles, skipped, args):
+    print(f"repository  {args.repo}")
+    print(f"target      {args.target}")
+    print(f"packages    {len(ordered)} selected, {human(P.total_bytes(ordered))} "
+          f"of archives to read")
+    print()
+    skel = P.skeleton_plan(args.target)
+    todo = [s for s in skel if s[0] == "make"]
+    clash = [s for s in skel if s[0] == "conflict"]
+    print(f"skeleton    {len(todo)} of {len(skel)} FHS paths to create first "
+          f"({len(skel) - len(todo) - len(clash)} already right)")
+    if clash:
+        print(f"\n{len(clash)} skeleton path(s) are the WRONG KIND and --apply "
+              f"will refuse:")
+        for _, kind, path, detail in clash:
+            print(f"    {kind} /{path}: expected {detail}")
+        print("  packages were unpacked into a root with no skeleton. "
+              "Nothing here is\n  safe to delete automatically.")
+    print()
+    if todo:
+        print("the skeleton, created before the first archive is unpacked")
+        for _, kind, path, detail in todo:
+            arrow = f"-> {detail}" if kind == "link" else detail
+            print(f"    {kind:4} /{path:14} {arrow}")
+        print()
+    print("install order (first 15)")
+    for i, a in enumerate(ordered[:15], 1):
+        print(f"  {i:3}  {a.name:28} {a.fullversion}")
+    if len(ordered) > 15:
+        print(f"       ... {len(ordered) - 15} more")
+    print()
+    if missing:
+        print(f"{len(missing)} installed package(s) the repository cannot supply "
+              f"at the installed version:")
+        for name, want in missing:
+            print(f"    {name} {want}")
+        print("  run  minerva export  for these before installing.")
+        print()
+    if skipped:
+        print(f"{len(skipped)} file(s) in the repository could not be read "
+              f"and were ignored:")
+        for name, why in skipped:
+            print(f"    {name}")
+            print(f"        {why}")
+        print("  a package whose only archive is in this list looks exactly "
+              "like one with\n  no archive at all, so read it against the "
+              "missing packages above.")
+        print()
+    if unmeasured:
+        print(f"{len(unmeasured)} package(s) have no measured dependencies, so "
+              f"their place in the order is alphabetical:")
+        for name in unmeasured[:10]:
+            print(f"    {name}")
+        print()
+    if cycles:
+        print(f"{len(cycles)} dependency cycle(s), broken by name order:")
+        for g in cycles:
+            print(f"    {len(g)} packages, including {', '.join(g[:4])}")
+        print("  one group around athenadria-base is expected: it provides "
+              "libc and\n  also consumes libgtk-3 and libQt6Qml. See "
+              "lib/athenadria_packages.py.")
+        print()
+    print("afterwards, in the target:")
+    for argv in P.regenerate_commands(args.target):
+        print(f"    {' '.join(argv)}")
+
+
+def audit(args):
+    """--audit-cache: content, not timestamps. See P.audit_cache."""
+    try:
+        findings = P.audit_cache(source_root=args.source_root,
+                                 repo_dir=args.repo)
+    except P.PackageError as exc:
+        sys.exit(f"athenadria-packages: {exc}")
+
+    counts = {}
+    for _, _, status, _ in findings:
+        counts[status] = counts.get(status, 0) + 1
+    print(f"cache audit  {args.repo}")
+    print(f"{len(findings)} installed package(s): "
+          f"{counts.get('ok', 0)} match the installed system, "
+          f"{counts.get('owed', 0)} owing an export, "
+          f"{counts.get('absent', 0)} with no archive, "
+          f"{counts.get('unreadable', 0)} unreadable")
+
+    bad = [f for f in findings if f[2] != "ok"]
+    if not bad:
+        print("\nnothing is owed: every archive holds what is installed.")
+        return 0
+    print()
+    for name, want, status, detail in bad:
+        print(f"{status:10} {name} {want}")
+        for line in detail[:12]:
+            print(f"               {line}")
+        if len(detail) > 12:
+            print(f"               ... {len(detail) - 12} more")
+    owed = [f[0] for f in findings if f[2] == "owed"]
+    if owed:
+        print(f"\nthe cache would install a system that differs from this one.")
+        print(f"fix with:  sudo minerva export {' '.join(owed)}")
+    return 1
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true",
+                      help="show what would happen (the default)")
+    mode.add_argument("--apply", action="store_true",
+                      help="actually install into the target")
+    mode.add_argument("--cycles", action="store_true",
+                      help="print the dependency cycles in full")
+    mode.add_argument("--audit-cache", action="store_true",
+                      help="compare every cached archive against the "
+                           "installed files it claims to hold")
+    ap.add_argument("--target", default=P.TARGET)
+    ap.add_argument("--repo", default=P.REPO_DIR)
+    ap.add_argument("--source-root", default="/",
+                    help="the database describing what to install")
+    ap.add_argument("--force", action="store_true",
+                    help="pass --force to each transaction")
+    args = ap.parse_args()
+
+    if args.audit_cache:
+        return audit(args)
+
+    skipped = []
+    try:
+        ordered, missing, unmeasured, cycles = P.plan(
+            target=args.target, repo_dir=args.repo,
+            source_root=args.source_root, skipped=skipped)
+    except P.PackageError as exc:
+        sys.exit(f"athenadria-packages: {exc}")
+
+    if args.cycles:
+        for g in cycles:
+            print(f"{len(g)} packages:")
+            for n in g:
+                print(f"    {n}")
+        return 0
+
+    if not args.apply:
+        show_plan(ordered, missing, unmeasured, cycles, skipped, args)
+        return 0
+
+    # -- from here on it writes --
+    if os.geteuid() != 0:
+        sys.exit("--apply needs root")
+    if missing:
+        # An unreadable archive and an absent one both land in `missing`, and
+        # this refusal used to be the only thing the operator saw. Say which
+        # it was, or the next hour goes into exporting a package that is
+        # already there.
+        unreadable = (f" {len(skipped)} file(s) in the repository could not be "
+                      f"read and may be the cause." if skipped else "")
+        sys.exit(f"athenadria-packages: refusing to install an incomplete set; "
+                 f"{len(missing)} package(s) have no archive at the installed "
+                 f"version.{unreadable} Run --plan to see them.")
+    try:
+        P.check_target(args.target)
+    except P.PackageError as exc:
+        sys.exit(f"athenadria-packages: {exc}")
+
+    print(f"installing {len(ordered)} packages into {args.target}")
+    print(f"{human(P.total_bytes(ordered))} of archives\n")
+    try:
+        done = P.install_all(ordered, target=args.target, dry_run=False,
+                             say=print, force=args.force)
+    except P.PackageError as exc:
+        sys.exit(f"\nathenadria-packages: {exc}")
+    print(f"\n{len(done)} packages installed")
+
+    print("\nrebuilding the caches export left out")
+    results = P.regenerate(args.target, dry_run=False, say=print)
+    failed = [a for a, rc in results if rc not in (0, None)]
+    if failed:
+        print(f"\n{len(failed)} cache command(s) did not succeed. The system "
+              f"will still boot;\nicons or schemas may be missing until they "
+              f"are rerun.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

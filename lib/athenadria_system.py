@@ -100,7 +100,8 @@ ETC_NEVER = re.compile(
     r"|/etc/\.pwd\.lock"               # a runtime lock
     r"|/etc/(passwd|group|shadow|gshadow)-?$"   # written, or their backups
     r"|/etc/machine-id"
-    r"|/etc/udev/hwdb\.bin"            # generated; systemd-hwdb rebuilds it
+    # (/etc/udev/hwdb.bin is NOT here any more: systemd-hwdb, which could
+    # make it again, went with systemd, so the target gets this one.)
     r"|/etc/opt/ivpn/mutable/"         # VPN session state, mode 0600
     # The install medium's marker and the unit it arms. They reached an
     # installed system once (VM test, 2026-11-08) and the installer ran on
@@ -206,10 +207,13 @@ HOME_SKELETON = (
     ".config/dosbox",
     ".config/Cemu",
     ".config/atmosphere",
-    ".config/systemd",
     ".config/mimeapps.list",
     ".bashrc",
     ".fehbg",
+    # The rice's own wallpapers - day, night and the lock screen - which
+    # daynight.sh and lock.sh load from here. Without them a new install's
+    # desktop is black. (Only this folder: the rest of Pictures is yours.)
+    "Pictures/wallpapers",
     # The two launcher folders, named as FILES and not as directories on
     # purpose. "vms" and "games/dos" as directory entries would sweep every
     # ISO, qcow2 and installed game into the repository and the ISO image -
@@ -473,16 +477,25 @@ def etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid=None,
         Action("symlink", "/etc/localtime",
                content=f"../usr/share/zoneinfo/{timezone}",
                why="the timezone chosen in the installer"),
-        Action("symlink", "/etc/resolv.conf",
-               content="../run/systemd/resolve/stub-resolv.conf",
-               why="systemd-resolved owns name resolution"),
-        # Empty, not absent and not copied. systemd writes a fresh id on the
-        # first boot only when the file exists and is empty; copying this
-        # machine's would give every install the same identity, which breaks
-        # anything keyed on it and is a fingerprint besides.
-        Action("write", "/etc/machine-id", "", mode=0o444,
-               why="empty so the first boot generates a unique one"),
+        # A plain file: vesta-net writes each network's name servers into
+        # it (there is no systemd-resolved to link to any more).
+        Action("write", "/etc/resolv.conf",
+               "# vesta-net writes the name servers here\n", mode=0o644,
+               why="vesta-net fills it in when a network is joined"),
+        # A new one, made here. Copying this machine's would give every
+        # install the same identity (a fingerprint, and D-Bus keys on it);
+        # leaving it empty only worked while systemd filled it in on the
+        # first boot, and nothing does that now.
+        Action("write", "/etc/machine-id", new_machine_id(), mode=0o444,
+               why="this install's own identity (D-Bus needs one)"),
+        # LVM's settings for a system with no udev: owned by the lvm2
+        # package but changed here, so the sweep (unowned files only) would
+        # leave the target with LVM waiting for a udev that never comes.
     ]
+    if os.path.exists(src("/etc/lvm/lvmlocal.conf")):
+        out.append(Action("copy", "/etc/lvm/lvmlocal.conf",
+                          source=src("/etc/lvm/lvmlocal.conf"), mode=0o644,
+                          why="LVM makes its own device nodes: there is no udev"))
     for path in COPY_ETC:
         out.append(Action("copy", path, source=src(path), mode=0o644,
                           why="needed by the target, holds no machine identity"))
@@ -499,6 +512,12 @@ def etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid=None,
                why="the UUIDs stages 4 and 5 must agree with"),
     ]
     return out
+
+
+def new_machine_id():
+    """A machine id: 32 random hexadecimal digits and a newline."""
+    import uuid
+    return uuid.uuid4().hex + "\n"
 
 
 def etc_sweep(source_root="/", handled=(), never=ETC_NEVER,
@@ -563,9 +582,8 @@ def post_install_commands(target=TARGET):
         # 8 host key files were excluded. Without new ones, sshd refuses to
         # start; with copied ones, every install shares an identity.
         ["chroot", target, "ssh-keygen", "-A"],
-        # hwdb.bin was excluded as generated. Without it, udev has no
-        # hardware database and key remapping quietly stops working.
-        ["chroot", target, "systemd-hwdb", "update"],
+        # (hwdb.bin used to be rebuilt here with systemd-hwdb; it is copied
+        # now, by the sweep - there is nothing to rebuild it with.)
     ]
 
 

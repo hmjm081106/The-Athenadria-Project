@@ -76,13 +76,13 @@ check("wipefs comes before sfdisk",
       index_of("wipefs") < index_of("sfdisk"))
 check("partx --update comes after sfdisk",
       index_of("sfdisk") < index_of("partx --update"))
-check("udevadm settle comes after partx",
-      index_of("partx --update") < index_of("udevadm settle"))
+check("vesta-dev settles after partx",
+      index_of("partx --update") < index_of("vesta-dev --settle"))
 check("the installer depends on no tool outside athenadria-base",
       not any(a[0] in ("sgdisk", "partprobe", "parted", "gdisk")
               for a in joined))
-check("mkfs.vfat comes after udev settles",
-      index_of("udevadm settle") < index_of("mkfs.vfat"))
+check("mkfs.vfat comes after the devices settle",
+      index_of("vesta-dev --settle") < index_of("mkfs.vfat"))
 
 print("\nplan - the GPT script handed to sfdisk")
 sfd = [s for s in steps if s.argv[0] == "sfdisk"]

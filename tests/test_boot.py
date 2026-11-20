@@ -4,7 +4,7 @@
 Every problem this stage can cause is discovered at the same moment - the
 first boot of a machine whose disk has already been written - so the checks
 matter more here than anywhere else. The verify() tests are each a way to
-reach GRUB and stop.
+stop at the firmware or at Victoria.
 
     python3 tests/test_boot.py
 """
@@ -55,7 +55,8 @@ class Fixture:
                     exist_ok=True)
         os.makedirs(os.path.join(self.target, "etc/athenadria"), exist_ok=True)
         self.w(f"/boot/athenadria/vmlinuz-{kernel}.efi", "KERNEL" * 100)
-        self.w(f"/boot/athenadria/initramfs-{kernel}.img", "INITRAMFS" * 100)
+        self.w("/usr/local/lib/victoria/victoria.efi", "MZ VICTORIA" * 100)
+        self.w("/usr/local/sbin/vesta-initramfs", "#!/bin/sh\n")
         self.w(f"/boot/config-{kernel}", "CONFIG_DM_CRYPT=y\n")
         self.w(f"/boot/System.map-{kernel}", "symbols\n")
         self.w(f"/usr/lib/modules/{kernel}/modules.dep", "deps\n")
@@ -81,6 +82,15 @@ class Fixture:
         p = os.path.join(self.target, "etc/fstab")
         with open(p, "w") as fh:
             fh.write(f"UUID={root_uuid}  /  btrfs  subvol=@  0 0\n")
+
+    def image(self, data=b"STARTUP IMAGE" * 100):
+        """The startup image vesta-initramfs would have made in the target
+        (the run steps are not executed in these tests)."""
+        p = self.tpath(f"boot/athenadria/{B.initramfs_name(self.kernel)}")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        return p
 
     def tpath(self, rel):
         return os.path.join(self.target, rel.lstrip("/"))
@@ -118,27 +128,22 @@ except B.BootError as exc:
           "cmdline" in str(exc), str(exc))
 f.close()
 
-# ----------------------------------------------------------------- grub.cfg --
-print("\nthe grub.cfg")
-cfg = B.grub_cfg(CMDLINE, K)
-check("it names the kernel", f"vmlinuz-{K}.efi" in cfg)
-check("it names the initramfs", f"initramfs-{K}.img" in cfg)
-check("it carries the whole cmdline", CMDLINE in cfg)
+# ---------------------------------------------------------- victoria.conf --
+print("\nVictoria's menu")
+cfg = B.victoria_conf(CMDLINE, K)
+check("it names the kernel", f"linux \\athenadria\\vmlinuz-{K}.efi" in cfg, cfg)
+check("it names the Vesta startup image",
+      f"initrd \\athenadria\\initramfs-{K}-vesta.img" in cfg, cfg)
+check("it carries the whole cmdline", f"options {CMDLINE}" in cfg)
 check("it carries rootflags=subvol=@, without which there is no init",
       "rootflags=subvol=@" in cfg)
-check("there is exactly one Athenadria entry",
-      cfg.count('menuentry "Athenadria"') == 1)
-check("and no per-kernel entries like the live USB grew",
-      "7.2.8-pm2" not in cfg and "Athenadria (" not in cfg)
-check("paths have no /boot prefix: the ESP is GRUB's root",
-      "/boot/athenadria" not in cfg)
-check("it finds its partition by searching for the kernel, not by hd0",
-      "search --no-floppy --file" in cfg and "hd0" not in cfg)
-check("the search looks for the kernel it actually installs",
-      f"--set=root /athenadria/vmlinuz-{K}.efi" in cfg)
-check("the firmware setup entry is there",
-      "fwsetup" in cfg)
-check("the timeout is settable", "set timeout=9" in B.grub_cfg(CMDLINE, K, 9))
+check("there is exactly one entry, Athenadria",
+      B.conf_entries(cfg) == ["Athenadria"], str(B.conf_entries(cfg)))
+check("paths have no /boot prefix and no disk name: Victoria reads its ESP",
+      "/boot" not in cfg and "hd0" not in cfg)
+check("the timeout is settable", "timeout 9" in B.victoria_conf(CMDLINE, K, 9))
+check("nothing of GRUB is left in it",
+      "menuentry" not in cfg and "grub" not in cfg.lower())
 
 # -------------------------------------------------------------- the source --
 print("\nrefusing a kernel that is not all there")
@@ -148,7 +153,8 @@ check("a complete kernel is accepted",
 f.close()
 
 for label, victim in (("the kernel image", f"/boot/athenadria/vmlinuz-{K}.efi"),
-                      ("the initramfs", f"/boot/athenadria/initramfs-{K}.img"),
+                      ("Victoria", "/usr/local/lib/victoria/victoria.efi"),
+                      ("vesta-initramfs", "/usr/local/sbin/vesta-initramfs"),
                       ("the config", f"/boot/config-{K}")):
     f = Fixture()
     os.unlink(os.path.join(f.src, victim.lstrip("/")))
@@ -160,13 +166,22 @@ for label, victim in (("the kernel image", f"/boot/athenadria/vmlinuz-{K}.efi"),
     f.close()
 
 f = Fixture()
-open(os.path.join(f.src, f"boot/athenadria/initramfs-{K}.img"), "w").close()
+open(os.path.join(f.src, f"boot/athenadria/vmlinuz-{K}.efi"), "w").close()
 try:
     B.check_source(K, f.src)
-    check("an EMPTY initramfs is refused, not just a missing one", False)
+    check("an EMPTY kernel is refused, not just a missing one", False)
 except B.BootError as exc:
-    check("an EMPTY initramfs is refused, not just a missing one",
+    check("an EMPTY kernel is refused, not just a missing one",
           "is empty" in str(exc), str(exc))
+f.close()
+
+f = Fixture()
+os.unlink(os.path.join(f.src, f"boot/System.map-{K}"))
+check("a kernel with no System.map is still installable (it is optional)",
+      B.check_source(K, f.src) is True)
+steps, _ = B.plan(f.target, K, f.src)
+check("and then the plan simply does not copy one",
+      not any("System.map" in (s.path or "") for s in steps))
 f.close()
 
 f = Fixture()
@@ -222,13 +237,9 @@ BOTH = ["kernel/x86/microcode/AuthenticAMD.bin",
 
 
 def with_initramfs(blob, kernel=K):
-    """A fixture whose installed initramfs is exactly these bytes."""
+    """A fixture whose installed startup image is exactly these bytes."""
     f = Fixture(kernel)
-    for root in (os.path.join(f.src, "boot", B.ESP_SUBDIR),
-                 os.path.join(f.target, "boot", B.ESP_SUBDIR)):
-        os.makedirs(root, exist_ok=True)
-        with open(os.path.join(root, f"initramfs-{kernel}.img"), "wb") as fh:
-            fh.write(blob)
+    f.image(blob)
     return f
 
 
@@ -236,15 +247,15 @@ if not HAVE_CPIO:
     print("  SKIP  cpio is not installed, so the encoder control cannot run")
 else:
     f = with_initramfs(early_image(BOTH))
-    names = B.early_cpio_names(
-        B.source_files(K, f.src)["initramfs"])
+    names = B.early_cpio_names(f.image(early_image(BOTH)))
     check("the parser finds both blobs in an archive GNU cpio wrote",
           set(BOTH) <= set(names), str(names))
     check("and stops at the compressed image instead of reading into it",
           not any("compressed" in n for n in names), str(names))
+    img = f.tpath(f"boot/athenadria/{B.initramfs_name(K)}")
     check("microcode_vendors names both vendors",
-          B.microcode_vendors(K, f.src) == ["AuthenticAMD", "GenuineIntel"],
-          str(B.microcode_vendors(K, f.src)))
+          B.microcode_vendors(img) == ["AuthenticAMD", "GenuineIntel"],
+          str(B.microcode_vendors(img)))
 
     # THE CONTROL. A gate that only ever complains would pass its own test by
     # doing nothing, so the good image has to come back silent.
@@ -277,28 +288,24 @@ else:
     check("an early cpio with no microcode is reported as none at all",
           len(notes) == 1 and "no CPU microcode at all" in notes[0],
           str(notes))
-    check("and the advisory says where to look",
-          "early_microcode" in notes[0], str(notes))
+    check("and the advisory says how to make it again",
+          "ALL_MICROCODE=1 vesta-initramfs" in notes[0], str(notes))
     f.close()
 
-# No early archive: the fixture's initramfs is plain text, which is what a
-# dracut image built with early_microcode off looks like to the parser.
+# No early archive: the image is plain bytes, which is what an image made
+# with no microcode at all looks like to the parser.
 f = Fixture()
+img = f.image()
 check("an image with no early archive reads as zero names, not as an error",
-      B.early_cpio_names(B.source_files(K, f.src)["initramfs"]) == [])
+      B.early_cpio_names(img) == [])
 check("no microcode vendors either",
-      B.microcode_vendors(K, f.src) == [])
+      B.microcode_vendors(img) == [])
 f.close()
 
 check("a missing file is unknown (None), not an empty answer",
       B.early_cpio_names("/nonexistent/initramfs.img") is None)
 
 f = Fixture()
-os.unlink(os.path.join(f.target, "boot", B.ESP_SUBDIR,
-                       f"initramfs-{K}.img")
-          if os.path.exists(os.path.join(f.target, "boot", B.ESP_SUBDIR,
-                                         f"initramfs-{K}.img"))
-          else os.path.join(f.src, f"boot/athenadria/initramfs-{K}.img"))
 check("an unreadable target initramfs invents no advisory: verify() is "
       "already the thing that says it is missing",
       B.advise(f.target, K) == [], str(B.advise(f.target, K)))
@@ -309,21 +316,34 @@ print("\nthe plan")
 f = Fixture()
 steps, conf = B.plan(f.target, K, f.src)
 kinds = [s.kind for s in steps]
-check("it copies four files, one tree, runs two commands and writes one file",
-      kinds.count("copy") == 4 and kinds.count("tree") == 1
+check("it copies five files, one tree, runs two commands and writes one file",
+      kinds.count("copy") == 5 and kinds.count("tree") == 1
       and kinds.count("run") == 2 and kinds.count("write") == 1, str(kinds))
 runs = [s.argv for s in steps if s.kind == "run"]
-gi = [a for a in runs if a[0] == "grub-install"][0]
-check("--removable, so the firmware finds it with no boot variable",
-      "--removable" in gi, str(gi))
-check("--no-nvram, so this machine's firmware is left alone",
-      "--no-nvram" in gi, str(gi))
-check("the EFI directory is the target's ESP",
-      f"--efi-directory={os.path.join(f.target, 'boot')}" in gi, str(gi))
-check("the boot directory is the ESP too, so grub.cfg lands beside the EFI",
-      f"--boot-directory={os.path.join(f.target, 'boot')}" in gi, str(gi))
-check("the bootloader is called Athenadria",
-      "--bootloader-id=Athenadria" in gi, str(gi))
+check("nothing runs grub-install, dracut or efibootmgr",
+      not any(any(w in " ".join(a) for w in ("grub", "dracut", "efibootmgr"))
+              for a in runs), str(runs))
+vi = [a for a in runs if any(w.endswith("vesta-initramfs") for w in a)][0]
+check("the startup image is made by vesta-initramfs",
+      any(w.endswith("usr/local/sbin/vesta-initramfs") for w in vi), str(vi))
+check("with both CPU vendors' microcode (ALL_MICROCODE=1)",
+      "ALL_MICROCODE=1" in vi, str(vi))
+check("generic: not from the drivers under this machine's root",
+      "--no-detect" in vi, str(vi))
+check("for the kernel being installed", vi[vi.index("-k") + 1] == K, str(vi))
+check("onto the target's ESP, as initramfs-K-vesta.img",
+      vi[vi.index("-o") + 1] == os.path.join(f.target, "boot", "athenadria",
+                                             f"initramfs-{K}-vesta.img"), str(vi))
+mods = vi[vi.index("-m") + 1].split()
+check("carrying NVMe, SATA, USB storage and Intel VMD (laptops) drivers",
+      all(m in mods for m in ("nvme", "ahci", "usb_storage", "vmd")), str(mods))
+copies = {s.path: s.source for s in steps if s.kind == "copy"}
+removable = os.path.join(f.target, "boot", "EFI", "BOOT", "BOOTX64.EFI")
+check("Victoria goes to EFI/BOOT/BOOTX64.EFI, found with no boot variable",
+      copies.get(removable, "").endswith("usr/local/lib/victoria/victoria.efi"),
+      str(copies))
+check("and to EFI/athenadria/victoria.efi, where victoria-install keeps it",
+      os.path.join(f.target, "boot", "EFI", "athenadria", "victoria.efi") in copies)
 dm = [a for a in runs if a[0] == "depmod"][0]
 check("depmod runs against the target, not the running system",
       "-b" in dm and f.target in dm, str(dm))
@@ -343,7 +363,7 @@ steps, _ = B.plan(f.target, K, f.src)
 said = []
 done = B.execute(steps, dry_run=True, say=said.append)
 check("a dry run runs nothing", done == 0)
-check("it says what it would do", any("grub-install" in s for s in said))
+check("it says what it would do", any("vesta-initramfs" in s for s in said))
 check("and copies no kernel",
       not os.path.exists(f.tpath(f"boot/athenadria/vmlinuz-{K}.efi")))
 f.close()
@@ -351,39 +371,37 @@ f.close()
 print("\nexecute, with the two commands left out")
 f = Fixture()
 steps, _ = B.plan(f.target, K, f.src)
-# grub-install needs a real ESP and depmod a real kernel, so this runs the
-# file steps and checks them; the commands have their argv tested above.
+# vesta-initramfs and depmod need a real kernel, so this runs the file
+# steps and checks them; the commands have their argv tested above.
 file_steps = [s for s in steps if s.kind != "run"]
 done = B.execute(file_steps, dry_run=False)
 check("every file step ran", done == len(file_steps))
 check("the kernel is on the ESP",
       os.path.getsize(f.tpath(f"boot/athenadria/vmlinuz-{K}.efi")) > 0)
-check("the initramfs is on the ESP",
-      os.path.getsize(f.tpath(f"boot/athenadria/initramfs-{K}.img")) > 0)
+check("Victoria is at the removable path, byte for byte",
+      open(f.tpath("boot/EFI/BOOT/BOOTX64.EFI")).read() == "MZ VICTORIA" * 100)
 check("the module tree came over",
       os.path.exists(f.tpath(f"usr/lib/modules/{K}/modules.dep")))
 check("the NVIDIA module came with it",
       os.path.exists(f.tpath(
           f"usr/lib/modules/{K}/kernel/drivers/video/nvidia.ko")))
-check("grub.cfg was written",
-      CMDLINE in open(f.tpath("boot/grub/grub.cfg")).read())
+check("victoria.conf was written, with the cmdline",
+      CMDLINE in open(f.tpath("boot/athenadria/victoria.conf")).read())
 check("running it again is not an error",
       B.execute(file_steps, dry_run=False) == len(file_steps))
 f.close()
 
 # ----------------------------------------------------------------- verify --
-print("\nverify catches every way to reach GRUB and stop")
+print("\nverify catches every way to stop at the firmware or at Victoria")
 f = Fixture()
 steps, _ = B.plan(f.target, K, f.src)
 B.execute([s for s in steps if s.kind != "run"], dry_run=False)
 f.fstab()
-os.makedirs(f.tpath("boot/EFI/BOOT"), exist_ok=True)
-with open(f.tpath("boot/EFI/BOOT/BOOTX64.EFI"), "w") as fh:
-    fh.write("EFI")
+f.image()
 check("a complete target reports no problems", B.verify(f.target, K) == [],
       str(B.verify(f.target, K)))
 
-os.unlink(f.tpath(f"boot/athenadria/initramfs-{K}.img"))
+os.unlink(f.tpath(f"boot/athenadria/{B.initramfs_name(K)}"))
 probs = B.verify(f.target, K)
 check("a missing initramfs is caught",
       any("initramfs" in p for p in probs), str(probs))
@@ -395,6 +413,8 @@ f = Fixture()
 steps, _ = B.plan(f.target, K, f.src)
 B.execute([s for s in steps if s.kind != "run"], dry_run=False)
 f.fstab()
+f.image()
+os.unlink(f.tpath("boot/EFI/BOOT/BOOTX64.EFI"))
 probs = B.verify(f.target, K)
 check("a missing BOOTX64.EFI is caught",
       any("BOOTX64" in p for p in probs), str(probs))
@@ -405,8 +425,7 @@ f.conf("root=UUID=somethingelse rootflags=subvol=@ rd.luks.uuid=x")
 steps, _ = B.plan(f.target, K, f.src)
 B.execute([s for s in steps if s.kind != "run"], dry_run=False)
 f.fstab(root_uuid=ROOT)        # fstab says one thing, the cmdline another
-os.makedirs(f.tpath("boot/EFI/BOOT"), exist_ok=True)
-open(f.tpath("boot/EFI/BOOT/BOOTX64.EFI"), "w").write("EFI")
+f.image()
 probs = B.verify(f.target, K)
 check("a bootloader that disagrees with fstab about root is caught",
       any("disagree" in p for p in probs), str(probs))
@@ -417,8 +436,7 @@ f.conf("rd.luks.uuid=x rd.lvm.vg=y root=UUID=" + ROOT + " rw")   # no rootflags
 steps, _ = B.plan(f.target, K, f.src)
 B.execute([s for s in steps if s.kind != "run"], dry_run=False)
 f.fstab()
-os.makedirs(f.tpath("boot/EFI/BOOT"), exist_ok=True)
-open(f.tpath("boot/EFI/BOOT/BOOTX64.EFI"), "w").write("EFI")
+f.image()
 probs = B.verify(f.target, K)
 check("a missing rootflags=subvol=@ is caught",
       any("rootflags" in p for p in probs), str(probs))
@@ -431,8 +449,7 @@ f.conf("root=UUID=" + ROOT + " rootflags=subvol=@ rw")           # no rd.luks
 steps, _ = B.plan(f.target, K, f.src)
 B.execute([s for s in steps if s.kind != "run"], dry_run=False)
 f.fstab()
-os.makedirs(f.tpath("boot/EFI/BOOT"), exist_ok=True)
-open(f.tpath("boot/EFI/BOOT/BOOTX64.EFI"), "w").write("EFI")
+f.image()
 probs = B.verify(f.target, K)
 check("a missing rd.luks.uuid is caught",
       any("rd.luks.uuid" in p for p in probs), str(probs))
@@ -443,16 +460,13 @@ f = Fixture()
 steps, _ = B.plan(f.target, K, f.src)
 B.execute([s for s in steps if s.kind != "run"], dry_run=False)
 f.fstab()
-os.makedirs(f.tpath("boot/EFI/BOOT"), exist_ok=True)
-open(f.tpath("boot/EFI/BOOT/BOOTX64.EFI"), "w").write("EFI")
-cfgp = f.tpath("boot/grub/grub.cfg")
+f.image()
+cfgp = f.tpath("boot/athenadria/victoria.conf")
 with open(cfgp, "a") as fh:
-    fh.write('\nmenuentry "Athenadria (7.2.8-pm2)" {\n    linux /x\n}\n')
+    fh.write("entry Athenadria (7.2.8-pm2)\nlinux \\athenadria\\x.efi\n")
 probs = B.verify(f.target, K)
-check("a second boot entry is caught",
-      any("exactly one boot entry" in p for p in probs), str(probs))
-check("the firmware entry is not counted as a boot entry",
-      not any("firmware" in p.lower() for p in probs), str(probs))
+check("a second entry is caught",
+      any("exactly one entry" in p for p in probs), str(probs))
 f.close()
 
 # ----------------------------------------------------------------- target --
