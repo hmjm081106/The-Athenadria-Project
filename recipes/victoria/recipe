@@ -1,0 +1,30 @@
+name=victoria
+version=0.3
+release=1
+summary="Victoria - the Athenadria bootloader (UEFI), in Aegis"
+homepage=https://athenadria.local
+license="All Rights Reserved"
+
+# One of Athenadria's own tools: it installs into /usr/local.
+options=(local)
+
+# The source travels with the recipe (the athenadria-shell / leaena pattern).
+_src=/var/lib/minerva/recipes/victoria/src
+
+# A UEFI application, written in Aegis (aegis build --uefi; aegis 0.6).
+# It starts Athenadakernel, or Linux through its EFI stub (Athenadria's
+# kernel, with the Vesta startup image).
+build() {
+    rm -rf work && cp -r "$_src" work
+    cd work && /usr/local/bin/aegis build --uefi victoria.aeg
+}
+
+stage() {
+    # The package never writes to the EFI partition (FAT: no owners, no
+    # modes): victoria-install copies Victoria there, as grub-install does.
+    install -Dm644 work/victoria.efi "$STAGE/usr/local/lib/victoria/victoria.efi"
+    install -Dm755 work/victoria-install "$STAGE/usr/local/sbin/victoria-install"
+    # The tests (QEMU with UEFI firmware; nothing on the machine is touched)
+    install -Dm755 work/tests/boot_test.sh "$STAGE/usr/local/share/victoria/tests/boot_test.sh"
+    install -Dm755 work/tests/linux_test.sh "$STAGE/usr/local/share/victoria/tests/linux_test.sh"
+}

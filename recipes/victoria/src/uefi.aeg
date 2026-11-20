@@ -1,0 +1,203 @@
+-- The parts of the UEFI interface Victoria uses. Translated from
+-- uefi.ad[sb]. UEFI tables are arrays of function addresses; a function
+-- is called with Unchecked_Firmware_Call (the Microsoft calling
+-- convention UEFI uses). Firmware memory is mapped to itself, so a
+-- physical address is also an address Victoria can use.
+--
+-- Text output needs nothing here: Put and Print go to the firmware's
+-- console in a program built with aegis build --uefi.
+package Uefi is
+
+   -- A status: negative (the top bit set) means it failed.
+   function Failed (S : Integer) return Boolean is
+   begin
+      return S < 0;
+   end Failed;
+
+   type Guid is array (0 .. 15) of U8;
+
+   -- "5B1B31A1-9562-11D2-8E3F-00A0C969723B" as the 16 bytes UEFI wants:
+   -- the first three groups little-endian, the last two as written.
+   procedure Make_Guid (Spelling : Text; G : in out Guid) is
+      Order : constant Text := "3210" & "54" & "76" & "89" & "ABCDEF";
+      Digit : Integer;
+      N     : Integer := 0;            -- hex digits seen
+      Spot  : Integer;
+      C     : Character;
+   begin
+      for I in 1 .. Length (Spelling) loop
+         C := Spelling (I);
+         if C /= '-' then
+            if C >= '0' and then C <= '9' then
+               Digit := Integer (C) - Integer ('0');
+            else
+               Digit := Integer (C) - Integer ('A') + 10;
+            end if;
+            -- byte N / 2 of the spelling goes to byte Order (N / 2 + 1)
+            C := Order (N / 2 + 1);
+            if C >= '0' and then C <= '9' then
+               Spot := Integer (C) - Integer ('0');
+            else
+               Spot := Integer (C) - Integer ('A') + 10;
+            end if;
+            if N mod 2 = 0 then
+               G (Spot) := U8 (Digit * 16);
+            else
+               G (Spot) := U8 (Integer (G (Spot)) + Digit);
+            end if;
+            N := N + 1;
+         end if;
+      end loop;
+   end Make_Guid;
+
+   function Peek (At_Addr : Integer) return Integer is
+   begin
+      return Unchecked_Peek_64 (Address (At_Addr));
+   end Peek;
+
+   function Peek32 (At_Addr : Integer) return Integer is
+      A : constant Address := Address (At_Addr);
+   begin
+      return Unchecked_Peek_8 (A) + 256 * Unchecked_Peek_8 (A + 1)
+        + 65_536 * Unchecked_Peek_8 (A + 2) + 16_777_216 * Unchecked_Peek_8 (A + 3);
+   end Peek32;
+
+   function Peek16 (At_Addr : Integer) return Integer is
+   begin
+      return Unchecked_Peek_8 (Address (At_Addr)) + 256 * Unchecked_Peek_8 (Address (At_Addr + 1));
+   end Peek16;
+
+   procedure Poke32 (At_Addr, V : Integer) is
+      A : constant Address := Address (At_Addr);
+   begin
+      Unchecked_Poke_8 (A, V mod 256);
+      Unchecked_Poke_8 (A + 1, (V / 256) mod 256);
+      Unchecked_Poke_8 (A + 2, (V / 65_536) mod 256);
+      Unchecked_Poke_8 (A + 3, (V / 16_777_216) mod 256);
+   end Poke32;
+
+   procedure Poke64 (At_Addr, V : Integer) is
+   begin
+      Unchecked_Poke_64 (Address (At_Addr), V);
+   end Poke64;
+
+   -- The function at byte Offset of a table.
+   function Fn (Table, Offset : Integer) return Integer is
+   begin
+      return Peek (Table + Offset);
+   end Fn;
+
+   -- The system table and what hangs off it (set by Initialize).
+   Image_Handle, System_Table, Boot_Services, Con_Out, Con_In : Integer;
+
+   procedure Initialize is
+   begin
+      Image_Handle := Integer (Firmware_Image);
+      System_Table := Integer (Firmware_Table);
+      Con_In := Peek (System_Table + 48);
+      Con_Out := Peek (System_Table + 64);
+      Boot_Services := Peek (System_Table + 96);
+   end Initialize;
+
+   -- Boot services, by byte offset in the boot services table.
+   BS_Allocate_Pages     : constant Integer := 24 + 8 * 2;
+   BS_Get_Memory_Map     : constant Integer := 24 + 8 * 4;
+   BS_Allocate_Pool      : constant Integer := 24 + 8 * 5;
+   BS_Handle_Protocol    : constant Integer := 24 + 8 * 16;
+   BS_Load_Image         : constant Integer := 24 + 8 * 22;
+   BS_Start_Image        : constant Integer := 24 + 8 * 23;
+   BS_Exit_Boot_Services : constant Integer := 24 + 8 * 26;
+   BS_Stall              : constant Integer := 24 + 8 * 28;
+   BS_Set_Watchdog       : constant Integer := 24 + 8 * 29;
+   BS_Locate_Protocol    : constant Integer := 24 + 8 * 37;
+
+   -- Somewhere for the firmware to put an answer.
+   type Cells is array (0 .. 3) of Integer;
+   Answer : Cells;
+
+   function Answer_At return Integer is
+   begin
+      return Integer (Unchecked_Address (Answer));
+   end Answer_At;
+
+   procedure Clear_Screen is
+   begin
+      Unchecked_Firmware_Call (Fn (Con_Out, 48), Con_Out);
+   end Clear_Screen;
+
+   -- foreground + background * 16
+   procedure Set_Colour (Attr : Integer) is
+   begin
+      Unchecked_Firmware_Call (Fn (Con_Out, 40), Con_Out, Attr);
+   end Set_Colour;
+
+   procedure Set_Cursor (Col, Row : Integer) is
+   begin
+      Unchecked_Firmware_Call (Fn (Con_Out, 56), Con_Out, Col, Row);
+   end Set_Cursor;
+
+   -- A key, if one was pressed: Scan (1 up, 2 down, 23 Esc ...) and Char.
+   procedure Read_Key (Got : in out Boolean; Scan, Char : in out Integer) is
+   begin
+      Answer (0) := 0;
+      Got := not Failed (Unchecked_Firmware_Call (Fn (Con_In, 8), Con_In, Answer_At));
+      Scan := Peek16 (Answer_At);
+      Char := Peek16 (Answer_At + 2);
+   end Read_Key;
+
+   procedure Stall (Microseconds : Integer) is
+   begin
+      Unchecked_Firmware_Call (Fn (Boot_Services, BS_Stall), Microseconds);
+   end Stall;
+
+   -- Memory from the firmware (0 on failure). Pool memory is anywhere;
+   -- pages can be asked for at an exact address or below a limit.
+   function Allocate_Pool (Size : Integer) return Integer is
+   begin
+      -- EfiLoaderData (2)
+      if Failed (Unchecked_Firmware_Call (Fn (Boot_Services, BS_Allocate_Pool), 2, Size, Answer_At)) then
+         return 0;
+      end if;
+      return Answer (0);
+   end Allocate_Pool;
+
+   function Allocate_At (Phys, Pages : Integer) return Boolean is
+   begin
+      Answer (0) := Phys;
+      -- AllocateAddress (2), EfiLoaderData (2)
+      return not Failed (Unchecked_Firmware_Call (Fn (Boot_Services, BS_Allocate_Pages),
+                                                  2, 2, Pages, Answer_At));
+   end Allocate_At;
+
+   function Allocate_Below (Limit, Pages : Integer) return Integer is
+   begin
+      Answer (0) := Limit;
+      -- AllocateMaxAddress (1), EfiLoaderData (2)
+      if Failed (Unchecked_Firmware_Call (Fn (Boot_Services, BS_Allocate_Pages),
+                                          1, 2, Pages, Answer_At)) then
+         return 0;
+      end if;
+      return Answer (0);
+   end Allocate_Below;
+
+   -- A protocol of Handle, or 0 if it has none.
+   function Protocol (Handle : Integer; G : Guid) return Integer is
+   begin
+      if Failed (Unchecked_Firmware_Call (Fn (Boot_Services, BS_Handle_Protocol), Handle,
+                                          Unchecked_Address (G), Answer_At)) then
+         return 0;
+      end if;
+      return Answer (0);
+   end Protocol;
+
+   -- The first instance of a protocol, or 0 if there is none.
+   function Locate (G : Guid) return Integer is
+   begin
+      if Failed (Unchecked_Firmware_Call (Fn (Boot_Services, BS_Locate_Protocol),
+                                          Unchecked_Address (G), 0, Answer_At)) then
+         return 0;
+      end if;
+      return Answer (0);
+   end Locate;
+
+end Uefi;

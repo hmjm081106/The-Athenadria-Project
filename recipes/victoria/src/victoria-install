@@ -1,0 +1,65 @@
+#!/bin/bash
+# victoria-install: put Victoria (from the victoria package) on the EFI
+# partition, as \EFI\athenadria\victoria.efi. Its menu,
+# \athenadria\victoria.conf, is the machine's own and is never changed;
+# if there is none, one is written for the newest kernel that has a
+# Vesta startup image, with this boot's kernel options.
+#   --register   also give the firmware a "Victoria" entry (if it has none),
+#                after any USB entries and before the rest
+#   --esp DIR    where the EFI partition is mounted (default /boot)
+set -euo pipefail
+esp=/boot; register=0
+src=/usr/local/lib/victoria/victoria.efi
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --esp) esp="$2"; shift 2 ;;
+    --register) register=1; shift ;;
+    *) echo "usage: victoria-install [--register] [--esp DIR]" >&2; exit 2 ;;
+  esac
+done
+[ "$(id -u)" = 0 ] || { echo "victoria-install: run it as root" >&2; exit 1; }
+[ -f "$src" ] || { echo "victoria-install: no $src (is the victoria package installed?)" >&2; exit 1; }
+[ "$(findmnt -n -o FSTYPE --target "$esp")" = vfat ] || { echo "victoria-install: $esp is not the EFI partition (not vfat)" >&2; exit 1; }
+
+dest="$esp/EFI/athenadria/victoria.efi"
+mkdir -p "$esp/EFI/athenadria"
+if cmp -s "$src" "$dest"; then
+  echo "victoria-install: $dest is already this Victoria"
+else
+  cp "$src" "$dest.new" && sync && mv "$dest.new" "$dest" && sync
+  echo "victoria-install: Victoria put in $dest"
+fi
+
+conf="$esp/athenadria/victoria.conf"
+if [ -f "$conf" ]; then
+  echo "victoria-install: keeping the menu $conf"
+else
+  k=""
+  for f in $(ls -1 "$esp"/athenadria/vmlinuz-*.efi 2>/dev/null | sort -V -r); do
+    v="$(basename "$f" .efi)"; v="${v#vmlinuz-}"
+    if [ -f "$esp/athenadria/initramfs-$v-vesta.img" ]; then k="$v"; break; fi
+  done
+  [ -n "$k" ] || { echo "victoria-install: no kernel with a Vesta startup image in $esp/athenadria (make one: vesta-initramfs)" >&2; exit 1; }
+  opts="$(sed -e 's/^BOOT_IMAGE=[^ ]* *//' -e 's/initrd=[^ ]* *//g' /proc/cmdline)"
+  printf 'timeout 3\nentry Athenadria\nlinux \\athenadria\\vmlinuz-%s.efi\ninitrd \\athenadria\\initramfs-%s-vesta.img\noptions %s\n' "$k" "$k" "$opts" > "$conf"
+  sync
+  echo "victoria-install: wrote the menu $conf (kernel $k)"
+fi
+
+if [ $register = 1 ]; then
+  if efibootmgr | grep -q '^Boot[0-9A-F]\{4\}\* Victoria'; then
+    echo "victoria-install: the firmware already has a Victoria entry"
+  else
+    part="$(findmnt -n -o SOURCE --target "$esp")"
+    disk="/dev/$(lsblk -n -o PKNAME "$part")"; num="$(cat /sys/class/block/$(basename "$part")/partition)"
+    order="$(efibootmgr | sed -n 's/^BootOrder: //p')"
+    efibootmgr -c -d "$disk" -p "$num" -L Victoria -l '\EFI\athenadria\victoria.efi' > /dev/null
+    v="$(efibootmgr | sed -n 's/^Boot\([0-9A-F]\{4\}\)\* Victoria.*/\1/p' | head -1)"
+    usb=""; rest=""
+    for b in ${order//,/ }; do
+      if efibootmgr | grep -q "^Boot$b.*USB"; then usb="$usb,$b"; else rest="$rest,$b"; fi
+    done
+    efibootmgr -o "$(echo "${usb#,},$v${rest}" | sed 's/^,//')" > /dev/null
+    echo "victoria-install: the firmware starts Victoria (Boot$v): $(efibootmgr | sed -n 's/^BootOrder: //p')"
+  fi
+fi

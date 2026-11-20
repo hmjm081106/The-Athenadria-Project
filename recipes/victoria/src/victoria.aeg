@@ -1,0 +1,627 @@
+-- Victoria, the Athenadria bootloader: a UEFI application. It shows a
+-- menu (from \athenadria\victoria.conf on the EFI partition, or two
+-- built-in entries), loads Athenadakernel from that partition, hands it
+-- the memory map, the screen (the firmware's framebuffer) and the command
+-- line in the Multiboot layout the kernel already reads, leaves the
+-- firmware and starts the kernel at its 64-bit entry.
+--
+-- It also starts Linux (an entry with "linux"): the kernel is itself a
+-- UEFI program (its EFI stub), so the firmware loads and starts it, with
+-- the command line, and the kernel reads its startup image (initrd=)
+-- from the EFI partition Victoria came from.
+--
+-- Translated from victoria.ad[sb]. Build: aegis build --uefi victoria.aeg
+with Uefi;
+
+Version : constant Text := "0.3";
+
+---------------------------------------------------------------------------
+-- Files on the EFI partition (the one Victoria was loaded from)
+---------------------------------------------------------------------------
+
+Loaded_Image_Guid, File_System_Guid, Gop_Guid : Uefi.Guid;
+
+-- A path in UTF-16, for the firmware.
+type Wide_Path is array (0 .. 511) of U8;
+Path_Buffer : Wide_Path;
+
+-- Read a whole file: its address and size (Data 0 if it cannot be read).
+procedure Read_File (Path : Text; Data, Size : in out Integer) is
+   Image : constant Integer := Uefi.Protocol (Uefi.Image_Handle, Loaded_Image_Guid);
+   Fs    : Integer;
+   Root  : Integer;
+   F     : Integer;
+   Pos   : Integer;
+   N     : Integer;
+   S     : Integer;
+   W     : constant Integer := Integer (Unchecked_Address (Path_Buffer));
+begin
+   Data := 0;
+   Size := 0;
+   if Image = 0 or else Length (Path) > 255 then
+      return;
+   end if;
+   Fs := Uefi.Protocol (Uefi.Peek (Image + 24), File_System_Guid);      -- DeviceHandle
+   if Fs = 0 then
+      return;
+   end if;
+   if Uefi.Failed (Unchecked_Firmware_Call (Uefi.Fn (Fs, 8), Fs, Uefi.Answer_At)) then  -- OpenVolume
+      return;
+   end if;
+   Root := Uefi.Answer (0);
+   for I in 1 .. Length (Path) loop
+      Path_Buffer (2 * (I - 1)) := U8 (Integer (Path (I)));
+      Path_Buffer (2 * (I - 1) + 1) := 0;
+   end loop;
+   Path_Buffer (2 * Length (Path)) := 0;
+   Path_Buffer (2 * Length (Path) + 1) := 0;
+   -- Open (read), then its size: seek to the end and ask where we are.
+   S := Unchecked_Firmware_Call (Uefi.Fn (Root, 8), Root, Uefi.Answer_At, W, 1, 0);
+   F := Uefi.Answer (0);
+   Unchecked_Firmware_Call (Uefi.Fn (Root, 16), Root);                    -- Close the root
+   if Uefi.Failed (S) then
+      return;
+   end if;
+   if Uefi.Failed (Unchecked_Firmware_Call (Uefi.Fn (F, 56), F, -1))      -- SetPosition (end)
+     or else Uefi.Failed (Unchecked_Firmware_Call (Uefi.Fn (F, 48), F, Uefi.Answer_At))  -- GetPosition
+   then
+      Unchecked_Firmware_Call (Uefi.Fn (F, 16), F);
+      return;
+   end if;
+   Pos := Uefi.Answer (0);
+   if Uefi.Failed (Unchecked_Firmware_Call (Uefi.Fn (F, 56), F, 0)) then
+      Unchecked_Firmware_Call (Uefi.Fn (F, 16), F);
+      return;
+   end if;
+   Data := Uefi.Allocate_Pool (Pos + 1);
+   Uefi.Answer (0) := Pos;
+   if Data /= 0
+     and then Uefi.Failed (Unchecked_Firmware_Call (Uefi.Fn (F, 32), F, Uefi.Answer_At, Data))  -- Read
+   then
+      Data := 0;
+   end if;
+   N := Uefi.Answer (0);
+   Unchecked_Firmware_Call (Uefi.Fn (F, 16), F);                          -- Close
+   Size := N;
+end Read_File;
+
+---------------------------------------------------------------------------
+-- The menu
+---------------------------------------------------------------------------
+
+Max_Entries : constant Integer := 8;
+
+type Boot_Entry is record
+   Title, Kernel, Options : Text;
+   Linux  : Boolean;          -- a Linux kernel (EFI stub), not Athenadakernel
+   Initrd : Text;             -- Linux's startup image, if any
+end record;
+type Entry_Array is array (1 .. 8) of Boot_Entry;
+
+Entries : Entry_Array;
+Count   : Natural;
+Timeout : Natural := 3;                       -- seconds
+
+-- Titles and paths longer than 120 characters are cut short, options
+-- longer than 500 (Athenadakernel's command line has 512 bytes).
+function Cut (S : Text) return Text is
+begin
+   if Length (S) > 120 then
+      return S (1 .. 120);
+   end if;
+   return S;
+end Cut;
+
+function Cut_Options (S : Text) return Text is
+begin
+   if Length (S) > 500 then
+      return S (1 .. 500);
+   end if;
+   return S;
+end Cut_Options;
+
+procedure Add (Title, Kernel, Options : Text) is
+begin
+   if Count < Max_Entries then
+      Count := Count + 1;
+      Entries (Count).Title := Cut (Title);
+      Entries (Count).Kernel := Cut (Kernel);
+      Entries (Count).Options := Cut_Options (Options);
+      Entries (Count).Linux := False;
+      Entries (Count).Initrd := "";
+   end if;
+end Add;
+
+Default_Kernel : constant Text := "\athenadria\kernel.bin";
+
+-- One line of the configuration.
+procedure Config_Line (L : Text) is
+   Sp    : Natural := 0;
+   Key   : Text;
+   Value : Text;
+begin
+   for K in 1 .. Length (L) loop
+      if L (K) = ' ' then
+         Sp := K;
+         exit;
+      end if;
+   end loop;
+   if Length (L) = 0 or else L (1) = '#' then
+      return;
+   end if;
+   if Sp = 0 then
+      Key := L;
+   else
+      Key := L (1 .. Sp - 1);
+      Value := L (Sp + 1 .. Length (L));
+   end if;
+   if Key = "entry" then
+      Add (Value, Default_Kernel, "");
+   elsif Key = "kernel" and then Count > 0 then
+      Entries (Count).Kernel := Cut (Value);
+   elsif Key = "linux" and then Count > 0 then
+      Entries (Count).Kernel := Cut (Value);
+      Entries (Count).Linux := True;
+   elsif Key = "initrd" and then Count > 0 then
+      Entries (Count).Initrd := Cut (Value);
+   elsif Key = "options" and then Count > 0 then
+      Entries (Count).Options := Cut_Options (Value);
+   elsif Key = "timeout" then
+      Timeout := 0;
+      for I in 1 .. Length (Value) loop
+         if Value (I) >= '0' and then Value (I) <= '9' then
+            Timeout := Timeout * 10 + Integer (Value (I)) - Integer ('0');
+         end if;
+      end loop;
+   end if;
+end Config_Line;
+
+-- \athenadria\victoria.conf, if there is one:
+--    timeout 3
+--    entry Athenadakernel
+--    kernel \athenadria\kernel.bin
+--    options serial
+--    entry Athenadria (Linux)
+--    linux \athenadria\vmlinuz.efi
+--    initrd \athenadria\initramfs.img
+--    options root=UUID=... rw
+-- ("entry" starts an entry; the other words belong to the last one.)
+procedure Load_Config is
+   Data, Size : Integer;
+   Line       : Text;
+   C          : Character;
+begin
+   Read_File ("\athenadria\victoria.conf", Data, Size);
+   if Data /= 0 and then Size > 0 and then Size < 65_536 then
+      for I in 0 .. Size - 1 loop
+         C := Character (Unchecked_Peek_8 (Address (Data + I)));
+         if C = Character (10) then
+            if Length (Line) > 0 and then Line (Length (Line)) = Character (13) then
+               Line := Line (1 .. Length (Line) - 1);
+            end if;
+            Config_Line (Line);
+            Line := "";
+         else
+            Line := Line & C;
+         end if;
+      end loop;
+      if Length (Line) > 0 then
+         if Line (Length (Line)) = Character (13) then
+            Line := Line (1 .. Length (Line) - 1);
+         end if;
+         Config_Line (Line);
+      end if;
+   end if;
+   if Count = 0 then
+      Add ("Athenadria", Default_Kernel, "");
+      Add ("Athenadria (rescue: the kernel shell)", Default_Kernel, "kernelshell");
+   end if;
+end Load_Config;
+
+Chosen  : Positive := 1;
+Waiting : Boolean;
+Tenths  : Natural;
+
+procedure Draw is
+begin
+   Uefi.Set_Cursor (0, 2);
+   for I in 1 .. Count loop
+      if I = Chosen then
+         Uefi.Set_Colour (16#0E# + 16#10#);          -- yellow on blue
+         Put ("  > ");
+      else
+         Uefi.Set_Colour (16#07#);
+         Put ("    ");
+      end if;
+      Put (Entries (I).Title);
+      Uefi.Set_Colour (16#07#);
+      Print ("    ");
+   end loop;
+   Print ("");
+   if Waiting then
+      Print ("  Starting in ", Image ((Tenths + 9) / 10),
+             " s.  Up/Down to choose, Enter to start.   ");
+   else
+      Print ("  Up/Down to choose, Enter to start.                    ");
+   end if;
+end Draw;
+
+-- Show the menu; the chosen entry (the first after Timeout seconds
+-- without a key).
+function Choose return Positive is
+   Got        : Boolean;
+   Scan, Ch   : Integer;
+begin
+   Chosen := 1;
+   Waiting := True;
+   Tenths := Timeout * 10;
+   Uefi.Clear_Screen;
+   Uefi.Set_Colour (16#0F#);
+   Print ("Victoria - the Athenadria bootloader");
+   Uefi.Set_Colour (16#07#);
+   if Timeout = 0 then
+      return 1;
+   end if;
+   Draw;
+   loop
+      Uefi.Read_Key (Got, Scan, Ch);
+      if Got then
+         Waiting := False;
+         if Scan = 1 and then Chosen > 1 then
+            Chosen := Chosen - 1;
+         elsif Scan = 2 and then Chosen < Count then
+            Chosen := Chosen + 1;
+         elsif Ch = 13 then
+            return Chosen;
+         elsif Ch >= Integer ('1') and then Ch <= Integer ('9')
+           and then Ch - Integer ('0') <= Count
+         then
+            return Ch - Integer ('0');
+         end if;
+         Draw;
+      elsif Waiting then
+         Uefi.Stall (100_000);
+         if Tenths = 0 then
+            return Chosen;
+         end if;
+         Tenths := Tenths - 1;
+         if Tenths mod 10 = 0 then
+            Draw;
+         end if;
+      else
+         Uefi.Stall (20_000);
+      end if;
+   end loop;
+end Choose;
+
+---------------------------------------------------------------------------
+-- Booting
+---------------------------------------------------------------------------
+
+procedure Give_Up (Why : Text) is
+begin
+   Uefi.Set_Colour (16#0C#);
+   Print ("Victoria: ", Why);
+   loop
+      Uefi.Stall (1_000_000);
+   end loop;
+end Give_Up;
+
+function Max (A, B : Integer) return Integer is
+begin
+   if A > B then
+      return A;
+   end if;
+   return B;
+end Max;
+
+-- What the kernel is told about the screen.
+Fb_Base, Fb_W, Fb_H, Fb_Pitch : Integer;
+Fb_Format : Integer := 9;
+
+-- The screen: the firmware's graphics output, as a framebuffer. The
+-- largest mode (a real screen's own resolution, usually), up to
+-- 3840 x 2160, with 32-bit pixels.
+procedure Find_Screen is
+   Gop       : constant Integer := Uefi.Locate (Gop_Guid);
+   Max_Mode  : Integer;
+   Best      : Integer := -1;
+   Best_Area : Integer := 0;
+   Info      : Integer;
+   W, H, F   : Integer;
+   Mode      : Integer;
+   St        : Integer;
+begin
+   if Gop = 0 then
+      return;
+   end if;
+   Max_Mode := Uefi.Peek32 (Uefi.Peek (Gop + 24));
+   for M in 0 .. Max_Mode - 1 loop
+      Uefi.Answer (1) := 0;
+      St := Unchecked_Firmware_Call (Uefi.Fn (Gop, 0), Gop, M, Uefi.Answer_At,
+                                     Uefi.Answer_At + 8);         -- QueryMode
+      Info := Uefi.Answer (1);
+      if not Uefi.Failed (St) and then Info /= 0 then
+         W := Uefi.Peek32 (Info + 4);
+         H := Uefi.Peek32 (Info + 8);
+         F := Uefi.Peek32 (Info + 12);
+         if F <= 1 and then W <= 3840 and then H <= 2160 and then W * H > Best_Area then
+            Best := M;
+            Best_Area := W * H;
+         end if;
+      end if;
+   end loop;
+   if Best /= -1 and then Best /= Uefi.Peek32 (Uefi.Peek (Gop + 24) + 4) then
+      Unchecked_Firmware_Call (Uefi.Fn (Gop, 8), Gop, Best);       -- SetMode
+   end if;
+   Mode := Uefi.Peek (Gop + 24);
+   Info := Uefi.Peek (Mode + 8);
+   Fb_Base := Uefi.Peek (Mode + 24);
+   Fb_W := Uefi.Peek32 (Info + 4);
+   Fb_H := Uefi.Peek32 (Info + 8);
+   Fb_Format := Uefi.Peek32 (Info + 12);
+   Fb_Pitch := Uefi.Peek32 (Info + 32) * 4;
+end Find_Screen;
+
+Map_Cap : constant Integer := 64 * 1024;
+
+-- The Multiboot memory map from the firmware's, at Mmap_Addr: its
+-- length in bytes. Top becomes the end of usable memory below 4 GiB.
+-- Usable once the firmware is gone: conventional memory and boot
+-- services code/data. Victoria's own memory (loader code/data: the
+-- kernel, the information block) is kept.
+procedure Convert_Map (Map_Buf, Map_Size, Desc_Size, Mmap_Addr : Integer;
+                       Mmap_Length, Top : in out Integer) is
+   N       : Integer := 0;           -- entries written
+   D       : Integer;
+   Kind    : Integer;
+   Start   : Integer;
+   Len     : Integer;
+   Mb      : Integer;
+   P       : Integer;
+   Merged  : Boolean;
+begin
+   Top := 16#10_0000#;
+   for I in 0 .. Map_Size / Desc_Size - 1 loop
+      D := Map_Buf + I * Desc_Size;
+      Kind := Uefi.Peek32 (D);
+      Start := Uefi.Peek (D + 8);
+      Len := Uefi.Peek (D + 24) * 4096;
+      case Kind is
+         when 3 | 4 | 7 => Mb := 1;
+         when 9 => Mb := 3;                          -- ACPI reclaimable
+         when 10 => Mb := 4;                         -- ACPI NVS
+         when 8 => Mb := 5;                          -- bad memory
+         when others => Mb := 2;
+      end case;
+      Merged := False;
+      if N > 0 then
+         P := Mmap_Addr + (N - 1) * 24;
+         if Uefi.Peek32 (P + 20) = Mb
+           and then Uefi.Peek (P + 4) + Uefi.Peek (P + 12) = Start
+         then
+            Uefi.Poke64 (P + 12, Uefi.Peek (P + 12) + Len);      -- merge
+            Merged := True;
+         end if;
+      end if;
+      if not Merged and then N < (Map_Cap - 1024) / 24 then
+         P := Mmap_Addr + N * 24;
+         Uefi.Poke32 (P, 20);
+         Uefi.Poke64 (P + 4, Start);
+         Uefi.Poke64 (P + 12, Len);
+         Uefi.Poke32 (P + 20, Mb);
+         N := N + 1;
+      end if;
+      if Mb = 1 and then Start + Len <= 16#1_0000_0000# then
+         Top := Max (Top, Start + Len);
+      end if;
+   end loop;
+   Mmap_Length := N * 24;
+end Convert_Map;
+
+-- Multiboot information (the subset Athenadakernel reads), at Info.
+procedure Fill_Info (Info, Top, Cmd_Addr, Mmap_Addr, Mmap_Length : Integer) is
+   Flags : Integer := 1 + 4 + 16#40#;
+begin
+   for I in 0 .. 127 loop
+      Unchecked_Poke_8 (Address (Info + I), 0);
+   end loop;
+   if Fb_Format <= 1 then
+      Flags := Flags + 16#1000#;
+   end if;
+   Uefi.Poke32 (Info, Flags);
+   Uefi.Poke32 (Info + 4, 640);                            -- Mem_Lower
+   Uefi.Poke32 (Info + 8, (Top - 16#10_0000#) / 1024);     -- Mem_Upper
+   Uefi.Poke32 (Info + 16, Cmd_Addr);                      -- Cmdline
+   Uefi.Poke32 (Info + 44, Mmap_Length);
+   Uefi.Poke32 (Info + 48, Mmap_Addr);
+   Uefi.Poke64 (Info + 88, Fb_Base);
+   Uefi.Poke32 (Info + 96, Fb_Pitch);
+   Uefi.Poke32 (Info + 100, Fb_W);
+   Uefi.Poke32 (Info + 104, Fb_H);
+   Unchecked_Poke_8 (Address (Info + 108), 32);            -- bits per pixel
+   Unchecked_Poke_8 (Address (Info + 109), 1);             -- RGB
+   -- red/green/blue field positions and sizes
+   if Fb_Format = 0 then
+      Unchecked_Poke_8 (Address (Info + 110), 0);
+      Unchecked_Poke_8 (Address (Info + 114), 16);
+   else
+      Unchecked_Poke_8 (Address (Info + 110), 16);
+      Unchecked_Poke_8 (Address (Info + 114), 0);
+   end if;
+   Unchecked_Poke_8 (Address (Info + 111), 8);
+   Unchecked_Poke_8 (Address (Info + 112), 8);
+   Unchecked_Poke_8 (Address (Info + 113), 8);
+   Unchecked_Poke_8 (Address (Info + 115), 8);
+end Fill_Info;
+
+procedure Boot (E : Boot_Entry) is
+   Data, Size  : Integer;
+   Header_Off  : Integer := -1;
+   Kernel_Entry : Integer := 0;
+   Scan_End    : Integer;
+   Off         : Integer := 0;
+   Header_Addr, Load_Addr, Load_End, Bss_End, File_Off, Pages : Integer;
+   Block, Map_Buf, Info_Addr, Cmd_Addr, Mmap_Addr : Integer;
+   Map_Size, Key, Desc_Size, Mmap_Length, Top : Integer;
+   S           : Integer;
+begin
+   Uefi.Clear_Screen;
+   Print ("Victoria: starting ", E.Title);
+   Read_File (E.Kernel, Data, Size);
+   if Data = 0 then
+      Give_Up ("cannot read " & E.Kernel);
+   end if;
+
+   -- The Multiboot header (the a.out kludge: where the file goes) and
+   -- the Athenadria header (the 64-bit entry), in the first 8 KiB.
+   if Size < 8192 then
+      Scan_End := Size - 16;
+   else
+      Scan_End := 8192 - 16;
+   end if;
+   while Off < Scan_End loop
+      if Header_Off = -1 and then Uefi.Peek32 (Data + Off) = 16#1BAD_B002#
+        and then (Uefi.Peek32 (Data + Off) + Uefi.Peek32 (Data + Off + 4)
+                  + Uefi.Peek32 (Data + Off + 8)) mod 16#1_0000_0000# = 0
+      then
+         Header_Off := Off;
+      end if;
+      if Uefi.Peek (Data + Off) = 16#4144_414E_4548_5441# then      -- "ATHENADA"
+         Kernel_Entry := Uefi.Peek (Data + Off + 8);
+      end if;
+      Off := Off + 4;
+   end loop;
+   if Header_Off = -1 or else Kernel_Entry = 0
+     or else (Uefi.Peek32 (Data + Header_Off + 4) / 16#1_0000#) mod 2 = 0
+   then
+      Give_Up ("that is not an Athenadakernel image (no Multiboot or Athenadria header)");
+   end if;
+
+   Header_Addr := Uefi.Peek32 (Data + Header_Off + 12);
+   Load_Addr := Uefi.Peek32 (Data + Header_Off + 16);
+   Load_End := Uefi.Peek32 (Data + Header_Off + 20);
+   Bss_End := Uefi.Peek32 (Data + Header_Off + 24);
+   File_Off := Header_Off - (Header_Addr - Load_Addr);
+   Pages := (Bss_End - Load_Addr + 4095) / 4096;
+   if Load_End - Load_Addr > Size - File_Off then
+      Give_Up ("the kernel file is shorter than its header says");
+   end if;
+   if not Uefi.Allocate_At (Load_Addr, Pages) then
+      Give_Up ("the memory at 1 MiB, where the kernel goes, is in use");
+   end if;
+   Off := 0;
+   while Off < Bss_End - Load_Addr loop
+      Unchecked_Poke_8 (Address (Load_Addr + Off), 0);
+      Off := Off + 1;
+   end loop;
+   Unchecked_Copy (Address (Data + File_Off), Address (Load_Addr), Load_End - Load_Addr);
+
+   Find_Screen;
+
+   -- The information block, below 1 GiB (the kernel reads it before it
+   -- maps more), and room for the firmware's memory map.
+   Block := Uefi.Allocate_Below (16#3FFF_FFFF#, 16);
+   Map_Buf := Uefi.Allocate_Pool (Map_Cap);
+   if Block = 0 or else Map_Buf = 0 then
+      Give_Up ("out of memory");
+   end if;
+   Info_Addr := Block;
+   Cmd_Addr := Block + 512;
+   Mmap_Addr := Block + 1024;
+   for I in 1 .. Length (E.Options) loop
+      Unchecked_Poke_8 (Address (Cmd_Addr + I - 1), Integer (E.Options (I)));
+   end loop;
+   Unchecked_Poke_8 (Address (Cmd_Addr + Length (E.Options)), 0);
+
+   -- The memory map, converted; then leave the firmware. If the map
+   -- changed in between, take it again (nothing is allocated now).
+   for Attempt in 1 .. 3 loop
+      Uefi.Answer (0) := Map_Cap;
+      S := Unchecked_Firmware_Call (Uefi.Fn (Uefi.Boot_Services, Uefi.BS_Get_Memory_Map),
+                                    Uefi.Answer_At, Map_Buf, Uefi.Answer_At + 8,
+                                    Uefi.Answer_At + 16, Uefi.Answer_At + 24);
+      Map_Size := Uefi.Answer (0);
+      Key := Uefi.Answer (1);
+      Desc_Size := Uefi.Answer (2);
+      if Uefi.Failed (S) or else Desc_Size = 0 then
+         Give_Up ("cannot read the memory map");
+      end if;
+      Convert_Map (Map_Buf, Map_Size, Desc_Size, Mmap_Addr, Mmap_Length, Top);
+      Fill_Info (Info_Addr, Top, Cmd_Addr, Mmap_Addr, Mmap_Length);
+      S := Unchecked_Firmware_Call (Uefi.Fn (Uefi.Boot_Services, Uefi.BS_Exit_Boot_Services),
+                                    Uefi.Image_Handle, Key);
+      if not Uefi.Failed (S) then
+         -- No firmware from here on. Enter the kernel: EDI = the
+         -- Multiboot magic, ESI = the information.
+         Unchecked_Jump (Kernel_Entry, 16#2BAD_B002#, Info_Addr);
+      end if;
+   end loop;
+   Give_Up ("the firmware would not let go (ExitBootServices failed)");
+end Boot;
+
+-- Linux: the firmware loads the kernel (from the copy read here) and
+-- starts it; it is told which partition it came from (so its EFI stub
+-- can read initrd= from there) and its command line, in UTF-16.
+procedure Boot_Linux (E : Boot_Entry) is
+   Data, Size, S, Child, Info, Own, Opts : Integer;
+   Line : Text := E.Options;
+begin
+   Uefi.Clear_Screen;
+   Print ("Victoria: starting ", E.Title);
+   Read_File (E.Kernel, Data, Size);
+   if Data = 0 then
+      Give_Up ("cannot read " & E.Kernel);
+   end if;
+   S := Unchecked_Firmware_Call (Uefi.Fn (Uefi.Boot_Services, Uefi.BS_Load_Image),
+                                 0, Uefi.Image_Handle, 0, Data, Size, Uefi.Answer_At);
+   if Uefi.Failed (S) then
+      Give_Up ("the firmware would not load " & E.Kernel & " (a Linux kernel with its EFI stub?)");
+   end if;
+   Child := Uefi.Answer (0);
+   Info := Uefi.Protocol (Child, Loaded_Image_Guid);
+   Own := Uefi.Protocol (Uefi.Image_Handle, Loaded_Image_Guid);
+   if Info = 0 or else Own = 0 then
+      Give_Up ("cannot reach the loaded kernel");
+   end if;
+   Uefi.Poke64 (Info + 24, Uefi.Peek (Own + 24));          -- DeviceHandle: this partition
+   if Length (E.Initrd) > 0 then
+      Line := "initrd=" & E.Initrd & " " & Line;
+   end if;
+   Opts := Uefi.Allocate_Pool (2 * Length (Line) + 2);
+   if Opts = 0 then
+      Give_Up ("out of memory");
+   end if;
+   for I in 1 .. Length (Line) loop
+      Unchecked_Poke_8 (Address (Opts + 2 * (I - 1)), Integer (Line (I)));
+      Unchecked_Poke_8 (Address (Opts + 2 * (I - 1) + 1), 0);
+   end loop;
+   Unchecked_Poke_8 (Address (Opts + 2 * Length (Line)), 0);
+   Unchecked_Poke_8 (Address (Opts + 2 * Length (Line) + 1), 0);
+   Uefi.Poke32 (Info + 48, 2 * Length (Line) + 2);         -- LoadOptionsSize
+   Uefi.Poke64 (Info + 56, Opts);                          -- LoadOptions
+   S := Unchecked_Firmware_Call (Uefi.Fn (Uefi.Boot_Services, Uefi.BS_Start_Image),
+                                 Child, 0, 0);
+   Give_Up ("the kernel came back to Victoria (status " & Image (S) & ")");
+end Boot_Linux;
+
+procedure Start (E : Boot_Entry) is
+begin
+   if E.Linux then
+      Boot_Linux (E);
+   else
+      Boot (E);
+   end if;
+end Start;
+
+procedure Main is
+begin
+   Uefi.Initialize;
+   Uefi.Make_Guid ("5B1B31A1-9562-11D2-8E3F-00A0C969723B", Loaded_Image_Guid);
+   Uefi.Make_Guid ("964E5B22-6459-11D2-8E39-00A0C969723B", File_System_Guid);
+   Uefi.Make_Guid ("9042A9DE-23DC-4A38-96FB-7ADED080516A", Gop_Guid);
+   -- no 5-minute reset
+   Unchecked_Firmware_Call (Uefi.Fn (Uefi.Boot_Services, Uefi.BS_Set_Watchdog), 0, 0, 0, 0);
+   Load_Config;
+   Start (Entries (Choose));
+end Main;
