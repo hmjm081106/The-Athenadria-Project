@@ -1,0 +1,14 @@
+#!/bin/sh
+# /etc/vesta/sleep.d/nvidia - NVIDIA's suspend and resume, under Vesta.
+# vesta-power runs it as "pre suspend|hibernate" and "post ...". NVIDIA's
+# own nvidia-sleep.sh saves the video memory before sleeping (the driver
+# is loaded with NVreg_PreserveVideoMemoryAllocations=1) and brings the
+# screen back after - what its systemd units did. Nothing to do without
+# the NVIDIA driver loaded.
+[ -f /proc/driver/nvidia/suspend ] || exit 0
+case "$1:$2" in
+    pre:suspend)   /usr/bin/nvidia-sleep.sh suspend ;;
+    pre:hibernate) /usr/bin/nvidia-sleep.sh hibernate ;;
+    post:*)        /usr/bin/nvidia-sleep.sh resume ;;
+esac
+exit 0

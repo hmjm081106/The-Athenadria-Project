@@ -1,0 +1,32 @@
+name=nvidia-driver
+version=595.99.02
+release=1
+summary="NVIDIA 595.99.02 user-space (OpenGL, Vulkan, EGL, CUDA, NVENC/NVDEC, Xorg driver, nvidia-smi) for the open kernel modules of the same version"
+homepage=https://www.nvidia.com/en-us/drivers/unix/
+license="NVIDIA Software License (proprietary; redistributable unmodified)"
+
+# Libraries without headers, on purpose (the CUDA headers are CUDA's)
+options=(nodev)
+
+# NVIDIA's own driver archive, pinned by its digest. Its version must be
+# EXACTLY the kernel modules' version: nvidia-src 595.99.02 is NVIDIA's
+# OPEN kernel module source (Dual MIT/GPL), the only kind that supports
+# Blackwell (RTX 50) cards like the laptop's RTX 5060; the modules for the
+# running kernel are built from it.
+sources=(https://download.nvidia.com/XFree86/Linux-x86_64/595.99.02/NVIDIA-Linux-x86_64-595.99.02.run)
+sha256=(e87477958bf763070549324bd5ad6c948eba6ed210e44005b3eff84940f6e1ec)
+
+_src=/var/lib/minerva/recipes/nvidia-driver/src
+
+# NOT installed on a machine without an NVIDIA GPU (on the AMD desktop it
+# once took over GLX and broke Minecraft): the installer adds it to a new
+# system only when the NVIDIA driver is chosen.
+build() {
+    sh NVIDIA-Linux-x86_64-595.99.02.run --extract-only --target NVIDIA > /dev/null
+}
+
+stage() {
+    python3 "$_src/stage.py" NVIDIA "$STAGE"
+    install -Dm755 "$_src/nvidia-sleep-hook" "$STAGE/etc/vesta/sleep.d/nvidia"
+    install -Dm644 "$_src/nvidia.conf" "$STAGE/usr/lib/modprobe.d/nvidia.conf"
+}
