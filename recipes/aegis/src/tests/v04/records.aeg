@@ -1,0 +1,64 @@
+-- records, enumerations, arrays of text and records, paths
+type Kind is (Regular, Directory, Link);
+
+type Parts is array (1 .. 3) of Integer;
+
+type Entry is record
+   Name  : Text;
+   Size  : Natural;
+   Sort  : Kind;
+   Bits  : Parts;
+end record;
+
+type Entries is array (1 .. 4) of Entry;
+type Names is array (1 .. 3) of Text;
+
+Listing : Entries;   -- global: names start as ""
+
+procedure Grow (E : in out Entry; By : Natural) is
+begin
+   E.Size := E.Size + By;
+end Grow;
+
+function Describe (E : Entry) return Text is
+begin
+   case E.Sort is
+      when Regular => return E.Name & " (a file)";
+      when Directory => return E.Name & "/";
+      when Link => return E.Name & " ->";
+   end case;
+end Describe;
+
+procedure Main is
+   One   : Entry;          -- local: name starts as ""
+   Two   : Entry;
+   N     : Names;
+   Total : Natural := 0;
+begin
+   Print ("[", One.Name, "] ", One.Size, " ", One.Sort, " ", Length (One.Name));
+   One.Name := "notes.txt";
+   One.Size := 120;
+   One.Bits (2) := 7;
+   Two := One;
+   Two.Name := "docs";
+   Two.Sort := Directory;
+   Grow (Two, 5);
+   Print (Describe (One), " ", One.Size, " / ", Describe (Two), " ", Two.Size,
+          " ", Two.Bits (2));
+   Listing (1) := One;
+   Listing (2) := Two;
+   Listing (3).Name := "link";
+   Listing (3).Sort := Link;
+   for I in 1 .. 4 loop
+      Total := Total + Listing (I).Size;
+      Print (I, ": [", Listing (I).Name, "] ", Listing (I).Sort);
+   end loop;
+   Print ("total ", Total, " ", Listing (2).Name (1 .. 3), " ",
+          Listing (1).Name (1), " ", Image (Link), " ",
+          Integer (Directory), " ", Kind (2), " ", Two.Sort = Directory,
+          " ", Regular < Link);
+   N (2) := "middle";
+   Print ("[", N (1), "][", N (2), "] ", Length (N (3)));
+   Print (Shift_Left (1, 10), " ", Shift_Right (1024, 3), " ",
+          Shift_Left (U8 (3), 2));
+end Main;

@@ -1,0 +1,7 @@
+procedure Main is
+   Count : Integer := 3;
+begin
+   while Count loop
+      Count := Count - 1;
+   end loop;
+end Main;

@@ -1,0 +1,2 @@
+COUNTER_1 { global: counter_add; counter_bump; };
+COUNTER_2 { global: counter_is_even; counter_six; } COUNTER_1;

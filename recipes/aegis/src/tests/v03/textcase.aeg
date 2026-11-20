@@ -1,0 +1,7 @@
+procedure Main is
+   T : Text := "x";
+begin
+   case T is
+      when others => null;
+   end case;
+end Main;

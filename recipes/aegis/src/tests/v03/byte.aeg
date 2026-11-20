@@ -1,0 +1,7 @@
+type Bytes is array (1 .. 3) of U8;
+
+procedure Main is
+   B : Bytes;
+begin
+   B (1) := 300;
+end Main;

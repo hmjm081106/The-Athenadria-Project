@@ -1,0 +1,5 @@
+tests/v05/anysize.aeg:4:8: Bytes can have any size, so a variable needs it sized.
+ 4 |    B : Bytes;
+   |        ^^^^^
+   Use a subtype with positions, like: subtype Block is Bytes (0 .. 4095); or make one with new.
+exit 1

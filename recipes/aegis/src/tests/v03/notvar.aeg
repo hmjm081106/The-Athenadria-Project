@@ -1,0 +1,9 @@
+procedure Double (N : in out Integer) is
+begin
+   N := N * 2;
+end Double;
+
+procedure Main is
+begin
+   Double (5);
+end Main;

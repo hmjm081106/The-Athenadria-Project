@@ -1,0 +1,5 @@
+tests/errors/semicolon.aeg:4:10: This line needs a ; at the end.
+ 4 |    X := 5
+   |          ^
+   In Aegis, every statement and declaration ends with a ;
+exit 1

@@ -1,0 +1,5 @@
+tests/errors/putname.aeg:3:11: Put is already the name of a built-in operation.
+ 3 | procedure Put (X : Integer) is
+   |           ^^^
+   Choose another name.
+exit 1

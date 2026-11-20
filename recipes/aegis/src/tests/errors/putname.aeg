@@ -1,0 +1,11 @@
+-- A procedure may not take the name of a built-in statement such as Put:
+-- every "Put (...);" would print instead of calling it.
+procedure Put (X : Integer) is
+begin
+   null;
+end Put;
+
+procedure Main is
+begin
+   Put (1);
+end Main;

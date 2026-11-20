@@ -1,0 +1,37 @@
+-- environment, files, errors
+type Buffer is array (1 .. 4) of U8;
+
+procedure Main is
+   Fd    : Integer;
+   Got   : Integer;
+   B     : Buffer;
+   Names : Text;
+begin
+   Print (Length (Environment ("PATH")) > 0, "|", Environment_Exists ("PATH"),
+          "|", Environment_Exists ("AEGIS_NOT_THERE"), "|",
+          Environment ("AEGIS_NOT_THERE"), "|");
+   Print (Error_Message (Open_File ("/no/such/file")));
+   Print (Error_Message (-13), " / ", Error_Message (999));
+   Fd := Create_File ("/tmp/aegis-test-file", 8#644#);
+   Write_Bytes (Fd, B, 0);
+   Close_File (Fd);
+   Fd := Open_File ("/etc/passwd");
+   Got := Read_Bytes (Fd, B);
+   Print (Got > 0);
+   Close_File (Fd);
+   Print (Remove_File ("/tmp/aegis-test-file"), " ",
+          Error_Message (Remove_File ("/tmp/aegis-test-file")));
+   Print (Make_Directory ("/tmp/aegis-test-dir", 8#755#), " ",
+          Is_Directory ("/tmp/aegis-test-dir"), " ",
+          Error_Message (Make_Directory ("/tmp/aegis-test-dir", 8#755#)));
+   Fd := Create_File ("/tmp/aegis-test-dir/one", 8#644#);
+   Close_File (Fd);
+   Names := Directory_Names ("/tmp/aegis-test-dir");
+   Print (Length (Names), " ", Names (1 .. 3), " ", Integer (Names (4)));
+   Print (Error_Message (Remove_Directory ("/tmp/aegis-test-dir")));
+   Print (Remove_File ("/tmp/aegis-test-dir/one"), " ",
+          Remove_Directory ("/tmp/aegis-test-dir"), " ",
+          Exists ("/tmp/aegis-test-dir"));
+   Print (Same_File ("/", "/."), " ", Is_Link ("/"), " ",
+          Current_Directory = Environment ("PWD") or Length (Current_Directory) > 0);
+end Main;

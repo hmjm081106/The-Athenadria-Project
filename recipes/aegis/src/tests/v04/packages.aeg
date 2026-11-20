@@ -1,0 +1,31 @@
+-- Packages: the same names in two packages don't clash; inside a package
+-- its own names come first, outside they need the package's name.
+package Cat is
+   Count : Natural := 0;
+   type Mood is (Sleepy, Hungry);
+   procedure Main is
+   begin
+      Count := Count + 1;
+      Print ("cat main ", Count, " ", Hungry);
+   end Main;
+end Cat;
+
+package Dog is
+   Count : Natural := 10;
+   procedure Main is
+   begin
+      Count := Count + 1;
+      Print ("dog main ", Count, " cat count ", Cat.Count);
+   end Main;
+end Dog;
+
+Count : Integer := 100;
+
+procedure Main is
+   M : Cat.Mood := Cat.Sleepy;
+begin
+   Cat.Main;
+   Dog.Main;
+   Cat.Main;
+   Print ("top ", Count, " ", M, " ", Cat.Count + Dog.Count);
+end Main;

@@ -1,0 +1,9 @@
+procedure Main is
+   N : Integer := 5;
+begin
+   case N is
+      when 1 .. 10 => Print ("small");
+      when 5 => Print ("five");
+      when others => null;
+   end case;
+end Main;

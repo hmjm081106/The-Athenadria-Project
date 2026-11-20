@@ -1,0 +1,5 @@
+a
+tests/runtime/index.aeg stopped at line 6:
+   You asked for character number 7 of Name,
+   but Name isn't that long.
+exit 1

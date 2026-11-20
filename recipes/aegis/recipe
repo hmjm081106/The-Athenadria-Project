@@ -1,0 +1,27 @@
+name=aegis
+version=0.6
+release=3
+summary="Aegis - the programming language of Athenadria"
+homepage=https://athenadria.local
+license="All Rights Reserved"
+
+# One of Athenadria's own tools: it installs into /usr/local.
+options=(local)
+
+# The source travels with the recipe (the athenadria-shell / leaena pattern).
+_src=/var/lib/minerva/recipes/aegis/src
+
+# The compiler is written in Ada (it needs gcc-ada to build). It turns a
+# .aeg file straight into a static x86-64 program: no assembler, no
+# linker, no C library. Its runtime, lib/prelude.aeg, is written in Aegis
+# and built into the compiler.
+build() {
+    rm -rf work && cp -r "$_src" work
+    make -C work aegis
+    make -C work test
+}
+
+stage() {
+    install -Dm755 work/aegis "$STAGE/usr/local/bin/aegis"
+    install -Dm644 work/README.md "$STAGE/usr/local/share/doc/aegis/README.md"
+}

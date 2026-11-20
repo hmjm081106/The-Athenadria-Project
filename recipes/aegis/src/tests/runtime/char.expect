@@ -1,0 +1,4 @@
+tests/runtime/char.aeg stopped at line 4:
+   The converted value is a Character, which holds 0 to 255,
+   but the value was 300.
+exit 1

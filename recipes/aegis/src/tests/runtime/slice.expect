@@ -1,0 +1,4 @@
+thena
+tests/runtime/slice.aeg stopped at line 5:
+   The part 3 .. 9 goes outside Name.
+exit 1

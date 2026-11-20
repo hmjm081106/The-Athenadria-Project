@@ -1,0 +1,12 @@
+-- An if on the line after else is a real if inside the else part.
+procedure Main is
+   N : Integer := 3;
+begin
+   if N > 5 then
+      Print ("big");
+   else
+      if N > 2 then
+         Print ("middle");
+      end if;
+   end if;
+end Main;

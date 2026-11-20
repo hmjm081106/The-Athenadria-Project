@@ -1,0 +1,9 @@
+type Bytes is array (Natural range <>) of U8;
+type Bytes_Ptr is access Bytes;
+
+procedure Main is
+   B : constant Bytes_Ptr := new Bytes (0 .. 9);
+   N : Integer := 12;
+begin
+   B (5 .. N) := B (0 .. 7);
+end Main;

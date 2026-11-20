@@ -1,0 +1,5 @@
+200
+tests/runtime/param.aeg stopped at line 10:
+   The converted value is a U8, which holds 0 to 255,
+   but the value was 300.
+exit 1

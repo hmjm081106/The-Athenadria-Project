@@ -1,0 +1,10 @@
+type Light is (Red, Amber, Green);
+
+procedure Main is
+   L : Light := Amber;
+begin
+   case L is
+      when Red => Print ("stop");
+      when Green => Print ("go");
+   end case;
+end Main;

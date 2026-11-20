@@ -1,0 +1,6 @@
+tests/v03/readconst.aeg:6:26: The array to read into is changed by the call, so it must be a variable.
+ 6 |    Got := Read_Bytes (0, B);
+   |                          ^
+   B is a value passed in.
+   To let Fill change it, pass it in out: (B : in out Bytes)
+exit 1

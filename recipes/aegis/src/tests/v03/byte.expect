@@ -1,0 +1,5 @@
+tests/v03/byte.aeg:6:13: 300 doesn't fit in B (1).
+ 6 |    B (1) := 300;
+   |             ^^^
+   B (1) is a U8, which holds 0 to 255.
+exit 1

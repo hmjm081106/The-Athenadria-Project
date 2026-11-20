@@ -1,0 +1,9 @@
+procedure Main is
+   X : Integer := 3;
+begin
+   if X > 5 then
+      Print ("big");
+   else if X > 1 then
+      Print ("medium");
+   end if;
+end Main;

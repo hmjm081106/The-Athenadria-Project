@@ -1,0 +1,4 @@
+before
+tests/v05/nullerr.aeg stopped at line 10:
+   P is null here: it points at nothing.
+exit 1

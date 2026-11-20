@@ -1,0 +1,7 @@
+type Bytes is array (Natural range <>) of U8;
+
+procedure Main is
+   B : Bytes;
+begin
+   null;
+end Main;

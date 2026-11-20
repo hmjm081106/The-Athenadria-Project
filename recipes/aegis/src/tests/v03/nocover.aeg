@@ -1,0 +1,8 @@
+procedure Main is
+   C : Character := 'a';
+begin
+   case C is
+      when 'a' .. 'm' => Print ("first half");
+      when 'o' .. 'z' => null;
+   end case;
+end Main;

@@ -1,0 +1,10 @@
+type Row is array (1 .. 3) of Integer;
+
+procedure Main is
+   R : Row;
+   I : Integer := 4;
+begin
+   R (1) := 10;
+   Print (R (1));
+   R (I) := 2;
+end Main;

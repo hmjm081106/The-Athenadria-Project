@@ -1,0 +1,10 @@
+[] 0 Regular 0
+notes.txt (a file) 120 / docs/ 125 7
+1: [notes.txt] Regular
+2: [docs] Directory
+3: [link] Link
+4: [] Regular
+total 245 doc n Link 1 Link True True
+[][middle] 0
+1024 128 12
+exit 0

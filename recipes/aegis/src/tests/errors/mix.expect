@@ -1,0 +1,7 @@
+tests/errors/mix.aeg:5:19: You can't mix an Integer and a U8 here.
+ 5 |    Total := Total + Small;
+   |                   ^
+   Total is an Integer and Small is a U8.
+   Aegis never mixes number types on its own, so nothing changes by accident.
+   Convert one of them on purpose, for example: Integer (Small)
+exit 1

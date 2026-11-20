@@ -1,0 +1,5 @@
+tests/v04/textpart.aeg:9:4: Only a part of an array or a record can be changed like this.
+ 9 |    I.Name (1) := 'x';
+   |    ^^^^^^^^^^
+   Text never changes once made; build a new one with & instead.
+exit 1

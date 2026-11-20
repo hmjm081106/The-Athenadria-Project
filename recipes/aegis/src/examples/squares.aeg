@@ -1,0 +1,9 @@
+-- Add up the squares of 1 to 10.
+procedure Main is
+   Total : Integer := 0;
+begin
+   for I in 1 .. 10 loop
+      Total := Total + I * I;
+   end loop;
+   Print ("Sum of squares: ", Total);
+end Main;

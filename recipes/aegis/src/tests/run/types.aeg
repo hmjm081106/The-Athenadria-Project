@@ -1,0 +1,22 @@
+type Percent is range 0 .. 100;
+
+function Half (P : Percent) return Percent is
+begin
+   return P / 2;
+end Half;
+
+procedure Main is
+   P     : Percent := 50;
+   Small : U8 := 255;
+   Big   : Integer := 1000;
+   Pos   : Positive := 1;
+   Max   : constant I8 := 127;
+begin
+   P := P + 50;
+   Print ("P = ", P, ", half = ", Half (P));
+   Small := U8 (Big / 4 - 5);
+   Print ("Small = ", Small, ", Max = ", Max);
+   Pos := Pos + Big;
+   Big := Pos;
+   Print ("Pos = ", Pos, ", Big = ", Big);
+end Main;

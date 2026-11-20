@@ -1,0 +1,5 @@
+tests/errors/joinnumber.aeg:4:23: & joins text and characters, but Count is a number.
+ 4 |    Print ("Count: " & Count);
+   |                       ^^^^^
+   To turn a number into text, use: Image (Count)
+exit 1

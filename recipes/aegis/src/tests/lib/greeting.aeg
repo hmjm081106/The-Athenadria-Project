@@ -1,0 +1,10 @@
+-- A file other programs use with:  with Greeting;
+with Shout;
+
+Greeted : Natural := 0;
+
+procedure Greet (Name : Text) is
+begin
+   Greeted := Greeted + 1;
+   Print ("Hello, ", Name, Shout_Mark);
+end Greet;

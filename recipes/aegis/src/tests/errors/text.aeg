@@ -1,0 +1,5 @@
+procedure Main is
+   Name : Integer := "Athena";
+begin
+   null;
+end Main;

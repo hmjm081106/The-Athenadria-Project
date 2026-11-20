@@ -1,0 +1,9 @@
+type Percent is range 0 .. 100;
+
+procedure Main is
+   P : Percent := 90;
+begin
+   Print ("P = ", P);
+   P := P + 20;
+   Print ("not reached");
+end Main;

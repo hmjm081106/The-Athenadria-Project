@@ -1,0 +1,3 @@
+tests/runtime/divzero.aeg stopped at line 4:
+   You divided by zero: Zero was 0.
+exit 1

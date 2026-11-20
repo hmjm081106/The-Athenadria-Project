@@ -1,0 +1,12 @@
+type Bytes is array (1 .. 3) of U8;
+
+procedure Fill (B : Bytes) is
+   Got : Integer;
+begin
+   Got := Read_Bytes (0, B);
+end Fill;
+
+procedure Main is
+begin
+   null;
+end Main;

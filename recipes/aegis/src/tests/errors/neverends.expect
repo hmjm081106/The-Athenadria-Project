@@ -1,0 +1,5 @@
+tests/errors/neverends.aeg:6:1: This end should say: end loop;
+ 6 | end Main;
+   | ^^^
+   It finishes the while on line 4.
+exit 1

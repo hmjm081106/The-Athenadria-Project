@@ -1,0 +1,5 @@
+procedure Main is
+   Zero : Integer := 0;
+begin
+   Print (10 / Zero);
+end Main;

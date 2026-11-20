@@ -1,0 +1,4 @@
+procedure Start is
+begin
+   Print ("hi");
+end Start;

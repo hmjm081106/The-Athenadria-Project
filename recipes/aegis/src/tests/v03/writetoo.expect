@@ -1,0 +1,4 @@
+before tests/v03/writetoo.aeg stopped at line 8:
+   Write_Bytes was asked to write 5 bytes from B,
+   which only holds 3.
+exit 1

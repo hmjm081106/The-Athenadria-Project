@@ -1,0 +1,7 @@
+type Light is (Red, Amber, Green);
+
+procedure Main is
+   L : Light := Red;
+begin
+   L := L + 1;
+end Main;

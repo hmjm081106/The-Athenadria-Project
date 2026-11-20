@@ -1,0 +1,5 @@
+tests/v04/recerr.aeg:8:6: A Point has no field called Z.
+ 8 |    P.Z := 1;
+   |      ^
+   Its fields are X and Y.
+exit 1

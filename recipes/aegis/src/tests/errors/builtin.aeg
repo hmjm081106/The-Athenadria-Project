@@ -1,0 +1,8 @@
+function Length (N : Integer) return Integer is
+begin
+   return N;
+end Length;
+procedure Main is
+begin
+   null;
+end Main;

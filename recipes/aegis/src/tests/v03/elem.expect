@@ -1,0 +1,5 @@
+10
+tests/v03/elem.aeg stopped at line 9:
+   You asked for element 4 of R,
+   but its elements are 1 to 3.
+exit 1

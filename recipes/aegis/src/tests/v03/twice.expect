@@ -1,0 +1,5 @@
+tests/v03/twice.aeg:6:12: 5 is already handled, on line 5.
+ 6 |       when 5 => Print ("five");
+   |            ^
+   In a case, every value is handled exactly once.
+exit 1

@@ -1,0 +1,10 @@
+-- with brings in another file: everything in it can be used here.
+with Greeting;
+with Shout;
+
+procedure Main is
+begin
+   Greet ("Athena");
+   Greet ("Minerva");
+   Print (Greeted, " greeted", Shout_Mark);
+end Main;

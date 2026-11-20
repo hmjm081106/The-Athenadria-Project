@@ -1,0 +1,11 @@
+procedure Show (Small : U8) is
+begin
+   Print (Small);
+end Show;
+
+procedure Main is
+   N : Integer := 300;
+begin
+   Show (U8 (N - 100));
+   Show (U8 (N));
+end Main;

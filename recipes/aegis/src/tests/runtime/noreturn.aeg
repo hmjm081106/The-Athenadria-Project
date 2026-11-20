@@ -1,0 +1,14 @@
+function Sign (N : Integer) return Integer is
+begin
+   if N > 0 then
+      return 1;
+   elsif N < 0 then
+      return -1;
+   end if;
+end Sign;
+
+procedure Main is
+begin
+   Print (Sign (5));
+   Print (Sign (0));
+end Main;

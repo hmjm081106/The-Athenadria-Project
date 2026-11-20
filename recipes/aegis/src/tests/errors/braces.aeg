@@ -1,0 +1,5 @@
+procedure Main is
+begin {
+   Print ("C habits");
+}
+end Main;

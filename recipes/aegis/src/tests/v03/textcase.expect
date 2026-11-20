@@ -1,0 +1,5 @@
+tests/v03/textcase.aeg:4:9: A case chooses between numbers, characters or the values of an enumeration, but this is text.
+ 4 |    case T is
+   |         ^
+   Use if ... elsif ... instead: if T = "..." then
+exit 1

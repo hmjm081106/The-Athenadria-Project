@@ -1,0 +1,10 @@
+procedure Main is
+begin
+   Print ("I am ", Length (Command_Name) > 0, ", given ", Argument_Count);
+   for I in 1 .. Argument_Count loop
+      Print (I, ": [", Argument (I), "]");
+   end loop;
+   if Argument_Count = 0 then
+      Set_Exit_Code (3);
+   end if;
+end Main;

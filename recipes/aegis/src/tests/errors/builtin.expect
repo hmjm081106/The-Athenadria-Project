@@ -1,0 +1,5 @@
+tests/errors/builtin.aeg:1:10: Length is already the name of a built-in function.
+ 1 | function Length (N : Integer) return Integer is
+   |          ^^^^^^
+   Choose another name.
+exit 1

@@ -1,0 +1,9 @@
+-- and, or, xor and not on numbers work bit by bit
+procedure Main is
+   Mode : Integer := 8#777#;
+   Mask : constant Integer := 8#022#;
+   B    : U8 := 16#F0#;
+begin
+   Print (Mode and not Mask, " ", 8#700# or 8#055#, " ", 12 xor 10);
+   Print (Integer (B and 16#3C#), " ", True xor False, " ", not 0, " ", Integer (not B));
+end Main;

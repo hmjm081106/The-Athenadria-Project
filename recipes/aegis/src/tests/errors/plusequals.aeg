@@ -1,0 +1,5 @@
+procedure Main is
+   Count : Integer := 3;
+begin
+   Count += 1;
+end Main;

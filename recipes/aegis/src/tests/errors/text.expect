@@ -1,0 +1,4 @@
+tests/errors/text.aeg:2:22: Name is an Integer, so it can't hold text.
+ 2 |    Name : Integer := "Athena";
+   |                      ^^^^^^^^
+exit 1

@@ -1,0 +1,4 @@
+P = 100, half = 50
+Small = 245, Max = 127
+Pos = 1001, Big = 1001
+exit 0

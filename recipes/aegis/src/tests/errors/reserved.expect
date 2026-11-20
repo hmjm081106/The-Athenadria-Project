@@ -1,0 +1,5 @@
+tests/errors/reserved.aeg:1:1: Names starting with Aegis_ belong to Aegis itself.
+ 1 | Aegis_Mine : Integer;
+   | ^^^^^^^^^^
+   Choose another name.
+exit 1

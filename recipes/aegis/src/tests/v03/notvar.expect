@@ -1,0 +1,5 @@
+tests/v03/notvar.aeg:8:12: The value for N is changed by the call, so it must be a variable.
+ 8 |    Double (5);
+   |            ^
+   5 isn't a variable.
+exit 1

@@ -1,0 +1,42 @@
+-- Text and characters.
+Greeting : constant Text := "Hello";
+Count    : Integer := 0;   -- a global variable
+
+procedure Shout (T : Text) is
+begin
+   Count := Count + 1;
+   Print (T, "!");
+end Shout;
+
+function Reversed (T : Text) return Text is
+   Result : Text;
+begin
+   for I in 1 .. Length (T) loop
+      Result := T (I) & Result;
+   end loop;
+   return Result;
+end Reversed;
+
+procedure Main is
+   Name  : Text := "Athena";
+   Full  : Text;
+   First : Character := Name (1);
+   Empty : Text;
+begin
+   Full := Greeting & ", " & Name & '!';
+   Print (Full);
+   Print ("Length: ", Length (Full), ", first: ", First, ", last: ", Full (Length (Full)));
+   Print ("Part: [", Full (8 .. 13), "]  empty: [", Empty, "] ", Length (Empty));
+   Print ("Reversed: ", Reversed (Name));
+   Print ("Numbers: ", Image (42) & " " & Image (-7) & " " & Image (0) & " " & Image (-9223372036854775807 - 1));
+   Print ("Code of A: ", Integer ('A'), ", 97 is ", Character (97));
+   Print ("Compare: ", "abc" < "abd", " ", "abc" = "abc", " ", "ab" < "abc", " ", "b" > "abc", " ", Name /= "Athena");
+   Print ("Chars: ", 'a' < 'b', " ", First = 'A');
+   Shout (Name);
+   Shout ("again");
+   Print ("Shouted ", Count, " times");
+   Put ("no newline,");
+   Put (" then ");
+   Print ("one.");
+   Print_Error ("this goes to errors");
+end Main;

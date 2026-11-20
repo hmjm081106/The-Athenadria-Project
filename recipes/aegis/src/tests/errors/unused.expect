@@ -1,0 +1,5 @@
+tests/errors/unused.aeg:8:4: Square gives back a value, so that value needs to be used.
+ 8 |    Square (3);
+   |    ^^^^^^^^^^
+   For example: Result := Square (3);
+exit 1

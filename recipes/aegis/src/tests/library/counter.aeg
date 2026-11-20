@@ -1,0 +1,112 @@
+-- A small library for testing aegis build --library: C programs call it.
+Count    : Integer := 100;           -- set when the library is loaded
+Greeting : Text := "hello from Aegis";
+type C_Int is range -2_147_483_648 .. 2_147_483_647;
+
+function Add (A, B : Integer) return Integer is
+begin
+   return A + B;
+end Add;
+
+function Bump (By : C_Int) return C_Int is
+begin
+   Count := Count + Integer (By);
+   return C_Int (Count);
+end Bump;
+
+function Is_Even (N : C_Int; Strict : Boolean) return Boolean is
+begin
+   return N mod 2 = 0 and Strict;
+end Is_Even;
+
+function Hello return Address is
+begin
+   return C_String (Greeting);
+end Hello;
+
+-- The length of a C string, by way of Text.
+function Length_Of (S : Address) return Integer is
+begin
+   return Length (From_C_String (S));
+end Length_Of;
+
+function Six (A, B, C, D, E, F : Integer) return Integer is
+begin
+   return A * 100000 + B * 10000 + C * 1000 + D * 100 + E * 10 + F;
+end Six;
+
+export Add as "counter_add" version "COUNTER_1";
+export Bump as "counter_bump" version "COUNTER_1";
+export Is_Even as "counter_is_even" version "COUNTER_2";
+export Hello as "counter_hello";
+export Length_Of as "counter_length";
+export Six as "counter_six" version "COUNTER_2";
+
+-- C functions the library is given, and calls (Unchecked_C_Call).
+function Call_Back (Fn : Address; A, B : Integer) return Integer is
+begin
+   return Unchecked_C_Call (Fn, A, B);
+end Call_Back;
+
+-- Six values to a C function, and the call nested inside another
+function Call_Six (Fn : Address) return Integer is
+begin
+   return Unchecked_C_Call (Fn, 1, 2, 3, 4, 5, 6) + 0 * Unchecked_C_Call (Fn, 0, 0, 0, 0, 0, 0);
+end Call_Six;
+
+-- Eight values (two on the stack)
+function Call_Eight (Fn : Address) return Integer is
+begin
+   return Unchecked_C_Call (Fn, 1, 2, 3, 4, 5, 6, 7, 8);
+end Call_Eight;
+
+function Call_Seven (Fn : Address) return Integer is
+begin
+   return Unchecked_C_Call (Fn, 1, 2, 3, 4, 5, 6, 7);
+end Call_Seven;
+
+-- Variadic: Count numbers after Count.
+function Sum (Count : C_Int) return Integer is
+   Total : Integer := 0;
+begin
+   for I in 1 .. Integer (Count) loop
+      Total := Total + C_Next_Argument;
+   end loop;
+   return Total;
+end Sum;
+
+-- Variadic, mixed: Kinds is a C string, one letter for each value that
+-- follows: i an int, l a long, d a double (counted as its bits' hash).
+-- The result describes what came, in order.
+function Mixed (Kinds : Address) return Address is
+   K   : constant Text := From_C_String (Kinds);
+   Got : Text := "";
+begin
+   for I in 1 .. Length (K) loop
+      if K (I) = 'i' then
+         Got := Got & "i" & Image (From_C_Int (C_Next_Argument)) & " ";
+      elsif K (I) = 'l' then
+         Got := Got & "l" & Image (C_Next_Argument) & " ";
+      elsif K (I) = 'd' then
+         Got := Got & "d" & Image (C_Next_Float) & " ";
+      end if;
+   end loop;
+   return C_String (Got);
+end Mixed;
+
+-- Variadic, passed on: vsnprintf (given by the C program) formats the
+-- caller's own values, by the caller's own va_list.
+function Format (Vsn : Address; Into : Address; Size : Integer; Fmt : Address) return Integer is
+begin
+   return From_C_Int (Unchecked_C_Call (Vsn, Integer (Into), Size, Integer (Fmt), Integer (C_Va_List)));
+end Format;
+
+export Call_Back as "counter_call_back" version "COUNTER_3";
+export Call_Six as "counter_call_six" version "COUNTER_3";
+export Call_Eight as "counter_call_eight" version "COUNTER_3";
+export Call_Seven as "counter_call_seven" version "COUNTER_3";
+export Sum as "counter_sum" variadic version "COUNTER_3";
+export Mixed as "counter_mixed" variadic version "COUNTER_3";
+export Format as "counter_format" variadic version "COUNTER_3";
+export 242 as "counter_format_number" version "COUNTER_3";
+export -5 as "counter_minus" version "COUNTER_3";

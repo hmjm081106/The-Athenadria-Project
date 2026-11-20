@@ -1,0 +1,3 @@
+tests/v04/nowith.aeg:1: I can't find nowhere.aeg, which this file needs.
+   I looked next to this file and in AEGIS_PATH.
+exit 1

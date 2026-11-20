@@ -1,0 +1,9 @@
+type Point is record
+   X, Y : Integer;
+end record;
+
+procedure Main is
+   P : Point;
+begin
+   P.Z := 1;
+end Main;

@@ -1,0 +1,7 @@
+procedure Main is
+   Name : Text := "Athena";
+   I    : Integer := 7;
+begin
+   Print (Name (6));
+   Print (Name (I));
+end Main;

@@ -1,0 +1,5 @@
+tests/errors/unknown.aeg:4:4: I don't know what Totl is.
+ 4 |    Totl := 5;
+   |    ^^^^
+   Did you mean Total?
+exit 1

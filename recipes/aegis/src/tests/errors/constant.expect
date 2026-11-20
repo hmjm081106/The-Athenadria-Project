@@ -1,0 +1,6 @@
+tests/errors/constant.aeg:4:4: Limit is a constant, so it can't be changed.
+ 4 |    Limit := 20;
+   |    ^^^^^
+   It is declared on line 2.
+   If it needs to change, declare it without the word constant.
+exit 1

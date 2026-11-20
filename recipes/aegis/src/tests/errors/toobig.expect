@@ -1,0 +1,5 @@
+tests/errors/toobig.aeg:2:18: 300 doesn't fit in Small.
+ 2 |    Small : U8 := 300;
+   |                  ^^^
+   Small is a U8, which holds 0 to 255.
+exit 1

@@ -1,0 +1,60 @@
+-- A small library: books on shelves, who has them, and what's overdue.
+
+type Status is (On_Shelf, Borrowed, Lost);
+
+type Book is record
+   Title  : Text;
+   Pages  : Positive;
+   State  : Status;
+   Days   : Natural;      -- days since it was borrowed
+end record;
+
+type Shelf is array (1 .. 4) of Book;
+
+Library : Shelf;
+
+procedure Add (Place : Positive; Title : Text; Pages : Positive) is
+begin
+   Library (Place).Title := Title;
+   Library (Place).Pages := Pages;
+   Library (Place).State := On_Shelf;
+end Add;
+
+procedure Borrow (Place : Positive; Days_Ago : Natural) is
+begin
+   Library (Place).State := Borrowed;
+   Library (Place).Days := Days_Ago;
+end Borrow;
+
+function Describe (B : Book) return Text is
+begin
+   case B.State is
+      when On_Shelf => return "on the shelf";
+      when Borrowed =>
+         if B.Days > 14 then
+            return "OVERDUE by " & Image (B.Days - 14) & " days";
+         end if;
+         return "borrowed " & Image (B.Days) & " days ago";
+      when Lost => return "lost";
+   end case;
+end Describe;
+
+procedure Main is
+   Total : Natural := 0;
+begin
+   Add (1, "The Odyssey", 541);
+   Add (2, "Metamorphoses", 723);
+   Add (3, "The Aeneid", 442);
+   Add (4, "Fasti", 380);
+   Borrow (2, 3);
+   Borrow (3, 20);
+   Library (4).State := Lost;
+
+   for I in 1 .. Length (Library) loop
+      Print (Library (I).Title, ": ", Describe (Library (I)));
+      Total := Total + Library (I).Pages;
+   end loop;
+   Print ("Pages in the library: ", Total);
+
+   Borrow (5, 1);    -- there is no shelf place 5
+end Main;

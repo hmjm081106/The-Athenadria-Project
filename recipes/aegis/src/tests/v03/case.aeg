@@ -1,0 +1,28 @@
+-- case and in
+function Kind (C : Character) return Text is
+begin
+   case C is
+      when 'a' | 'e' | 'i' | 'o' | 'u' => return "vowel";
+      when 'b' .. 'd' | 'f' .. 'h' | 'j' .. 'n' | 'p' .. 't' | 'v' .. 'z' =>
+         return "consonant";
+      when '0' .. '9' => return "digit";
+      when others => return "other";
+   end case;
+end Kind;
+
+
+procedure Main is
+   Word : constant Text := "Ab9z!";
+   Small : U8 := 3;
+begin
+   for I in 1 .. Length (Word) loop
+      Print (Word (I), " ", Kind (Word (I)));
+   end loop;
+   case Small is
+      when 0 .. 2 => Print ("low");
+      when 3 => Print ("three");
+      when 4 .. 255 => Print ("high");
+   end case;
+   Print (5 in 1 .. 10, " ", 5 not in 1 .. 4 | 6, " ", 'q' in 'a' .. 'f');
+   Print ("-n" in "-e" | "-n", " ", Word in "x" .. "z");
+end Main;

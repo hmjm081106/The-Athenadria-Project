@@ -1,0 +1,3 @@
+tests/v05/lengtherr.aeg stopped at line 7:
+   This puts 6 elements where a different number fit: B (0 .. 3) holds another number.
+exit 1

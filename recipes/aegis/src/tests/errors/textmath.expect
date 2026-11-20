@@ -1,0 +1,5 @@
+tests/errors/textmath.aeg:4:11: You can't do arithmetic with text.
+ 4 |    Print (Name + "!");
+   |           ^^^^
+   To join text, use &
+exit 1

@@ -1,0 +1,5 @@
+tests/errors/args.aeg:8:11: Square needs 1 value, but you gave it 2 values.
+ 8 |    Print (Square (3, 4));
+   |           ^^^^^^^^^^^^^
+   It is declared on line 1.
+exit 1

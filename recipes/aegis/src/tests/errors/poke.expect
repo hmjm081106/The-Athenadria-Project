@@ -1,0 +1,5 @@
+tests/errors/poke.aeg:4:9: Unchecked_Poke_8 doesn't give back a value.
+ 4 |    X := Unchecked_Poke_8 (0, 1);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^
+   Use it on its own line: Unchecked_Poke_8 (0, 1);
+exit 1

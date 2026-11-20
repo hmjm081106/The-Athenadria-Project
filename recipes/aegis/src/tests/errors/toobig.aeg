@@ -1,0 +1,5 @@
+procedure Main is
+   Small : U8 := 300;
+begin
+   null;
+end Main;

@@ -1,0 +1,3 @@
+tests/v05/slicerr.aeg stopped at line 8:
+   The part 5 .. N goes outside B.
+exit 1

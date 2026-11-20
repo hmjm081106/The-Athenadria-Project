@@ -1,0 +1,6 @@
+procedure Main is
+   X : Integer := 0;
+begin
+   while X < 10 loop
+      X := X + 1;
+end Main;

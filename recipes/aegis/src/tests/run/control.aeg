@@ -1,0 +1,45 @@
+function Is_Even (N : Integer) return Boolean is
+begin
+   return N mod 2 = 0;
+end Is_Even;
+
+procedure Show (N : Integer) is
+begin
+   if N < 0 then
+      Print (N, " is negative");
+   elsif N = 0 then
+      Print ("zero");
+   elsif Is_Even (N) and then N > 2 then
+      Print (N, " is even");
+   else
+      Print (N, " is small or odd");
+   end if;
+end Show;
+
+procedure Main is
+   Count : Natural := 0;
+   Done  : Boolean := False;
+begin
+   Show (-4); Show (0); Show (2); Show (7); Show (10);
+   while not Done loop
+      Count := Count + 1;
+      Done := Count >= 5;
+   end loop;
+   Print ("counted to ", Count);
+   loop
+      Count := Count - 1;
+      exit when Count = 2;
+   end loop;
+   Print ("down to ", Count, ", ", True, " ", 3 > 4, " ", not False);
+   for I in 1 .. 3 loop
+      for J in I .. 3 loop
+         if J = 3 then
+            exit;
+         end if;
+         Print (I, "-", J);
+      end loop;
+   end loop;
+   for I in 5 .. 1 loop
+      Print ("never");
+   end loop;
+end Main;

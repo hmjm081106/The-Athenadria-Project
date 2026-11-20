@@ -1,0 +1,5 @@
+procedure Main is
+   N : Integer := 300;
+begin
+   Print (Character (N));
+end Main;

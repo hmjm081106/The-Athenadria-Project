@@ -1,0 +1,6 @@
+tests/v04/enumcase.aeg:6:4: This case doesn't handle every value L can have.
+ 6 |    case L is
+   |    ^^^^
+   Nothing here handles Amber.
+   Add the missing choices, or end with: when others => null;
+exit 1

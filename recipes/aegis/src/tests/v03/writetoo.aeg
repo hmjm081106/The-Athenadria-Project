@@ -1,0 +1,9 @@
+type Bytes is array (1 .. 3) of U8;
+
+procedure Main is
+   B : Bytes;
+   N : Integer := 5;
+begin
+   Put ("before ");
+   Write_Bytes (1, B, N);
+end Main;

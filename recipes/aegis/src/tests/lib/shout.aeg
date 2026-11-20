@@ -1,0 +1,4 @@
+function Shout_Mark return Character is
+begin
+   return '!';
+end Shout_Mark;

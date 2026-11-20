@@ -1,0 +1,1294 @@
+-- The Aegis runtime, written in Aegis.
+--
+-- It is compiled into every Aegis program. The names starting with
+-- Aegis_ belong to it; the others (Length, Image, Argument, ...) are
+-- there for every program to use.
+--
+-- A Text is the address of a block holding its length (8 bytes) and
+-- then its bytes. Blocks are never changed once made, so two variables
+-- can share one safely. Memory comes from the kernel a megabyte at a
+-- time and, in this version, is only given back when the program ends.
+
+Aegis_Arg_Count  : Integer;  -- set at start-up: the number of arguments,
+Aegis_Arg_Vector : Address;  -- and where the kernel put their addresses
+Aegis_Exit_Code  : Integer;  -- what the program ends with
+Aegis_Arg_Shift  : Integer;  -- arguments dropped by Shift_Arguments
+Aegis_Heap_Next  : Address;  -- the next free byte
+Aegis_Heap_End   : Address;  -- the end of the memory in hand
+Aegis_Out_Buffer : Address;  -- output waiting to be written (65536 bytes,
+Aegis_Out_Size   : Integer;  -- made the first time something is printed)
+Aegis_Out_Used   : Integer;
+Aegis_Last_Error : Integer;  -- the error behind the last "" or False
+Aegis_Library_Lock : Integer;  -- a shared library: the thread that is in it
+Aegis_Library_Depth : Integer; -- (and how many times: C it calls may call back)
+Aegis_C_Va : Address;          -- in a variadic export: its caller's va_list
+
+-- A UEFI application (aegis build --uefi) has no kernel: the firmware
+-- starts it with these two, and the runtime's output, memory and stopping
+-- go through the firmware instead. Both stay 0 in a Linux program.
+Aegis_Firmware_Image : Address;
+Aegis_Firmware_Table : Address;
+
+type Aegis_Wide_Buffer is array (1 .. 256) of U8;   -- UTF-16 for the console
+Aegis_Wide : Aegis_Wide_Buffer;
+type Aegis_Cell is array (1 .. 1) of Integer;       -- for the firmware to fill in
+Aegis_Fw_Cell : Aegis_Cell;
+
+-- In a UEFI application: the image handle and the system table the
+-- firmware started it with (0 in a Linux program).
+function Firmware_Image return Address is
+begin
+   return Aegis_Firmware_Image;
+end Firmware_Image;
+
+function Firmware_Table return Address is
+begin
+   return Aegis_Firmware_Table;
+end Firmware_Table;
+
+-- The firmware's boot services: function Index of the table (0 = the
+-- first after its 24-byte header).
+function Aegis_Boot_Service (Index : Integer) return Integer is
+   Services : constant Address := Address (Unchecked_Peek_64 (Aegis_Firmware_Table + 96));
+begin
+   return Unchecked_Peek_64 (Services + 24 + 8 * Index);
+end Aegis_Boot_Service;
+
+-- Write Count bytes from From on the firmware's text console (which
+-- wants UTF-16, and CR before LF).
+procedure Aegis_Firmware_Write (From : Address; Count : Integer) is
+   Console : constant Address := Address (Unchecked_Peek_64 (Aegis_Firmware_Table + 64));
+   Output  : constant Integer := Unchecked_Peek_64 (Console + 8);   -- OutputString
+   Buf     : constant Address := Unchecked_Address (Aegis_Wide);
+   Used    : Integer := 0;
+   C       : Integer;
+begin
+   for I in 0 .. Count - 1 loop
+      C := Unchecked_Peek_8 (From + I);
+      if C = 10 then
+         Unchecked_Poke_8 (Buf + Used, 13);
+         Unchecked_Poke_8 (Buf + Used + 1, 0);
+         Used := Used + 2;
+      end if;
+      Unchecked_Poke_8 (Buf + Used, C);
+      Unchecked_Poke_8 (Buf + Used + 1, 0);
+      Used := Used + 2;
+      if Used >= 240 or else I = Count - 1 then
+         Unchecked_Poke_8 (Buf + Used, 0);
+         Unchecked_Poke_8 (Buf + Used + 1, 0);
+         Unchecked_Firmware_Call (Output, Console, Buf);
+         Used := 0;
+      end if;
+   end loop;
+end Aegis_Firmware_Write;
+
+type Aegis_One_Byte is array (1 .. 1) of U8;
+Aegis_Char_Spot : Aegis_One_Byte;
+
+type Aegis_Stat_Block is array (1 .. 144) of U8;  -- what stat fills in
+Aegis_Stat_A, Aegis_Stat_B : Aegis_Stat_Block;
+
+-- Memory ------------------------------------------------------------
+
+function Aegis_Alloc (Size : Integer) return Address is
+   Need   : constant Integer := (Size + 15) / 16 * 16;
+   Chunk  : Integer := 1_048_576;
+   Got    : Integer;
+   Result : Address;
+begin
+   if Aegis_Heap_End - Aegis_Heap_Next < Need then
+      if Aegis_Firmware_Table /= 0 then
+         Chunk := 65_536;       -- UEFI: what is taken stays the kernel's to keep out of
+      end if;
+      if Need > Chunk then
+         Chunk := (Need + 4095) / 4096 * 4096;
+      end if;
+      if Aegis_Firmware_Table /= 0 then
+         -- AllocatePool (loader data, Chunk bytes)
+         if Unchecked_Firmware_Call (Aegis_Boot_Service (5), 2, Chunk,
+                                     Unchecked_Address (Aegis_Fw_Cell)) /= 0
+         then
+            Got := -12;
+         else
+            Got := Aegis_Fw_Cell (1);
+         end if;
+      else
+         -- mmap (no address, Chunk bytes, read + write, private + anonymous)
+         Got := Unchecked_Syscall (9, 0, Chunk, 3, 34, -1, 0);
+      end if;
+      if Got < 0 then
+         Aegis_Fail ("The program ran out of memory.");
+      end if;
+      Aegis_Heap_Next := Address (Got);
+      Aegis_Heap_End := Aegis_Heap_Next + Chunk;
+   end if;
+   Result := Aegis_Heap_Next;
+   Aegis_Heap_Next := Aegis_Heap_Next + Need;
+   return Result;
+end Aegis_Alloc;
+
+-- Memory that is given back -----------------------------------------------
+--
+-- new and Free. Blocks come in sizes 32, 64, 128, ... 1 MiB (each with a
+-- 16-byte header: its size class and a mark saying it is in use); a freed
+-- block goes on the list for its size and is used again. Bigger blocks
+-- come straight from the kernel and go straight back to it.
+
+type Aegis_Free_Lists is array (5 .. 20) of Address;
+Aegis_Free_List : Aegis_Free_Lists;
+Aegis_In_Use    : constant Integer := 16#AE615_0B1EC7#;   -- the mark
+
+-- Size bytes, all zero.
+function Aegis_New (Size : Integer) return Address is
+   Need  : constant Integer := Size + 16;
+   Class : Integer := 5;
+   Block : Address;
+   Got   : Integer;
+begin
+   while Class <= 20 and then Shift_Left (1, Class) < Need loop
+      Class := Class + 1;
+   end loop;
+   if Class > 20 then
+      Got := Unchecked_Syscall (9, 0, Need, 3, 34, -1, 0);   -- mmap
+      if Got < 0 then
+         Aegis_Fail ("The program ran out of memory.");
+      end if;
+      Block := Address (Got);
+      Unchecked_Poke_64 (Block, -Need);         -- its own size, as negative
+   else
+      Block := Aegis_Free_List (Class);
+      if Block /= 0 then
+         Aegis_Free_List (Class) := Address (Unchecked_Peek_64 (Block + 16));
+      else
+         Block := Aegis_Alloc (Shift_Left (1, Class));
+      end if;
+      Unchecked_Zero (Block + 16, Shift_Left (1, Class) - 16);
+      Unchecked_Poke_64 (Block, Class);
+   end if;
+   Unchecked_Poke_64 (Block + 8, Aegis_In_Use);
+   return Block + 16;
+end Aegis_New;
+
+-- new Bytes (Low .. High): a descriptor (Low, High, where the elements
+-- are) followed by the elements, all zero.
+function Aegis_New_Array (Low, High, Elem_Size : Integer) return Address is
+   Count : Integer := High - Low + 1;
+   Block : Address;
+begin
+   if Count < 0 then
+      Count := 0;
+   end if;
+   Block := Aegis_New (24 + Count * Elem_Size);
+   Unchecked_Poke_64 (Block, Low);
+   Unchecked_Poke_64 (Block + 8, High);
+   Unchecked_Poke_64 (Block + 16, Integer (Block + 24));
+   return Block;
+end Aegis_New_Array;
+
+procedure Aegis_Free (Where : Address) is
+   Block : constant Address := Where - 16;
+   Class : Integer;
+begin
+   if Where = 0 then
+      return;
+   end if;
+   if Unchecked_Peek_64 (Block + 8) /= Aegis_In_Use then
+      Aegis_Fail ("Free was given memory that isn't in use (was it freed "
+                  & "twice?).");
+   end if;
+   Unchecked_Poke_64 (Block + 8, 0);
+   Class := Unchecked_Peek_64 (Block);
+   if Class < 0 then
+      Unchecked_Syscall (11, Block, -Class);    -- munmap
+   else
+      Unchecked_Poke_64 (Block + 16, Integer (Aegis_Free_List (Class)));
+      Aegis_Free_List (Class) := Block;
+   end if;
+end Aegis_Free;
+
+-- Copy one array's elements into another of the same length (the parts
+-- may overlap, as in A (2 .. 9) := A (1 .. 8)).
+procedure Aegis_Copy_Array (From : Address; From_Count : Integer;
+                            To : Address; To_Count : Integer;
+                            Elem_Size : Integer) is
+   Bytes : constant Integer := From_Count * Elem_Size;
+begin
+   if From_Count /= To_Count then
+      Aegis_Fail ("An array of " & Image (From_Count) & " elements was put "
+                  & "where " & Image (To_Count) & " fit.");
+   end if;
+   if To > From and then To < From + Bytes then
+      for I in reverse 0 .. Bytes - 1 loop       -- overlapping: from the end
+         Unchecked_Poke_8 (To + I, Unchecked_Peek_8 (From + I));
+      end loop;
+   else
+      Unchecked_Copy (From, To, Bytes);
+   end if;
+end Aegis_Copy_Array;
+
+function Aegis_Equal_Arrays (A : Address; A_Count : Integer;
+                             B : Address; B_Count : Integer;
+                             Elem_Size : Integer) return Boolean is
+begin
+   if A_Count /= B_Count then
+      return False;
+   end if;
+   for I in 0 .. A_Count * Elem_Size - 1 loop
+      if Unchecked_Peek_8 (A + I) /= Unchecked_Peek_8 (B + I) then
+         return False;
+      end if;
+   end loop;
+   return True;
+end Aegis_Equal_Arrays;
+
+-- A block for Size bytes of text, with its length already in place.
+function Aegis_New_Text (Size : Natural) return Address is
+   Block : constant Address := Aegis_Alloc (8 + Size);
+begin
+   Unchecked_Poke_64 (Block, Size);
+   return Block;
+end Aegis_New_Text;
+
+-- Text --------------------------------------------------------------
+
+function Length (T : Text) return Natural is
+begin
+   return Unchecked_Peek_64 (Unchecked_Address (T));
+end Length;
+
+function Aegis_Char_Text (C : Character) return Text is
+   Block : constant Address := Aegis_New_Text (1);
+begin
+   Unchecked_Poke_8 (Block + 8, Integer (C));
+   return Unchecked_Text (Block);
+end Aegis_Char_Text;
+
+function Aegis_Concat (Left, Right : Text) return Text is
+   L     : constant Natural := Length (Left);
+   R     : constant Natural := Length (Right);
+   Block : constant Address := Aegis_New_Text (L + R);
+begin
+   Unchecked_Copy (Unchecked_Address (Left) + 8, Block + 8, L);
+   Unchecked_Copy (Unchecked_Address (Right) + 8, Block + 8 + L, R);
+   return Unchecked_Text (Block);
+end Aegis_Concat;
+
+-- -1, 0 or 1: Left comes before, is the same as, or comes after Right.
+function Aegis_Compare (Left, Right : Text) return Integer is
+   L : constant Natural := Length (Left);
+   R : constant Natural := Length (Right);
+   A : constant Address := Unchecked_Address (Left) + 8;
+   B : constant Address := Unchecked_Address (Right) + 8;
+   X, Y : Integer;
+begin
+   for I in 0 .. L - 1 loop
+      if I = R then
+         return 1;
+      end if;
+      X := Unchecked_Peek_8 (A + I);
+      Y := Unchecked_Peek_8 (B + I);
+      if X < Y then
+         return -1;
+      elsif X > Y then
+         return 1;
+      end if;
+   end loop;
+   if L < R then
+      return -1;
+   end if;
+   return 0;
+end Aegis_Compare;
+
+-- The characters First .. Last of T (already checked to be inside it).
+function Aegis_Slice (T : Text; First, Last : Integer) return Text is
+   Size  : constant Natural := Last - First + 1;
+   Block : constant Address := Aegis_New_Text (Size);
+begin
+   Unchecked_Copy (Unchecked_Address (T) + 7 + First, Block + 8, Size);
+   return Unchecked_Text (Block);
+end Aegis_Slice;
+
+-- A number as text: Image (-42) is "-42".
+function Image (N : Integer) return Text is
+   Negative : constant Boolean := N < 0;
+   Work     : Integer := N;
+   Probe    : Integer;
+   Count    : Natural := 1;
+   Block    : Address;
+   Spot     : Address;
+begin
+   -- Work with the number made negative: every whole number has a
+   -- negative twin, but the lowest one has no positive twin.
+   if Work > 0 then
+      Work := -Work;
+   end if;
+   Probe := Work;
+   while Probe <= -10 loop
+      Probe := Probe / 10;
+      Count := Count + 1;
+   end loop;
+   if Negative then
+      Count := Count + 1;
+   end if;
+   Block := Aegis_New_Text (Count);
+   Spot := Block + 8 + Count - 1;
+   loop
+      Unchecked_Poke_8 (Spot, 48 - Work rem 10);
+      Work := Work / 10;
+      exit when Work = 0;
+      Spot := Spot - 1;
+   end loop;
+   if Negative then
+      Unchecked_Poke_8 (Block + 8, 45);
+   end if;
+   return Unchecked_Text (Block);
+end Image;
+
+-- Output ------------------------------------------------------------
+--
+-- Standard output (1) is kept in a buffer and written in large pieces;
+-- it is written out when the buffer fills, before anything goes to
+-- another file (so errors appear after what was printed before them),
+-- before reading standard input, and when the program ends.
+
+procedure Aegis_Raw_Write (Fd : Integer; From : Address; Count : Integer) is
+   Next : Address := From;
+   Left : Integer := Count;
+   Done : Integer;
+begin
+   if Aegis_Firmware_Table /= 0 then
+      Aegis_Firmware_Write (From, Count);
+      return;
+   end if;
+   while Left > 0 loop
+      Done := Unchecked_Syscall (1, Fd, Next, Left);
+      if Done = -4 then          -- interrupted: try again
+         Done := 0;
+      elsif Done < 0 then
+         exit;
+      end if;
+      Next := Next + Done;
+      Left := Left - Done;
+   end loop;
+end Aegis_Raw_Write;
+
+procedure Aegis_Flush is
+   Waiting : constant Integer := Aegis_Out_Used;
+begin
+   if Waiting > 0 then
+      Aegis_Out_Used := 0;
+      Aegis_Raw_Write (1, Aegis_Out_Buffer, Waiting);
+   end if;
+end Aegis_Flush;
+
+-- Write out anything printed so far, straight away.
+procedure Flush is
+begin
+   Aegis_Flush;
+end Flush;
+
+procedure Aegis_Write_Bytes (Fd : Integer; From : Address; Count : Integer) is
+begin
+   if Fd /= 1 or else Aegis_Firmware_Table /= 0 then
+      Aegis_Flush;
+      Aegis_Raw_Write (Fd, From, Count);
+      return;
+   end if;
+   if Aegis_Out_Size = 0 then
+      Aegis_Out_Size := 65_536;
+      Aegis_Out_Buffer := Aegis_Alloc (Aegis_Out_Size);
+   end if;
+   if Aegis_Out_Used + Count > Aegis_Out_Size then
+      Aegis_Flush;
+   end if;
+   if Count >= Aegis_Out_Size then
+      Aegis_Raw_Write (1, From, Count);
+   else
+      Unchecked_Copy (From, Aegis_Out_Buffer + Aegis_Out_Used, Count);
+      Aegis_Out_Used := Aegis_Out_Used + Count;
+   end if;
+end Aegis_Write_Bytes;
+
+procedure Aegis_Write_Text (Fd : Integer; T : Text) is
+begin
+   Aegis_Write_Bytes (Fd, Unchecked_Address (T) + 8, Length (T));
+end Aegis_Write_Text;
+
+procedure Aegis_Write_Char (Fd : Integer; C : Character) is
+begin
+   Aegis_Char_Spot (1) := U8 (C);
+   Aegis_Write_Bytes (Fd, Unchecked_Address (Aegis_Char_Spot), 1);
+end Aegis_Write_Char;
+
+-- Write_All (Fd, Buffer, Count): write it all straight away; 0, or a
+-- negative error number.
+function Aegis_Write_All (Fd : Integer; From : Address; Count : Integer)
+  return Integer is
+   Next : Address := From;
+   Left : Integer := Count;
+   Done : Integer;
+begin
+   if Fd = 1 then
+      Aegis_Flush;
+   end if;
+   while Left > 0 loop
+      Done := Unchecked_Syscall (1, Fd, Next, Left);
+      if Done < 0 and then Done /= -4 then
+         return Done;
+      elsif Done > 0 then
+         Next := Next + Done;
+         Left := Left - Done;
+      end if;
+   end loop;
+   return 0;
+end Aegis_Write_All;
+
+-- Read_Bytes (Fd, Buffer): how many bytes came, 0 at the end of the
+-- file, or a negative error number.
+function Aegis_Read_Bytes (Fd : Integer; Into : Address; Size : Integer)
+  return Integer is
+   Got : Integer;
+begin
+   if Fd = 0 then
+      Aegis_Flush;               -- show any question before waiting
+   end if;
+   loop
+      Got := Unchecked_Syscall (0, Fd, Into, Size);
+      exit when Got /= -4;       -- interrupted: try again
+   end loop;
+   return Got;
+end Aegis_Read_Bytes;
+
+-- The program -------------------------------------------------------
+
+-- How many arguments the program was started with (not counting its
+-- own name).
+function Argument_Count return Natural is
+begin
+   return Aegis_Arg_Count - 1 - Aegis_Arg_Shift;
+end Argument_Count;
+
+-- Drop the program's name: Argument (1) becomes its name (Argument (0),
+-- Command_Name) and the rest move down one. For a program that runs
+-- another by name, like  athenutilis cat file.
+procedure Shift_Arguments is
+begin
+   if Argument_Count > 0 then
+      Aegis_Arg_Shift := Aegis_Arg_Shift + 1;
+   end if;
+end Shift_Arguments;
+
+-- The text of the zero-ended bytes at Start (as the kernel gives them).
+function Aegis_From_C (Start : Address) return Text is
+   Size  : Natural := 0;
+   Block : Address;
+begin
+   while Unchecked_Peek_8 (Start + Size) /= 0 loop
+      Size := Size + 1;
+   end loop;
+   Block := Aegis_New_Text (Size);
+   Unchecked_Copy (Start, Block + 8, Size);
+   return Unchecked_Text (Block);
+end Aegis_From_C;
+
+-- T as zero-ended bytes, for the kernel.
+function Aegis_To_C (T : Text) return Address is
+   Size  : constant Natural := Length (T);
+   Block : constant Address := Aegis_Alloc (Size + 1);
+begin
+   Unchecked_Copy (Unchecked_Address (T) + 8, Block, Size);
+   Unchecked_Poke_8 (Block + Size, 0);
+   return Block;
+end Aegis_To_C;
+
+-- Argument (1) is the first argument; Argument (0) is the program's name.
+function Argument (Index : Natural) return Text is
+begin
+   if Index > Argument_Count then
+      Aegis_Fail ("Argument " & Image (Index) & " was asked for, but the "
+                  & "program was given " & Image (Argument_Count) & ".");
+   end if;
+   return Aegis_From_C
+     (Address (Unchecked_Peek_64
+                 (Aegis_Arg_Vector + 8 * (Index + Aegis_Arg_Shift))));
+end Argument;
+
+function Command_Name return Text is
+begin
+   return Argument (0);
+end Command_Name;
+
+-- The exit code the program will end with, when Main finishes.
+procedure Set_Exit_Code (Code : Integer) is
+begin
+   Aegis_Exit_Code := Code;
+end Set_Exit_Code;
+
+-- End the program straight away.
+procedure Stop (Code : Integer) is
+begin
+   Aegis_Flush;
+   if Aegis_Firmware_Table /= 0 then
+      -- A UEFI application has nowhere to go back to from here: wait.
+      loop
+         Unchecked_Firmware_Call (Aegis_Boot_Service (28), 1_000_000);   -- Stall
+      end loop;
+   end if;
+   Unchecked_Syscall (60, Code);
+end Stop;
+
+procedure Aegis_Fail (Message : Text) is
+begin
+   if Aegis_Firmware_Table /= 0 then
+      Aegis_Write_Text (2, Message);
+      Aegis_Write_Char (2, Character (10));
+      Stop (1);
+   end if;
+   Aegis_Write_Text (2, Command_Name & ": " & Message);
+   Aegis_Write_Char (2, Character (10));
+   Stop (1);
+end Aegis_Fail;
+
+-- The environment -----------------------------------------------------
+
+-- Where the value of the environment variable Name starts, or 0.
+function Aegis_Env_Value (Name : Text) return Address is
+   Spot  : Address := Aegis_Arg_Vector + 8 * (Aegis_Arg_Count + 1);
+   Entry : Address;
+   Size  : constant Natural := Length (Name);
+   Same  : Boolean;
+begin
+   loop
+      Entry := Address (Unchecked_Peek_64 (Spot));
+      exit when Entry = 0;
+      Same := True;
+      for I in 1 .. Size loop
+         if Unchecked_Peek_8 (Entry + I - 1) /= Integer (Name (I)) then
+            Same := False;
+            exit;
+         end if;
+      end loop;
+      if Same and then Unchecked_Peek_8 (Entry + Size) = 61 then  -- '='
+         return Entry + Size + 1;
+      end if;
+      Spot := Spot + 8;
+   end loop;
+   return Address (0);
+end Aegis_Env_Value;
+
+-- The value of an environment variable, like Environment ("HOME");
+-- "" if there is none.
+function Environment (Name : Text) return Text is
+   Value : constant Address := Aegis_Env_Value (Name);
+begin
+   if Value = 0 then
+      return "";
+   end if;
+   return Aegis_From_C (Value);
+end Environment;
+
+function Environment_Exists (Name : Text) return Boolean is
+begin
+   return Aegis_Env_Value (Name) /= 0;
+end Environment_Exists;
+
+-- Errors --------------------------------------------------------------
+
+-- What a Linux error number means, in the same words as other Linux
+-- programs use: Error_Message (2) is "No such file or directory".
+-- Negative numbers (as the file operations give back) work too.
+function Error_Message (Code : Integer) return Text is
+   N : Integer := Code;
+begin
+   if N < 0 then
+      N := -N;
+   end if;
+   case N is
+      when 1 => return "Operation not permitted";
+      when 2 => return "No such file or directory";
+      when 3 => return "No such process";
+      when 4 => return "Interrupted system call";
+      when 5 => return "Input/output error";
+      when 9 => return "Bad file descriptor";
+      when 11 => return "Resource temporarily unavailable";
+      when 12 => return "Cannot allocate memory";
+      when 13 => return "Permission denied";
+      when 16 => return "Device or resource busy";
+      when 17 => return "File exists";
+      when 18 => return "Invalid cross-device link";
+      when 20 => return "Not a directory";
+      when 21 => return "Is a directory";
+      when 22 => return "Invalid argument";
+      when 24 => return "Too many open files";
+      when 26 => return "Text file busy";
+      when 27 => return "File too large";
+      when 28 => return "No space left on device";
+      when 30 => return "Read-only file system";
+      when 32 => return "Broken pipe";
+      when 36 => return "File name too long";
+      when 39 => return "Directory not empty";
+      when 40 => return "Too many levels of symbolic links";
+      when others => return "Unknown error " & Image (N);
+   end case;
+end Error_Message;
+
+-- The error number behind the last Current_Directory or Directory_Names
+-- that gave back "".
+function Last_Error return Integer is
+begin
+   return Aegis_Last_Error;
+end Last_Error;
+
+-- Files ---------------------------------------------------------------
+--
+-- These give back a file number (0 and up) or nothing on success, or a
+-- negative error number: Error_Message turns it into words.
+
+function Open_File (Path : Text) return Integer is
+begin
+   -- open (path, read only + close on exec)
+   return Unchecked_Syscall (2, Aegis_To_C (Path), 524_288, 0);
+end Open_File;
+
+-- Create Path (or empty it if it is there) for writing. Mode is its
+-- permissions, like 8#644#.
+function Create_File (Path : Text; Mode : Integer) return Integer is
+begin
+   -- write only + create + truncate + close on exec
+   return Unchecked_Syscall (2, Aegis_To_C (Path), 1 + 64 + 512 + 524_288,
+                             Mode);
+end Create_File;
+
+procedure Close_File (Fd : Integer) is
+begin
+   Unchecked_Syscall (3, Fd);
+end Close_File;
+
+function Make_Directory (Path : Text; Mode : Integer) return Integer is
+begin
+   return Unchecked_Syscall (83, Aegis_To_C (Path), Mode);
+end Make_Directory;
+
+function Remove_File (Path : Text) return Integer is
+begin
+   return Unchecked_Syscall (87, Aegis_To_C (Path));
+end Remove_File;
+
+function Remove_Directory (Path : Text) return Integer is
+begin
+   return Unchecked_Syscall (84, Aegis_To_C (Path));
+end Remove_Directory;
+
+-- The directory the program is working in; "" if that can't be found
+-- (Last_Error says why).
+function Current_Directory return Text is
+   Block : constant Address := Aegis_Alloc (4096);
+   Got   : constant Integer := Unchecked_Syscall (79, Block, 4096);
+begin
+   if Got < 0 then
+      Aegis_Last_Error := -Got;
+      return "";
+   end if;
+   return Aegis_From_C (Block);
+end Current_Directory;
+
+-- stat (Follow) or lstat into Into: 0 or a negative error number.
+function Aegis_Stat (Path : Text; Follow : Boolean; Into : Address)
+  return Integer is
+begin
+   if Follow then
+      return Unchecked_Syscall (4, Aegis_To_C (Path), Into);
+   end if;
+   return Unchecked_Syscall (6, Aegis_To_C (Path), Into);
+end Aegis_Stat;
+
+-- The kind of file stat found: 4 directory, 8 regular file, 10 link, ...
+function Aegis_Kind_Of (Block : Address) return Integer is
+begin
+   return Unchecked_Peek_8 (Block + 25) / 16;
+end Aegis_Kind_Of;
+
+-- Whether Path names something (following links to what they point at).
+function Exists (Path : Text) return Boolean is
+begin
+   return Aegis_Stat (Path, True, Unchecked_Address (Aegis_Stat_A)) = 0;
+end Exists;
+
+-- Whether Path is a directory, or a link to one.
+function Is_Directory (Path : Text) return Boolean is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+begin
+   return Aegis_Stat (Path, True, Block) = 0
+     and then Aegis_Kind_Of (Block) = 4;
+end Is_Directory;
+
+-- Whether Path is a symbolic link itself (even one pointing nowhere).
+function Is_Link (Path : Text) return Boolean is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+begin
+   return Aegis_Stat (Path, False, Block) = 0
+     and then Aegis_Kind_Of (Block) = 10;
+end Is_Link;
+
+-- Whether two names lead to the very same file.
+function Same_File (A, B : Text) return Boolean is
+   X : constant Address := Unchecked_Address (Aegis_Stat_A);
+   Y : constant Address := Unchecked_Address (Aegis_Stat_B);
+begin
+   return Aegis_Stat (A, True, X) = 0 and then Aegis_Stat (B, True, Y) = 0
+     and then Unchecked_Peek_64 (X) = Unchecked_Peek_64 (Y)          -- device
+     and then Unchecked_Peek_64 (X + 8) = Unchecked_Peek_64 (Y + 8); -- inode
+end Same_File;
+
+-- The names in a directory (without . and ..), each followed by
+-- Character (0), in the order the kernel lists them. "" if the directory
+-- can't be read (Last_Error says why) or is empty (Last_Error is 0).
+function Directory_Names (Path : Text) return Text is
+   Fd     : constant Integer :=
+     Unchecked_Syscall (2, Aegis_To_C (Path), 524_288 + 65_536, 0);
+   Block  : Address;
+   Got    : Integer;
+   Spot   : Integer;
+   Name   : Text;
+   Result : Text := "";
+begin
+   Aegis_Last_Error := 0;
+   if Fd < 0 then
+      Aegis_Last_Error := -Fd;
+      return "";
+   end if;
+   Block := Aegis_Alloc (32_768);
+   loop
+      Got := Unchecked_Syscall (217, Fd, Block, 32_768);   -- getdents64
+      if Got < 0 then
+         Aegis_Last_Error := -Got;
+         Result := "";
+         exit;
+      end if;
+      exit when Got = 0;
+      Spot := 0;
+      while Spot < Got loop
+         Name := Aegis_From_C (Block + Spot + 19);
+         if Name /= "." and Name /= ".." then
+            Result := Result & Name & Character (0);
+         end if;
+         -- each entry's length is 2 bytes at 16
+         Spot := Spot + Unchecked_Peek_8 (Block + Spot + 16)
+                 + 256 * Unchecked_Peek_8 (Block + Spot + 17);
+      end loop;
+   end loop;
+   Close_File (Fd);
+   return Result;
+end Directory_Names;
+
+-- Whether Path is a regular file (following links).
+function Is_Regular_File (Path : Text) return Boolean is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+begin
+   return Aegis_Stat (Path, True, Block) = 0
+     and then Aegis_Kind_Of (Block) = 8;
+end Is_Regular_File;
+
+-- How many bytes the file Path holds, or a negative error number.
+function File_Size (Path : Text) return Integer is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+   Got   : constant Integer := Aegis_Stat (Path, True, Block);
+begin
+   if Got < 0 then
+      return Got;
+   end if;
+   return Unchecked_Peek_64 (Block + 48);
+end File_Size;
+
+-- The same two, for a file already open (like 0, standard input).
+function Open_File_Is_Regular (Fd : Integer) return Boolean is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+begin
+   return Unchecked_Syscall (5, Fd, Block) = 0
+     and then Aegis_Kind_Of (Block) = 8;
+end Open_File_Is_Regular;
+
+function Open_File_Size (Fd : Integer) return Integer is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+   Got   : constant Integer := Unchecked_Syscall (5, Fd, Block);
+begin
+   if Got < 0 then
+      return Got;
+   end if;
+   return Unchecked_Peek_64 (Block + 48);
+end Open_File_Size;
+
+-- Set Path's permissions, like 8#755#: 0 or a negative error number.
+function Change_Mode (Path : Text; Mode : Integer) return Integer is
+begin
+   return Unchecked_Syscall (90, Aegis_To_C (Path), Mode);
+end Change_Mode;
+
+-- The permissions new files are made without (the umask), like 8#022#.
+function Umask return Integer is
+   Old : constant Integer := Unchecked_Syscall (95, 8#022#);
+begin
+   Unchecked_Syscall (95, Old);
+   return Old;
+end Umask;
+
+-- Everything about a file ----------------------------------------------
+
+type File_Kind is (Regular_File, Directory_File, Link_File, Pipe_File,
+                   Character_Device, Block_Device, Socket_File, Other_File);
+
+-- What stat finds out about a file. Times are seconds since 1970-01-01
+-- 00:00 UTC (and the nanoseconds past that second).
+type File_Info is record
+   Kind           : File_Kind;
+   Mode           : Integer;   -- permissions and the set-id bits: 8#7777#
+   Links          : Integer;
+   Owner, Group   : Integer;   -- user and group numbers
+   Size           : Integer;   -- bytes
+   Blocks         : Integer;   -- 512-byte blocks in use
+   Device, Inode  : Integer;   -- together, which file this is
+   Special        : Integer;   -- the device a device file stands for
+   Accessed       : Integer;
+   Accessed_Nanos : Integer;
+   Modified       : Integer;
+   Modified_Nanos : Integer;
+   Changed        : Integer;
+   Changed_Nanos  : Integer;
+end record;
+
+-- Fill Info from a stat block.
+procedure Aegis_Fill_Info (Block : Address; Info : in out File_Info) is
+   Low_32 : constant Integer := 16#FFFF_FFFF#;
+   Mode   : constant Integer := Unchecked_Peek_64 (Block + 24) and Low_32;
+begin
+   case Shift_Right (Mode, 12) and 15 is
+      when 8 => Info.Kind := Regular_File;
+      when 4 => Info.Kind := Directory_File;
+      when 10 => Info.Kind := Link_File;
+      when 1 => Info.Kind := Pipe_File;
+      when 2 => Info.Kind := Character_Device;
+      when 6 => Info.Kind := Block_Device;
+      when 12 => Info.Kind := Socket_File;
+      when others => Info.Kind := Other_File;
+   end case;
+   Info.Mode := Mode and 8#7777#;
+   Info.Links := Unchecked_Peek_64 (Block + 16);
+   Info.Owner := Unchecked_Peek_64 (Block + 28) and Low_32;
+   Info.Group := Unchecked_Peek_64 (Block + 32) and Low_32;
+   Info.Special := Unchecked_Peek_64 (Block + 40);
+   Info.Size := Unchecked_Peek_64 (Block + 48);
+   Info.Blocks := Unchecked_Peek_64 (Block + 64);
+   Info.Device := Unchecked_Peek_64 (Block);
+   Info.Inode := Unchecked_Peek_64 (Block + 8);
+   Info.Accessed := Unchecked_Peek_64 (Block + 72);
+   Info.Accessed_Nanos := Unchecked_Peek_64 (Block + 80);
+   Info.Modified := Unchecked_Peek_64 (Block + 88);
+   Info.Modified_Nanos := Unchecked_Peek_64 (Block + 96);
+   Info.Changed := Unchecked_Peek_64 (Block + 104);
+   Info.Changed_Nanos := Unchecked_Peek_64 (Block + 112);
+end Aegis_Fill_Info;
+
+-- Find out about Path (following links, or with Follow False about a
+-- link itself): 0, or a negative error number.
+function Get_File_Info (Path : Text; Follow : Boolean; Info : in out File_Info)
+  return Integer is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+   Got   : constant Integer := Aegis_Stat (Path, Follow, Block);
+begin
+   if Got = 0 then
+      Aegis_Fill_Info (Block, Info);
+   end if;
+   return Got;
+end Get_File_Info;
+
+-- The same for a file already open (like 0, standard input).
+function Get_Open_File_Info (Fd : Integer; Info : in out File_Info)
+  return Integer is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+   Got   : constant Integer := Unchecked_Syscall (5, Fd, Block);
+begin
+   if Got = 0 then
+      Aegis_Fill_Info (Block, Info);
+   end if;
+   return Got;
+end Get_Open_File_Info;
+
+-- Where the symbolic link Path points; "" if it can't be read
+-- (Last_Error says why).
+function Read_Link (Path : Text) return Text is
+   Block : constant Address := Aegis_Alloc (4097);
+   Got   : constant Integer :=
+     Unchecked_Syscall (89, Aegis_To_C (Path), Block, 4096);
+begin
+   if Got < 0 then
+      Aegis_Last_Error := -Got;
+      return "";
+   end if;
+   Unchecked_Poke_8 (Block + Got, 0);
+   return Aegis_From_C (Block);
+end Read_Link;
+
+type Aegis_Times is array (1 .. 4) of Integer;
+Aegis_Time_Pair : Aegis_Times;
+
+-- Set when Path was last read and changed (seconds since 1970).
+function Set_File_Times (Path : Text; Accessed, Modified : Integer)
+  return Integer is
+begin
+   Aegis_Time_Pair (1) := Accessed;
+   Aegis_Time_Pair (2) := 0;
+   Aegis_Time_Pair (3) := Modified;
+   Aegis_Time_Pair (4) := 0;
+   -- utimensat (the current directory, path, times, 0)
+   return Unchecked_Syscall (280, -100, Aegis_To_C (Path),
+                             Unchecked_Address (Aegis_Time_Pair), 0);
+end Set_File_Times;
+
+-- Whether this program may read (4), write (2) or run (1) Path; add
+-- them up to ask about several.
+function Can_Access (Path : Text; How : Integer) return Boolean is
+begin
+   return Unchecked_Syscall (269, -100, Aegis_To_C (Path), How) = 0;
+end Can_Access;
+
+-- Whether the open file Fd is a terminal.
+function Is_Terminal (Fd : Integer) return Boolean is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+begin
+   return Unchecked_Syscall (16, Fd, 16#5401#, Block) = 0;   -- TCGETS
+end Is_Terminal;
+
+-- How wide the terminal on standard output is; 80 if it isn't one.
+function Terminal_Columns return Natural is
+   Block : constant Address := Unchecked_Address (Aegis_Stat_A);
+   Cols  : Integer;
+begin
+   if Unchecked_Syscall (16, 1, 16#5413#, Block) = 0 then    -- TIOCGWINSZ
+      Cols := Unchecked_Peek_8 (Block + 2) + 256 * Unchecked_Peek_8 (Block + 3);
+      if Cols > 0 then
+         return Cols;
+      end if;
+   end if;
+   return 80;
+end Terminal_Columns;
+
+function Rename_File (From, To : Text) return Integer is
+begin
+   return Unchecked_Syscall (82, Aegis_To_C (From), Aegis_To_C (To));
+end Rename_File;
+
+-- Make Path a symbolic link pointing at Target.
+function Make_Link (Target, Path : Text) return Integer is
+begin
+   return Unchecked_Syscall (88, Aegis_To_C (Target), Aegis_To_C (Path));
+end Make_Link;
+
+function Effective_User return Integer is
+begin
+   return Unchecked_Syscall (107);
+end Effective_User;
+
+function Effective_Group return Integer is
+begin
+   return Unchecked_Syscall (108);
+end Effective_Group;
+
+-- Seconds since 1970-01-01 00:00 UTC.
+function Current_Time return Integer is
+begin
+   if Unchecked_Syscall (228, 0, Unchecked_Address (Aegis_Time_Pair)) /= 0
+   then
+      return 0;
+   end if;
+   return Aegis_Time_Pair (1);
+end Current_Time;
+
+-- Processes -------------------------------------------------------------
+--
+-- Lists of arguments or environment entries are written the same way as
+-- Directory_Names gives names: each one followed by Character (0), like
+--   "/bin/sh" & Character (0) & "-c" & Character (0) & "echo hi" & Character (0)
+
+-- A zero-ended array of zero-ended strings, as execve wants, made from
+-- such a list.
+function Aegis_C_Vector (List : Text) return Address is
+   Count : Natural := 0;
+   Start : Positive := 1;
+   N     : Natural := 0;
+   Block : Address;
+begin
+   for I in 1 .. Length (List) loop
+      if List (I) = Character (0) then
+         Count := Count + 1;
+      end if;
+   end loop;
+   Block := Aegis_Alloc (8 * (Count + 1));
+   for I in 1 .. Length (List) loop
+      if List (I) = Character (0) then
+         Unchecked_Poke_64 (Block + 8 * N,
+                            Integer (Aegis_To_C (List (Start .. I - 1))));
+         N := N + 1;
+         Start := I + 1;
+      end if;
+   end loop;
+   Unchecked_Poke_64 (Block + 8 * Count, 0);
+   return Block;
+end Aegis_C_Vector;
+
+-- Make a copy of this process: 0 in the copy (the child), the child's
+-- process number in the original, or a negative error number.
+function Fork return Integer is
+begin
+   Aegis_Flush;            -- or both would write what was waiting
+   return Unchecked_Syscall (57);
+end Fork;
+
+-- Replace this program with Path, given Arguments and Environment (both
+-- lists as above). It only comes back if that fails: a negative error.
+function Execute (Path, Arguments, Environment : Text) return Integer is
+begin
+   Aegis_Flush;
+   return Unchecked_Syscall (59, Aegis_To_C (Path),
+                             Aegis_C_Vector (Arguments),
+                             Aegis_C_Vector (Environment));
+end Execute;
+
+type Aegis_Status_Word is array (1 .. 1) of Integer;
+Aegis_Wait_Status : Aegis_Status_Word;
+
+-- Wait for any child to end: its process number (with its wait status in
+-- Status), or a negative error (-10: there are no children).
+function Wait_Any (Status : in out Integer) return Integer is
+   Got : Integer;
+begin
+   Aegis_Wait_Status (1) := 0;
+   loop
+      Got := Unchecked_Syscall (61, -1, Unchecked_Address (Aegis_Wait_Status),
+                                0, 0);
+      exit when Got /= -4;   -- interrupted: wait again
+   end loop;
+   Status := Aegis_Wait_Status (1) and 16#FFFF_FFFF#;
+   return Got;
+end Wait_Any;
+
+-- What a wait status means: the exit code if the program ended by
+-- itself, else -1 (Exit_Signal says which signal ended it).
+function Exit_Code (Status : Integer) return Integer is
+begin
+   if (Status and 16#7F#) = 0 then
+      return Shift_Right (Status, 8) and 16#FF#;
+   end if;
+   return -1;
+end Exit_Code;
+
+function Exit_Signal (Status : Integer) return Integer is
+begin
+   return Status and 16#7F#;
+end Exit_Signal;
+
+-- Send signal Signal (15 asks to stop, 9 forces it) to process Pid; -1
+-- means every process this one may signal.
+function Send_Signal (Pid, Signal : Integer) return Integer is
+begin
+   return Unchecked_Syscall (62, Pid, Signal);
+end Send_Signal;
+
+type Aegis_Sig_Action is array (1 .. 4) of Integer;
+Aegis_Ignore_Action : Aegis_Sig_Action;
+
+-- From now on, signal Signal does nothing to this process.
+procedure Ignore_Signal (Signal : Integer) is
+begin
+   Aegis_Ignore_Action (1) := 1;        -- SIG_IGN
+   Unchecked_Syscall (13, Signal, Unchecked_Address (Aegis_Ignore_Action),
+                      0, 8);
+end Ignore_Signal;
+
+-- Wait this many milliseconds.
+procedure Sleep (Milliseconds : Natural) is
+begin
+   Aegis_Time_Pair (1) := Milliseconds / 1000;
+   Aegis_Time_Pair (2) := (Milliseconds mod 1000) * 1_000_000;
+   Unchecked_Syscall (35, Unchecked_Address (Aegis_Time_Pair), 0);
+end Sleep;
+
+function Process_Id return Integer is
+begin
+   return Unchecked_Syscall (39);
+end Process_Id;
+
+-- Start a new session, with this process leading it.
+function New_Session return Integer is
+begin
+   return Unchecked_Syscall (112);
+end New_Session;
+
+-- Make the terminal open on Fd this session's controlling terminal, with
+-- this process's group in the foreground.
+function Take_Terminal (Fd : Integer) return Integer is
+   Got : Integer;
+begin
+   Got := Unchecked_Syscall (16, Fd, 16#540E#, 0);              -- TIOCSCTTY
+   if Got /= 0 then
+      return Got;
+   end if;
+   Aegis_Time_Pair (1) := Process_Id;
+   return Unchecked_Syscall (16, Fd, 16#5410#,                   -- TIOCSPGRP
+                             Unchecked_Address (Aegis_Time_Pair));
+end Take_Terminal;
+
+function Change_Directory (Path : Text) return Integer is
+begin
+   return Unchecked_Syscall (80, Aegis_To_C (Path));
+end Change_Directory;
+
+-- Write everything waiting in the kernel out to the disks.
+procedure Sync_Disks is
+begin
+   Unchecked_Syscall (162);
+end Sync_Disks;
+
+-- Power the machine off, restart it, or halt it, at once (no shutdown:
+-- see Vesta). Only comes back if not allowed: a negative error.
+type Machine_Stop is (Power_Off, Restart, Halt);
+
+function Stop_Machine (How : Machine_Stop) return Integer is
+   Command : Integer;
+begin
+   case How is
+      when Power_Off => Command := 16#4321_FEDC#;
+      when Restart => Command := 16#0123_4567#;
+      when Halt => Command := 16#CDEF_0123#;
+   end case;
+   Aegis_Flush;
+   return Unchecked_Syscall (169, 16#FEE1_DEAD#, 672_274_793, Command);
+end Stop_Machine;
+
+-- Open Path to read and write it (it must already exist): a file
+-- number, or a negative error number.
+function Open_File_For_Update (Path : Text) return Integer is
+begin
+   return Unchecked_Syscall (2, Aegis_To_C (Path), 2 + 524_288, 0);
+end Open_File_For_Update;
+
+-- Move to byte Position of an open file, for the next read or write:
+-- the new position, or a negative error number.
+function Seek_File (Fd, Position : Integer) return Integer is
+begin
+   return Unchecked_Syscall (8, Fd, Position, 0);
+end Seek_File;
+
+-- Make everything written to an open file durable on the disk: 0, or a
+-- negative error number.
+function Sync_File (Fd : Integer) return Integer is
+begin
+   return Unchecked_Syscall (74, Fd);
+end Sync_File;
+
+-- Text and C ----------------------------------------------------------------
+
+-- A C string (bytes ending with a 0, at A) as Text. A null address gives "".
+function From_C_String (A : Address) return Text is
+   T : Text := "";
+   I : Integer := 0;
+   C : Integer;
+begin
+   if A = Address (0) then
+      return "";
+   end if;
+   loop
+      C := Unchecked_Peek_8 (A + I);
+      exit when C = 0;
+      T := T & Character (C);
+      I := I + 1;
+   end loop;
+   return T;
+end From_C_String;
+
+-- T as a C string: the address of its bytes followed by a 0. The memory
+-- stays while the program (or the library's user) runs.
+function C_String (T : Text) return Address is
+   Copy : constant Text := T & Character (0);
+begin
+   return Unchecked_Address (Copy) + 8;
+end C_String;
+
+-- Variadic exports ----------------------------------------------------------
+-- (export Name as "c_name" variadic;  C may pass more values after Name's
+-- own, as to printf. They are read in order, one at a time, as C's va_arg
+-- reads them: C_Next_Argument for a number or an address, C_Next_Float
+-- for a double (its 64 bits, as they are). Read as many as the fixed
+-- values say there are - like C, nothing else knows.)
+
+function Aegis_Va_Offsets return Integer is
+begin
+   return Unchecked_Peek_64 (Aegis_C_Va);    -- gp_offset, fp_offset << 32
+end Aegis_Va_Offsets;
+
+function Aegis_Va_Overflow return Integer is
+   Over : constant Address := Address (Unchecked_Peek_64 (Aegis_C_Va + 8));
+   V    : constant Integer := Unchecked_Peek_64 (Over);
+begin
+   Unchecked_Poke_64 (Aegis_C_Va + 8, Integer (Over + 8));
+   return V;
+end Aegis_Va_Overflow;
+
+-- The next value a C caller passed (an int, a long, a pointer): all 64
+-- bits of its register; an int is in the low 32 (see From_C_Int).
+function C_Next_Argument return Integer is
+   V    : Integer;
+   Gp   : Integer;
+   Fp   : Integer;
+   Regs : Address;
+begin
+   if Aegis_C_Va = Address (0) then
+      return 0;                    -- not inside a variadic export
+   end if;
+   V := Aegis_Va_Offsets;
+   Gp := V mod 4_294_967_296;
+   Fp := V / 4_294_967_296;
+   if Gp < 48 then
+      Regs := Address (Unchecked_Peek_64 (Aegis_C_Va + 16));
+      Unchecked_Poke_64 (Aegis_C_Va, Gp + 8 + Fp * 4_294_967_296);
+      return Unchecked_Peek_64 (Regs + Gp);
+   end if;
+   return Aegis_Va_Overflow;
+end C_Next_Argument;
+
+-- The next double a C caller passed, as its 64 bits.
+function C_Next_Float return Integer is
+   V    : Integer;
+   Gp   : Integer;
+   Fp   : Integer;
+   Regs : Address;
+begin
+   if Aegis_C_Va = Address (0) then
+      return 0;
+   end if;
+   V := Aegis_Va_Offsets;
+   Gp := V mod 4_294_967_296;
+   Fp := V / 4_294_967_296;
+   if Fp < 176 then
+      Regs := Address (Unchecked_Peek_64 (Aegis_C_Va + 16));
+      Unchecked_Poke_64 (Aegis_C_Va, Gp + (Fp + 16) * 4_294_967_296);
+      return Unchecked_Peek_64 (Regs + Fp);
+   end if;
+   return Aegis_Va_Overflow;
+end C_Next_Float;
+
+-- The caller's va_list itself (C's va_list *), for a C function that
+-- takes one (vprintf's kind). Address 0 outside a variadic export.
+function C_Va_List return Address is
+begin
+   return Aegis_C_Va;
+end C_Va_List;
+
+-- A C int (the low 32 bits of a register, signed) as a number.
+function From_C_Int (V : Integer) return Integer is
+   Low : constant Integer := V mod 4_294_967_296;
+begin
+   if Low >= 2_147_483_648 then
+      return Low - 4_294_967_296;
+   end if;
+   return Low;
+end From_C_Int;

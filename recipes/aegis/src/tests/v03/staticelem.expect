@@ -1,0 +1,5 @@
+tests/v03/staticelem.aeg:6:7: R has no element 0.
+ 6 |    R (0) := 1;
+   |       ^
+   R is a Row, with elements 1 to 3.
+exit 1

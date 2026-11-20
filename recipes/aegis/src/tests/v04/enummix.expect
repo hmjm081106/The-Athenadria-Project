@@ -1,0 +1,5 @@
+tests/v04/enummix.aeg:6:9: You can't do arithmetic with a Light.
+ 6 |    L := L + 1;
+   |         ^
+   Integer (L) gives its position, counting from 0.
+exit 1

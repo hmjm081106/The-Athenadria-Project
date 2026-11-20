@@ -1,0 +1,11 @@
+type Point is record
+   X : Integer;
+end record;
+type Point_Ptr is access Point;
+
+procedure Main is
+   P : Point_Ptr;
+begin
+   Print ("before");
+   P.X := 1;
+end Main;

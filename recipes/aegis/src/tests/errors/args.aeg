@@ -1,0 +1,9 @@
+function Square (N : Integer) return Integer is
+begin
+   return N * N;
+end Square;
+
+procedure Main is
+begin
+   Print (Square (3, 4));
+end Main;

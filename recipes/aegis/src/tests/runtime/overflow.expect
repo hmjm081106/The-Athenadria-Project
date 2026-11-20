@@ -1,0 +1,3 @@
+tests/runtime/overflow.aeg stopped at line 4:
+   The result of this calculation is too big for a 64-bit number.
+exit 1

@@ -1,0 +1,6 @@
+procedure Main is
+begin
+   Print ("before");
+   Stop (7);
+   Print ("never");
+end Main;

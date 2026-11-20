@@ -1,0 +1,4 @@
+1
+tests/runtime/noreturn.aeg stopped at line 8:
+   The function Sign reached its end without giving back a value.
+exit 1

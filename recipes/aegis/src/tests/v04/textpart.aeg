@@ -1,0 +1,10 @@
+type Info is record
+   Name : Text;
+end record;
+
+procedure Main is
+   I : Info;
+begin
+   I.Name := "abc";
+   I.Name (1) := 'x';
+end Main;

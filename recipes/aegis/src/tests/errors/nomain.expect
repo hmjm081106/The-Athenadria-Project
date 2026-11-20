@@ -1,0 +1,10 @@
+tests/errors/nomain.aeg:1:1: This program has no procedure called Main.
+ 1 | procedure Start is
+   | ^
+   Every Aegis program starts at a procedure called Main:
+   
+      procedure Main is
+      begin
+         Print ("Hello");
+      end Main;
+exit 1

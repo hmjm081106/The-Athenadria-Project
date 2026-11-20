@@ -1,0 +1,50 @@
+-- arrays, in out values, Length
+type Counts is array (0 .. 9) of Natural;
+type Bytes is array (1 .. 8) of U8;
+
+Totals : Counts;
+
+procedure Bump (C : in out Counts; Digit : Natural) is
+begin
+   C (Digit) := C (Digit) + 1;
+end Bump;
+
+procedure Swap (A, B : in out Integer) is
+   T : constant Integer := A;
+begin
+   A := B;
+   B := T;
+end Swap;
+
+function Sum (C : Counts) return Natural is
+   S : Natural := 0;
+begin
+   for I in 0 .. 9 loop
+      S := S + C (I);
+   end loop;
+   return S;
+end Sum;
+
+procedure Main is
+   Copy : Counts;
+   B    : Bytes;
+   X    : Integer := 1;
+   Y    : Integer := 2;
+begin
+   for N in 1 .. 25 loop
+      Bump (Totals, N mod 10);
+   end loop;
+   Copy := Totals;
+   Bump (Totals, 7);
+   Print ("Totals (5) = ", Totals (5), ", Totals (7) = ", Totals (7),
+          ", Copy (7) = ", Copy (7));
+   Print ("Sum = ", Sum (Totals), ", Length = ", Length (Totals));
+   Swap (X, Y);
+   Print ("X = ", X, ", Y = ", Y);
+   for I in 1 .. Length (B) loop
+      B (I) := U8 (64 + I);
+   end loop;
+   Write_Bytes (1, B, 8);
+   Print ("");
+   Print (B (1) = 65, " ", Integer (B (8)));
+end Main;

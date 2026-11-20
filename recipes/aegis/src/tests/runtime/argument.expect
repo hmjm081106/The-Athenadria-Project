@@ -1,0 +1,2 @@
+tests/runtime/argument: Argument 2 was asked for, but the program was given 0.
+exit 1

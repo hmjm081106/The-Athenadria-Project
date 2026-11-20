@@ -1,0 +1,6 @@
+tests/v03/nocover.aeg:4:4: This case doesn't handle every value C can have.
+ 4 |    case C is
+   |    ^^^^
+   Nothing here handles Character (0) .. Character (96).
+   Add the missing choices, or end with: when others => null;
+exit 1

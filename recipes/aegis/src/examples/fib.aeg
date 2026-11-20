@@ -1,0 +1,15 @@
+-- Fibonacci numbers, with a function that calls itself.
+function Fib (N : Natural) return Natural is
+begin
+   if N < 2 then
+      return N;
+   end if;
+   return Fib (N - 1) + Fib (N - 2);
+end Fib;
+
+procedure Main is
+begin
+   for I in 0 .. 20 loop
+      Print ("Fib (", I, ") = ", Fib (I));
+   end loop;
+end Main;

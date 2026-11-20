@@ -1,0 +1,5 @@
+P = 90
+tests/runtime/range.aeg stopped at line 7:
+   P is a Percent, which holds 0 to 100,
+   but the value was 110.
+exit 1

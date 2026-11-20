@@ -1,0 +1,5 @@
+tests/errors/plusequals.aeg:4:10: Aegis has no +=.
+ 4 |    Count += 1;
+   |          ^^
+   Write it out in full: Count := Count + ...;
+exit 1

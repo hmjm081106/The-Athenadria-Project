@@ -1,0 +1,5 @@
+tests/errors/condition.aeg:4:10: A while loop needs a True/False condition, but this is a number.
+ 4 |    while Count loop
+   |          ^^^^^
+   Did you mean Count /= 0 ?
+exit 1

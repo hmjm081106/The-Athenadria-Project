@@ -1,0 +1,5 @@
+-- The first Aegis program.
+procedure Main is
+begin
+   Print ("Hello from Aegis, the language of Athenadria!");
+end Main;

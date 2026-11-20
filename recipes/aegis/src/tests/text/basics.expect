@@ -1,0 +1,14 @@
+Hello, Athena!
+Length: 14, first: A, last: !
+Part: [Athena]  empty: [] 0
+Reversed: anehtA
+Numbers: 42 -7 0 -9223372036854775808
+Code of A: 65, 97 is a
+Compare: True True True True False
+Chars: True True
+Athena!
+again!
+Shouted 2 times
+no newline, then one.
+this goes to errors
+exit 0

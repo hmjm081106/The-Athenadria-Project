@@ -1,0 +1,9 @@
+-- The escape hatches: writing straight to the kernel.
+procedure Main is
+   Message : constant Text := "written by a syscall" & Character (10);
+   Written : Integer;
+begin
+   Written := Unchecked_Syscall (1, 1, Unchecked_Address (Message) + 8, Length (Message));
+   Print ("bytes: ", Written);
+   Print ("pid looks real: ", Unchecked_Syscall (39) > 0);
+end Main;

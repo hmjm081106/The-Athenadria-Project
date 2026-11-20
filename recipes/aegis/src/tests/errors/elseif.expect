@@ -1,0 +1,5 @@
+tests/errors/elseif.aeg:6:4: Aegis writes else if as one word: elsif.
+ 6 |    else if X > 1 then
+   |    ^^^^^^^
+   For example: elsif X > 10 then
+exit 1

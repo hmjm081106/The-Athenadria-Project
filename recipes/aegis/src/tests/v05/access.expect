@@ -1,0 +1,13 @@
+10 10 19 0
+sum 145 part 39 empty 0 len 3
+after fill 15 1 1 18
+digest sum 10 doubled 20
+equal True False part True
+copied 1234 11
+shifted 11234
+new point 0 0 [] False
+point 7 8 made 15
+freed: null True
+big 100000 0
+3 2 1 go
+exit 0

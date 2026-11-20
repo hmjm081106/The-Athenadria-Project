@@ -1,0 +1,24 @@
+-- Modular types wrap around instead of overflowing.
+type Word is mod 2**32;
+type Byte is mod 256;
+
+-- FNV-1a, as Minerva-FS hashes names.
+function Name_Hash (Name : Text) return Word is
+   H : Word := 2_166_136_261;
+begin
+   for I in 1 .. Length (Name) loop
+      H := (H xor Word (Name (I))) * 16_777_619;
+   end loop;
+   return H;
+end Name_Hash;
+
+procedure Main is
+   B : Byte := 250;
+   W : Word := 16#FFFF_FFFF#;
+begin
+   B := B + 10;
+   W := W + 2;
+   Print (B, " ", W, " ", Byte (0) - 1, " ", not Byte (0));
+   Print (Name_Hash ("hello"), " ", Name_Hash (""));
+   Print (Shift_Left (Word (16#8000_0001#), 1), " ", -Word (1));
+end Main;
