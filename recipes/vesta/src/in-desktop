@@ -1,0 +1,8 @@
+#!/bin/bash
+# in-desktop COMMAND...: run COMMAND with the environment of this user's
+# running desktop (i3's: its display, language, D-Bus session, PATH), so
+# what it starts or restarts (the rice: conky, polybar) is just as the
+# desktop would have started it. Nothing is run if no desktop is running.
+pid="$(pgrep -o -u "$(id -u)" -x i3)" || { echo "in-desktop: no desktop running"; exit 0; }
+mapfile -d '' envs < "/proc/$pid/environ"
+exec env -i "${envs[@]}" "$@"

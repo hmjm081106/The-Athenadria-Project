@@ -1,0 +1,44 @@
+with Net;
+
+-- A stand-in for the real init, for tests/initramfs_test.sh: it says what
+-- it finds (it should be process 1, on the unlocked test root, with what
+-- the kernel gave it, and the initramfs gone), then switches the machine off.
+procedure Say (Line : Text) is
+begin
+   Print (Line);
+   Flush;
+end Say;
+
+procedure Main is
+   Mounts : constant Text := Net.Read_All ("/proc/mounts");
+   Start : Positive := 1;
+   L : Text;
+   R : Integer;
+begin
+   Say ("ROOT-OK pid " & Image (Process_Id));
+   for I in 1 .. Argument_Count loop
+      Say ("ROOT-ARG " & Argument (I));
+   end loop;
+   if Is_Regular_File ("/i-am-the-test-root") then
+      Say ("ROOT-IS-TEST-ROOT");
+   end if;
+   if Is_Directory ("/run/udev/data") then
+      Say ("ROOT-HAS-UDEV-DATA");
+   end if;
+   if Exists ("/init") then
+      Say ("ROOT-SEES-INITRAMFS");
+   end if;
+   for I in 1 .. Length (Mounts) loop
+      if Mounts (I) = Character (10) then
+         L := Mounts (Start .. I - 1);
+         Start := I + 1;
+         Say ("ROOT-MOUNT " & L);
+      end if;
+   end loop;
+   R := Unchecked_Syscall (162);                                         -- sync
+   R := Unchecked_Syscall (169, 16#FEE1_DEAD#, 672_274_793, 16#4321_FEDC#);  -- power off
+   Say ("ROOT-COULD-NOT-POWER-OFF");
+   loop
+      null;
+   end loop;
+end Main;

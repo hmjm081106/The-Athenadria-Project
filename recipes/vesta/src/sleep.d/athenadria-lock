@@ -1,0 +1,62 @@
+#!/bin/sh
+# /etc/vesta/sleep.d/athenadria-lock - lock the screen before the machine
+# sleeps, under Vesta. vesta-power runs it as "pre suspend" / "post suspend".
+# It hides /usr/lib/systemd/system-sleep/athenadria-lock (same name, earlier
+# place), which needs systemd-run and so cannot work without systemd.
+#
+# Under Vesta there is no cgroup to escape: vesta-power kills nothing when
+# the hook ends, so setsid -f is enough to let i3lock outlive this script.
+# (lock.sh runs i3lock with --nofork, so the locker is the process we start.)
+#
+# Logged to the system log under this tag, and to /var/log/vesta/power.log
+# through vesta-power.
+
+TAG=athenadria-lock
+USER=athenadriauser
+UID_N=1001
+LOCKER="/home/$USER/.config/i3/scripts/lock.sh"
+
+log() { echo "$TAG: $*"; logger -t "$TAG" "$*" 2>/dev/null; }
+
+case "$1" in
+    pre)
+        [ -x "$LOCKER" ] || { log "no locker at $LOCKER - not locking"; exit 0; }
+
+        if pgrep -u "$USER" -x i3lock >/dev/null 2>&1; then
+            log "already locked, nothing to do"
+            exit 0
+        fi
+
+        # DISPLAY comes from the running i3, not an assumption - it is :1 here
+        I=$(pgrep -u "$USER" -x i3 | head -1)
+        [ -n "$I" ] || { log "i3 not running - not locking"; exit 0; }
+        D=$(tr '\0' '\n' < "/proc/$I/environ" | sed -n 's/^DISPLAY=//p' | head -1)
+        X=$(tr '\0' '\n' < "/proc/$I/environ" | sed -n 's/^XAUTHORITY=//p' | head -1)
+        [ -n "$D" ] || { log "no DISPLAY found on i3 pid $I - not locking"; exit 0; }
+
+        setsid -f runuser -u "$USER" -- env DISPLAY="$D" \
+            XDG_RUNTIME_DIR="/run/user/$UID_N" HOME="/home/$USER" \
+            ${X:+XAUTHORITY="$X"} "$LOCKER" </dev/null >/dev/null 2>&1
+
+        # Wait for the locker to own the screen before sleeping, or the
+        # machine can wake showing the desktop for a moment.
+        i=0
+        while [ $i -lt 40 ]; do
+            if pgrep -u "$USER" -x i3lock >/dev/null 2>&1; then
+                log "locked after $((i * 5))00ms (DISPLAY=$D)"
+                exit 0
+            fi
+            sleep 0.5
+            i=$((i + 1))
+        done
+        log "TIMED OUT after 20s waiting for i3lock - suspending UNLOCKED"
+        ;;
+    post)
+        if pgrep -u "$USER" -x i3lock >/dev/null 2>&1; then
+            log "resumed with the screen still locked (correct)"
+        else
+            log "resumed with NO locker running - the screen is unlocked"
+        fi
+        ;;
+esac
+exit 0

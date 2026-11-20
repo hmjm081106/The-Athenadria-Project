@@ -1,0 +1,1203 @@
+-- vesta-net: brings Athenadria onto the network, in place of
+-- systemd-networkd and systemd-resolved. For each network device the
+-- configuration names it waits for a link (a cable, or wpa_supplicant
+-- joining a WiFi network), asks the network's DHCP server for an
+-- address (RFC 2131), gives the device that address and a route to the
+-- rest of the world, and writes the name servers it was told about to
+-- the resolver's file. It renews the lease before it runs out, and lets
+-- the address go when the link has been gone for 3 seconds.
+--
+-- /etc/vesta/net.conf:
+--
+--    dhcp DEVICE [metric N]     DEVICE may end in * (en* is every
+--                               wired device); the route to the world
+--                               goes through the lowest metric (1024
+--                               when none is given, as networkd did)
+--    leases DIR                 where the last address of each device is
+--                               kept (/var/lib/vesta/net)
+--    resolv PATH                where the name servers are written
+--                               (/run/vesta/resolv.conf)
+--
+--    vesta-net [CONF]           run for ever (as a Vesta service)
+with Net;
+
+Version : constant Text := "0.1";
+
+-- Little-endian numbers, as netlink wants them ----------------------------------
+
+procedure Le_16 (P : in out Net.Packet; At_Byte : Natural; V : Integer) is
+begin
+   P (At_Byte) := U8 (V and 255);
+   P (At_Byte + 1) := U8 (Shift_Right (V, 8) and 255);
+end Le_16;
+
+procedure Le_32 (P : in out Net.Packet; At_Byte : Natural; V : Integer) is
+begin
+   Le_16 (P, At_Byte, V and 16#FFFF#);
+   Le_16 (P, At_Byte + 2, Shift_Right (V, 16) and 16#FFFF#);
+end Le_32;
+
+function Get_Le_32 (P : Net.Packet; At_Byte : Natural) return Integer is
+   V : constant Integer := Integer (P (At_Byte)) + Integer (P (At_Byte + 1)) * 256
+     + Integer (P (At_Byte + 2)) * 65_536 + Integer (P (At_Byte + 3)) * 16_777_216;
+begin
+   if V >= 16#8000_0000# then
+      return V - 16#1_0000_0000#;
+   end if;
+   return V;
+end Get_Le_32;
+
+-- Telling the kernel (rtnetlink) ---------------------------------------------------
+
+Netlink_Fd : Integer := -1;
+Sequence   : Integer := 1;
+Msg        : Net.Packet;
+Msg_Len    : Natural := 0;
+
+-- Start a message: its 16-byte header, then Body_Size bytes of zeroes.
+procedure Begin_Message (Kind, Flags, Body_Size : Natural) is
+begin
+   Net.Clear (Msg);
+   Sequence := Sequence + 1;
+   Le_16 (Msg, 4, Kind);
+   Le_16 (Msg, 6, 1 + 4 + Flags);              -- NLM_F_REQUEST + NLM_F_ACK
+   Le_32 (Msg, 8, Sequence);
+   Msg_Len := 16 + Body_Size;
+end Begin_Message;
+
+-- An attribute: 4 bytes of length and kind, then its value.
+procedure Attribute_32 (Kind, Value : Integer) is
+begin
+   Le_16 (Msg, Msg_Len, 8);
+   Le_16 (Msg, Msg_Len + 2, Kind);
+   Le_32 (Msg, Msg_Len + 4, Value);
+   Msg_Len := Msg_Len + 8;
+end Attribute_32;
+
+procedure Attribute_Address (Kind, Addr : Integer) is
+begin
+   Le_16 (Msg, Msg_Len, 8);
+   Le_16 (Msg, Msg_Len + 2, Kind);
+   Net.Put_32 (Msg, Msg_Len + 4, Addr);         -- addresses go biggest first
+   Msg_Len := Msg_Len + 8;
+end Attribute_Address;
+
+-- Send the message and wait for the kernel's answer: 0, or an error.
+function Send_Message return Integer is
+   Reply : Net.Packet;
+   Got   : Integer;
+begin
+   if Netlink_Fd < 0 then
+      Netlink_Fd := Unchecked_Syscall (41, 16, 3 + Net.Close_On_Exec, 0);
+      if Netlink_Fd < 0 then
+         return Netlink_Fd;
+      end if;
+   end if;
+   Le_32 (Msg, 0, Msg_Len);
+   Got := Unchecked_Syscall (44, Netlink_Fd, Unchecked_Address (Msg), Msg_Len, 0, 0, 0);
+   if Got < 0 then
+      return Got;
+   end if;
+   while Net.Wait_Readable (Netlink_Fd, 2000) loop
+      Got := Unchecked_Syscall (45, Netlink_Fd, Unchecked_Address (Reply), 2048, 0, 0, 0);
+      exit when Got < 0;
+      if Got >= 20 and Get_Le_32 (Reply, 8) = Sequence and Net.Get_8 (Reply, 4) = 2 then
+         return Get_Le_32 (Reply, 16);         -- NLMSG_ERROR: 0 is "done"
+      end if;
+   end loop;
+   return -110;
+end Send_Message;
+
+function Set_Link_Up (Index : Integer) return Integer is
+begin
+   Begin_Message (16, 0, 16);                   -- RTM_NEWLINK, struct ifinfomsg
+   Le_32 (Msg, 20, Index);
+   Le_32 (Msg, 24, 1);                          -- IFF_UP ...
+   Le_32 (Msg, 28, 1);                          -- ... is what changes
+   return Send_Message;
+end Set_Link_Up;
+
+-- Give the device Addr/Prefix for Lease seconds (the kernel takes it away
+-- itself if it is not renewed); its own network's route gets Metric.
+function Add_Address (Index, Addr, Prefix, Lease, Metric : Integer) return Integer is
+begin
+   Begin_Message (20, 16#400# + 16#100#, 8);     -- RTM_NEWADDR, create or replace
+   Net.Put_8 (Msg, 16, 2);                      -- AF_INET
+   Net.Put_8 (Msg, 17, Prefix);
+   Le_32 (Msg, 20, Index);
+   Attribute_Address (2, Addr);                 -- IFA_LOCAL
+   Attribute_Address (1, Addr);                 -- IFA_ADDRESS
+   Attribute_Address (4, Addr or (16#FFFF_FFFF# - Net.Mask_Of (Prefix)));   -- IFA_BROADCAST
+   Le_16 (Msg, Msg_Len, 20);                    -- IFA_CACHEINFO: how long it lasts
+   Le_16 (Msg, Msg_Len + 2, 6);
+   Le_32 (Msg, Msg_Len + 4, Lease);
+   Le_32 (Msg, Msg_Len + 8, Lease);
+   Msg_Len := Msg_Len + 20;
+   Attribute_32 (9, Metric);                    -- IFA_RT_PRIORITY
+   return Send_Message;
+end Add_Address;
+
+function Remove_Address (Index, Addr, Prefix : Integer) return Integer is
+begin
+   Begin_Message (21, 0, 8);                    -- RTM_DELADDR
+   Net.Put_8 (Msg, 16, 2);
+   Net.Put_8 (Msg, 17, Prefix);
+   Le_32 (Msg, 20, Index);
+   Attribute_Address (2, Addr);
+   return Send_Message;
+end Remove_Address;
+
+-- The default route: everything goes to Gateway, through this device.
+function Route (Adding : Boolean; Index, Gateway, Source, Metric : Integer) return Integer is
+begin
+   if Adding then
+      Begin_Message (24, 16#400# + 16#100#, 12); -- RTM_NEWROUTE, create or replace
+   else
+      Begin_Message (25, 0, 12);                -- RTM_DELROUTE
+   end if;
+   Net.Put_8 (Msg, 16, 2);                      -- AF_INET, to 0.0.0.0/0
+   Net.Put_8 (Msg, 20, 254);                    -- the main table
+   Net.Put_8 (Msg, 21, 16);                     -- RTPROT_DHCP
+   Net.Put_8 (Msg, 22, 0);                      -- everywhere
+   Net.Put_8 (Msg, 23, 1);                      -- an ordinary route
+   Attribute_Address (5, Gateway);              -- RTA_GATEWAY
+   Attribute_32 (4, Index);                     -- RTA_OIF
+   Attribute_32 (6, Metric);                    -- RTA_PRIORITY
+   if Adding then
+      Attribute_Address (7, Source);            -- RTA_PREFSRC
+   end if;
+   return Send_Message;
+end Route;
+
+-- The devices ----------------------------------------------------------------------
+
+Idle       : constant Integer := 0;   -- no link
+Selecting  : constant Integer := 1;   -- DISCOVER sent, waiting for an offer
+Requesting : constant Integer := 2;   -- REQUEST sent for an offer
+Bound      : constant Integer := 3;   -- it has an address
+Renewing   : constant Integer := 4;   -- asking its server for more time
+Rebinding  : constant Integer := 5;   -- asking any server for more time
+Rebooting  : constant Integer := 6;   -- asking to keep the address it had
+
+type Device is record
+   Name     : Text;
+   Index    : Integer;
+   Mac      : Text;           -- 6 bytes
+   Metric   : Integer;
+   Fd       : Integer;        -- UDP: hears answers, sends renewals
+   Raw_Fd   : Integer;        -- AF_PACKET: sends from 0.0.0.0 before it has an address
+   Present  : Boolean;
+   Carrier  : Boolean;
+   Lost_At  : Integer;        -- when the link went (0: it has not)
+   State    : Integer;
+   Xid      : Integer;
+   Tries    : Integer;
+   Next_Send : Integer;       -- when to send again
+   Started  : Integer;        -- when this exchange began
+   Server   : Integer;        -- the DHCP server's address
+   Offered  : Integer;
+   Address  : Integer;        -- the address it has (0: none)
+   Prefix   : Integer;
+   Gateway  : Integer;
+   Dns      : Text;           -- name servers, each followed by a space
+   Domain   : Text;
+   Lease    : Integer;        -- seconds
+   T1_At, T2_At, Expire_At : Integer;
+   -- Made once, as C strings: what the loop looks at every turn. (Aegis
+   -- text is never given back, so the loop must not make new text each
+   -- turn: a day of turns would be a lot of memory.)
+   Dir_C     : Address;       -- /sys/class/net/NAME
+   Carrier_C : Address;       -- /sys/class/net/NAME/carrier
+end record;
+
+Max_Devices : constant Integer := 8;
+type Device_List is array (1 .. 8) of Device;
+Devices : Device_List;
+Device_Count : Natural := 0;
+
+-- What the configuration says.
+type Pattern_List is array (1 .. 16) of Text;
+type Metric_List is array (1 .. 16) of Integer;
+Patterns : Pattern_List;
+Metrics  : Metric_List;
+Pattern_Count : Natural := 0;
+Resolv_Path : Text := "/run/vesta/resolv.conf";
+Lease_Dir   : Text := "/var/lib/vesta/net";
+
+procedure Say (D : Natural; Message : Text) is
+begin
+   if D = 0 then
+      Print ("vesta-net: " & Message);
+   else
+      Print ("vesta-net: " & Devices (D).Name & ": " & Message);
+   end if;
+   Flush;
+end Say;
+
+function Matches (Pattern, Name : Text) return Boolean is
+   N : constant Natural := Length (Pattern);
+begin
+   if N > 0 and then Pattern (N) = '*' then
+      return Length (Name) >= N - 1 and then (N = 1 or else Name (1 .. N - 1) = Pattern (1 .. N - 1));
+   end if;
+   return Pattern = Name;
+end Matches;
+
+function Trimmed (T : Text) return Text is
+   N : Natural := Length (T);
+begin
+   while N > 0 and then (T (N) = Character (10) or T (N) = ' ') loop
+      N := N - 1;
+   end loop;
+   if N = 0 then
+      return "";
+   end if;
+   return T (1 .. N);
+end Trimmed;
+
+-- "52:54:00:12:34:56" as 6 bytes.
+function Mac_Bytes (T : Text) return Text is
+   R : Text := "";
+   V : Integer := 0;
+   C : Character;
+   Digits_Seen : Natural := 0;
+begin
+   for I in 1 .. Length (T) + 1 loop
+      if I > Length (T) or else T (I) = ':' then
+         R := R & Character (V);
+         V := 0;
+         Digits_Seen := 0;
+      else
+         C := T (I);
+         if C in '0' .. '9' then
+            V := V * 16 + Integer (C) - 48;
+         elsif C in 'a' .. 'f' then
+            V := V * 16 + Integer (C) - 87;
+         elsif C in 'A' .. 'F' then
+            V := V * 16 + Integer (C) - 55;
+         end if;
+         Digits_Seen := Digits_Seen + 1;
+         exit when Digits_Seen > 2;
+      end if;
+   end loop;
+   return R;
+end Mac_Bytes;
+
+function Sys (Name, What : Text) return Text is
+begin
+   return Trimmed (Net.Read_All ("/sys/class/net/" & Name & "/" & What));
+end Sys;
+
+function Number (T : Text) return Integer is
+   V : Integer := 0;
+begin
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '9';
+      V := V * 10 + Integer (T (I)) - 48;
+      exit when V > 1_000_000_000;
+   end loop;
+   return V;
+end Number;
+
+procedure Read_Config (Path : Text) is
+   T : constant Text := Net.Read_All (Path);
+   L : Text;
+begin
+   if T = "" then
+      Say (0, "no " & Path & ": DHCP on every wired and wireless device");
+      Patterns (1) := "en*";
+      Metrics (1) := 1024;
+      Patterns (2) := "wl*";
+      Metrics (2) := 1024;
+      Pattern_Count := 2;
+      return;
+   end if;
+   for N in 1 .. Net.Lines_In (T) loop
+      L := Net.Line_Of (T, N);
+      if Net.Word (L, 1) = "dhcp" and Net.Word (L, 2) /= "" and Pattern_Count < 16 then
+         Pattern_Count := Pattern_Count + 1;
+         Patterns (Pattern_Count) := Net.Word (L, 2);
+         Metrics (Pattern_Count) := 1024;
+         if Net.Word (L, 3) = "metric" then
+            Metrics (Pattern_Count) := Number (Net.Word (L, 4));
+         end if;
+      elsif Net.Word (L, 1) = "leases" and Net.Word (L, 2) /= "" then
+         Lease_Dir := Net.Word (L, 2);
+      elsif Net.Word (L, 1) = "resolv" and Net.Word (L, 2) /= "" then
+         Resolv_Path := Net.Word (L, 2);
+      elsif Net.Word (L, 1) /= "" and then Net.Word (L, 1) (1) /= '#' then
+         Say (0, Path & " line " & Image (N) & ": not understood: " & L);
+      end if;
+   end loop;
+end Read_Config;
+
+-- Look for devices the configuration names that are not known yet.
+procedure Find_Devices is
+   Names : constant Text := Directory_Names ("/sys/class/net");
+   Start : Positive := 1;
+   Name  : Text;
+   Known : Boolean;
+   D     : Natural;
+begin
+   for I in 1 .. Length (Names) loop
+      if Names (I) = Character (0) then
+         Name := Names (Start .. I - 1);
+         Start := I + 1;
+         Known := False;
+         for K in 1 .. Device_Count loop
+            if Devices (K).Name = Name then
+               Known := True;
+            end if;
+         end loop;
+         if not Known and Device_Count < Max_Devices then
+            for P in 1 .. Pattern_Count loop
+               if not Known and Matches (Patterns (P), Name) then
+                  Known := True;
+                  Device_Count := Device_Count + 1;
+                  D := Device_Count;
+                  Devices (D).Name := Name;
+                  Devices (D).Metric := Metrics (P);
+                  Devices (D).Fd := -1;
+                  Devices (D).Index := 0;
+                  Devices (D).State := Idle;
+                  Devices (D).Address := 0;
+                  Devices (D).Present := False;
+                  Say (D, "looking after it (route metric " & Image (Metrics (P)) & ")");
+               end if;
+            end loop;
+         end if;
+      end if;
+   end loop;
+end Find_Devices;
+
+-- The resolver's file: every bound device's name servers, the device
+-- with the lowest metric first.
+Last_Resolv : Text := "-";
+
+type Flags is array (1 .. 8) of Boolean;
+
+procedure Write_Resolv is
+   T      : Text := "# Written by vesta-net: the name servers DHCP gave." & Character (10);
+   Done   : Flags;
+   Best   : Natural;
+   Search : Text := "";
+   Count  : Natural := 0;
+   S      : Text;
+begin
+   for D in 1 .. Max_Devices loop
+      Done (D) := False;
+   end loop;
+   loop
+      Best := 0;
+      for D in 1 .. Device_Count loop
+         if not Done (D) and Devices (D).Address /= 0
+           and (Best = 0 or else Devices (D).Metric < Devices (Best).Metric)
+         then
+            Best := D;
+         end if;
+      end loop;
+      exit when Best = 0;
+      Done (Best) := True;
+      for K in 1 .. 3 loop
+         S := Net.Word (Devices (Best).Dns, K);
+         exit when S = "" or Count = 3;           -- the C library reads three
+         T := T & "nameserver " & S & Character (10);
+         Count := Count + 1;
+      end loop;
+      if Search = "" and Devices (Best).Domain /= "" then
+         Search := Devices (Best).Domain;
+      end if;
+   end loop;
+   if Search /= "" then
+      T := T & "search " & Search & Character (10);
+   end if;
+   if T /= Last_Resolv then
+      if Net.Write_Whole (Resolv_Path, T, 8#644#) then
+         Last_Resolv := T;
+      else
+         Say (0, "cannot write " & Resolv_Path);
+      end if;
+   end if;
+end Write_Resolv;
+
+-- DHCP ------------------------------------------------------------------------------
+
+Discover : constant Integer := 1;
+Offer    : constant Integer := 2;
+Request  : constant Integer := 3;
+Ack      : constant Integer := 5;
+Nak      : constant Integer := 6;
+
+Host_Name : Text := "";
+
+function Random return Integer is
+   R : Integer;
+begin
+   Net.Kernel_Cells (0) := 0;
+   R := Unchecked_Syscall (318, Net.Cells_At, 4, 0);       -- getrandom
+   return (Net.Kernel_Cells (0) + Net.Now) and 16#7FFF_FFFF#;
+end Random;
+
+procedure Option_Address (P : in out Net.Packet; N : in out Natural; Code, Addr : Integer) is
+begin
+   Net.Put_8 (P, N, Code);
+   Net.Put_8 (P, N + 1, 4);
+   Net.Put_32 (P, N + 2, Addr);
+   N := N + 6;
+end Option_Address;
+
+-- Send a DHCP message as a whole IPv4/UDP packet of its own making, from
+-- Source (0.0.0.0 when it has no address yet) to everyone on the link.
+-- (Through an ordinary UDP socket the kernel would put another device's
+-- address on it as the sender.)
+type Link_Address is array (0 .. 19) of U8;    -- struct sockaddr_ll
+
+function Send_Raw (D : Positive; Body_Bytes : Net.Packet; Count : Natural; Source : Integer)
+  return Integer is
+   P   : Net.Packet;
+   L   : Link_Address;
+   Sum : Integer := 0;
+   Total : constant Natural := 28 + Count;
+begin
+   if Total > 2048 then
+      return -90;
+   end if;
+   Net.Clear (P);
+   Net.Put_8 (P, 0, 16#45#);                    -- IPv4, a 20-byte header
+   Net.Put_16 (P, 2, Total);
+   Net.Put_8 (P, 8, 64);                        -- time to live
+   Net.Put_8 (P, 9, 17);                        -- UDP
+   Net.Put_32 (P, 12, Source);
+   Net.Put_32 (P, 16, 16#FFFF_FFFF#);
+   for I in 0 .. 9 loop
+      Sum := Sum + Net.Get_16 (P, 2 * I);
+   end loop;
+   while Sum > 16#FFFF# loop
+      Sum := (Sum and 16#FFFF#) + Shift_Right (Sum, 16);
+   end loop;
+   Net.Put_16 (P, 10, 16#FFFF# - Sum);          -- the header's checksum
+   Net.Put_16 (P, 20, 68);                      -- UDP: from the client port
+   Net.Put_16 (P, 22, 67);                      -- to the server port
+   Net.Put_16 (P, 24, 8 + Count);               -- (no UDP checksum: allowed)
+   for I in 0 .. Count - 1 loop
+      P (28 + I) := Body_Bytes (I);
+   end loop;
+   for I in 0 .. 19 loop
+      L (I) := 0;
+   end loop;
+   L (0) := 17;                                 -- AF_PACKET
+   L (2) := 8;                                  -- ETH_P_IP, biggest first
+   L (4) := U8 (Devices (D).Index and 255);
+   L (5) := U8 (Shift_Right (Devices (D).Index, 8) and 255);
+   L (11) := 6;
+   for I in 12 .. 17 loop
+      L (I) := 255;                             -- to every machine on the link
+   end loop;
+   return Unchecked_Syscall (44, Devices (D).Raw_Fd, Unchecked_Address (P), Total, 0,
+                             Unchecked_Address (L), 20);
+end Send_Raw;
+
+-- Send a DHCP message of this Kind. False if it could not go (the link
+-- is still coming up, say).
+function Send_Dhcp (D : Positive; Kind : Integer) return Boolean is
+   P      : Net.Packet;
+   N      : Natural := 240;
+   St     : constant Integer := Devices (D).State;
+   Mac    : constant Text := Devices (D).Mac;
+   Secs   : Integer := (Net.Now - Devices (D).Started) / 1000;
+   To     : Integer := 16#FFFF_FFFF#;
+   Sent   : Integer;
+   Wanted : constant Text := Character (1) & Character (3) & Character (6) & Character (15)
+     & Character (51) & Character (54) & Character (58) & Character (59);
+begin
+   if Secs > 65_535 then
+      Secs := 65_535;
+   end if;
+   Net.Clear (P);
+   Net.Put_8 (P, 0, 1);                         -- a request
+   Net.Put_8 (P, 1, 1);                         -- Ethernet
+   Net.Put_8 (P, 2, 6);
+   Net.Put_32 (P, 4, Devices (D).Xid);
+   Net.Put_16 (P, 8, Secs);
+   if St = Renewing or St = Rebinding then
+      Net.Put_32 (P, 12, Devices (D).Address);  -- ciaddr: the one it has
+      if St = Renewing then
+         To := Devices (D).Server;
+      end if;
+   else
+      Net.Put_16 (P, 10, 16#8000#);             -- answer by broadcast: no address yet
+   end if;
+   for I in 1 .. Length (Mac) loop
+      Net.Put_8 (P, 27 + I, Integer (Mac (I)));
+   end loop;
+   Net.Put_32 (P, 236, 16#6382_5363#);          -- the "this is DHCP" cookie
+   Net.Put_8 (P, N, 53);                        -- the message's kind
+   Net.Put_8 (P, N + 1, 1);
+   Net.Put_8 (P, N + 2, Kind);
+   N := N + 3;
+   Net.Put_8 (P, N, 61);                        -- who this is: Ethernet + MAC
+   Net.Put_8 (P, N + 1, 7);
+   Net.Put_8 (P, N + 2, 1);
+   for I in 1 .. Length (Mac) loop
+      Net.Put_8 (P, N + 2 + I, Integer (Mac (I)));
+   end loop;
+   N := N + 9;
+   if Host_Name /= "" and Length (Host_Name) < 64 then
+      Net.Put_8 (P, N, 12);
+      Net.Put_8 (P, N + 1, Length (Host_Name));
+      for I in 1 .. Length (Host_Name) loop
+         Net.Put_8 (P, N + 1 + I, Integer (Host_Name (I)));
+      end loop;
+      N := N + 2 + Length (Host_Name);
+   end if;
+   if Kind = Request and (St = Requesting or St = Rebooting) then
+      Option_Address (P, N, 50, Devices (D).Offered);       -- the address wanted
+      if St = Requesting then
+         Option_Address (P, N, 54, Devices (D).Server);     -- from this server
+      end if;
+   end if;
+   Net.Put_8 (P, N, 55);                        -- what it wants to be told
+   Net.Put_8 (P, N + 1, Length (Wanted));
+   for I in 1 .. Length (Wanted) loop
+      Net.Put_8 (P, N + 1 + I, Integer (Wanted (I)));
+   end loop;
+   N := N + 2 + Length (Wanted);
+   Net.Put_8 (P, N, 57);                        -- the biggest message it takes
+   Net.Put_8 (P, N + 1, 2);
+   Net.Put_16 (P, N + 2, 1500);
+   N := N + 4;
+   Net.Put_8 (P, N, 255);
+   N := N + 1;
+   if N < 300 then
+      N := 300;
+   end if;
+   if St = Renewing then
+      Sent := Net.Send_To (Devices (D).Fd, P, N, To, 67);
+   elsif St = Rebinding then
+      Sent := Send_Raw (D, P, N, Devices (D).Address);
+   else
+      Sent := Send_Raw (D, P, N, 0);
+   end if;
+   if Sent < 0 and Sent /= -100 then           -- (ENETDOWN: not up yet)
+      Say (D, "cannot send: " & Error_Message (Sent));
+   end if;
+   return Sent > 0;
+end Send_Dhcp;
+
+-- Retransmissions: 4 s, 8 s, 16 s, then every 32 s, give or take a second.
+procedure Schedule_Retry (D : Positive) is
+   Wait : Integer := 4000;
+begin
+   for I in 2 .. Devices (D).Tries loop
+      if Wait < 32_000 then
+         Wait := Wait * 2;
+      end if;
+   end loop;
+   Devices (D).Next_Send := Net.Now + Wait - 1000 + Random mod 2000;
+end Schedule_Retry;
+
+procedure Begin_Exchange (D : Positive; State : Integer) is
+begin
+   Devices (D).State := State;
+   Devices (D).Xid := Random;
+   Devices (D).Tries := 0;
+   Devices (D).Started := Net.Now;
+   Devices (D).Next_Send := Net.Now + Random mod 500;
+end Begin_Exchange;
+
+procedure Save_Lease (D : Positive) is
+   R : Integer;
+begin
+   R := Make_Directory ("/var/lib/vesta", 8#755#);
+   R := Make_Directory (Lease_Dir, 8#755#);    -- (if it is not there yet)
+   if not Net.Write_Whole (Lease_Dir & "/" & Devices (D).Name,
+                           Net.Address_Image (Devices (D).Address) & Character (10), 8#644#)
+   then
+      null;
+   end if;
+end Save_Lease;
+
+procedure Let_Go (D : Positive; Why : Text) is
+   R : Integer;
+begin
+   if Devices (D).Address = 0 then
+      return;
+   end if;
+   if Devices (D).Gateway /= 0 then
+      R := Route (False, Devices (D).Index, Devices (D).Gateway, 0, Devices (D).Metric);
+   end if;
+   R := Remove_Address (Devices (D).Index, Devices (D).Address, Devices (D).Prefix);
+   Say (D, "let " & Net.Address_Image (Devices (D).Address) & " go (" & Why & ")");
+   Devices (D).Address := 0;
+   Devices (D).Gateway := 0;
+   Write_Resolv;
+end Let_Go;
+
+-- What one answer told it.
+Got_Kind, Got_Server, Got_Mask, Got_Router, Got_Lease, Got_T1, Got_T2 : Integer;
+Got_Dns, Got_Domain : Text;
+
+procedure Read_Options (P : Net.Packet; Len : Natural) is
+   N    : Natural := 240;
+   Code, Size : Integer;
+begin
+   Got_Kind := 0;
+   Got_Server := 0;
+   Got_Mask := 0;
+   Got_Router := 0;
+   Got_Lease := 0;
+   Got_T1 := 0;
+   Got_T2 := 0;
+   Got_Dns := "";
+   Got_Domain := "";
+   while N < Len loop
+      Code := Net.Get_8 (P, N);
+      exit when Code = 255;
+      if Code = 0 then
+         N := N + 1;
+      else
+         exit when N + 1 >= Len;
+         Size := Net.Get_8 (P, N + 1);
+         exit when N + 2 + Size > Len;
+         if Code = 53 and Size >= 1 then
+            Got_Kind := Net.Get_8 (P, N + 2);
+         elsif Code = 54 and Size >= 4 then
+            Got_Server := Net.Get_32 (P, N + 2);
+         elsif Code = 1 and Size >= 4 then
+            Got_Mask := Net.Get_32 (P, N + 2);
+         elsif Code = 3 and Size >= 4 then
+            Got_Router := Net.Get_32 (P, N + 2);
+         elsif Code = 51 and Size >= 4 then
+            Got_Lease := Net.Get_32 (P, N + 2);
+         elsif Code = 58 and Size >= 4 then
+            Got_T1 := Net.Get_32 (P, N + 2);
+         elsif Code = 59 and Size >= 4 then
+            Got_T2 := Net.Get_32 (P, N + 2);
+         elsif Code = 6 then
+            for K in 0 .. Size / 4 - 1 loop
+               Got_Dns := Got_Dns & Net.Address_Image (Net.Get_32 (P, N + 2 + 4 * K)) & ' ';
+            end loop;
+         elsif Code = 15 then
+            for K in 0 .. Size - 1 loop
+               if Net.Get_8 (P, N + 2 + K) in 33 .. 126 then
+                  Got_Domain := Got_Domain & Character (Net.Get_8 (P, N + 2 + K));
+               end if;
+            end loop;
+         end if;
+         N := N + 2 + Size;
+      end if;
+   end loop;
+end Read_Options;
+
+-- An ACK: take (or keep) the address it gives.
+procedure Take_Lease (D : Positive; Addr : Integer) is
+   Prefix : Natural := 24;
+   Lease  : Integer := Got_Lease;
+   Now    : constant Integer := Net.Now;
+   Fresh  : constant Boolean := Addr /= Devices (D).Address or Got_Router /= Devices (D).Gateway;
+   R      : Integer;
+begin
+   if Got_Mask /= 0 then
+      Prefix := Net.Prefix_Of (Got_Mask);
+   end if;
+   if Lease <= 0 then
+      Lease := 3600;
+   end if;
+   if Fresh then
+      Let_Go (D, "a new lease");
+   end if;
+   R := Add_Address (Devices (D).Index, Addr, Prefix, Lease, Devices (D).Metric);
+   if R /= 0 then
+      Say (D, "cannot add " & Net.Address_Image (Addr) & ": " & Error_Message (R));
+      Begin_Exchange (D, Selecting);
+      Devices (D).Next_Send := Now + 10_000;
+      return;
+   end if;
+   Devices (D).Address := Addr;
+   Devices (D).Prefix := Prefix;
+   if Got_Server /= 0 then
+      Devices (D).Server := Got_Server;
+   end if;
+   if Got_Router /= 0 and Fresh then
+      R := Route (True, Devices (D).Index, Got_Router, Addr, Devices (D).Metric);
+      if R /= 0 then
+         Say (D, "cannot route through " & Net.Address_Image (Got_Router) & ": " & Error_Message (R));
+      end if;
+   end if;
+   Devices (D).Gateway := Got_Router;
+   Devices (D).Dns := Got_Dns;
+   Devices (D).Domain := Got_Domain;
+   Devices (D).Lease := Lease;
+   if Lease >= 16#FFFF_FFFF# then                 -- for ever
+      Lease := 1_000_000_000;
+   end if;
+   if Got_T1 <= 0 or Got_T1 >= Lease then
+      Got_T1 := Lease / 2;
+   end if;
+   if Got_T2 <= Got_T1 or Got_T2 >= Lease then
+      Got_T2 := Lease * 7 / 8;
+   end if;
+   Devices (D).T1_At := Now + Got_T1 * 1000;
+   Devices (D).T2_At := Now + Got_T2 * 1000;
+   Devices (D).Expire_At := Now + Lease * 1000;
+   Devices (D).State := Bound;
+   if Fresh then
+      Say (D, "has " & Net.Address_Image (Addr) & "/" & Image (Prefix)
+           & " via " & Net.Address_Image (Got_Router) & " for " & Image (Lease) & " s, name servers " & Got_Dns);
+      Save_Lease (D);
+   end if;
+   Write_Resolv;
+end Take_Lease;
+
+-- Something arrived on device D's socket.
+procedure Hear (D : Positive) is
+   P   : Net.Packet;
+   Raw : Net.Packet;
+   Got : Integer := Unchecked_Syscall (45, Devices (D).Raw_Fd, Unchecked_Address (Raw), 2048, 0, 0, 0);
+   Skip : Natural;
+   Mac : constant Text := Devices (D).Mac;
+   St  : constant Integer := Devices (D).State;
+   Yours : Integer;
+begin
+   if Got < 28 then
+      return;
+   end if;
+   Skip := (Net.Get_8 (Raw, 0) and 15) * 4 + 8;     -- the IP and UDP headers
+   Got := Got - Skip;
+   if Got < 241 then
+      return;
+   end if;
+   for I in 0 .. Got - 1 loop
+      P (I) := Raw (Skip + I);
+   end loop;
+   if Got < 241 or else Net.Get_8 (P, 0) /= 2 or else Net.Get_32 (P, 4) /= Devices (D).Xid
+     or else Net.Get_32 (P, 236) /= 16#6382_5363#
+   then
+      return;
+   end if;
+   for I in 1 .. Length (Mac) loop
+      if Net.Get_8 (P, 27 + I) /= Integer (Mac (I)) then
+         return;
+      end if;
+   end loop;
+   Read_Options (P, Got);
+   Yours := Net.Get_32 (P, 16);
+   if St = Selecting and Got_Kind = Offer and Yours /= 0 and Got_Server /= 0 then
+      Devices (D).Offered := Yours;
+      Devices (D).Server := Got_Server;
+      Devices (D).State := Requesting;
+      Devices (D).Tries := 0;
+      Devices (D).Next_Send := Net.Now;
+   elsif (St = Requesting or St = Rebooting or St = Renewing or St = Rebinding)
+     and Got_Kind = Ack and Yours /= 0
+   then
+      Take_Lease (D, Yours);
+   elsif (St = Requesting or St = Rebooting or St = Renewing or St = Rebinding) and Got_Kind = Nak then
+      Say (D, "the server said no");
+      Let_Go (D, "refused");
+      Begin_Exchange (D, Selecting);
+   end if;
+end Hear;
+
+-- A packet socket on device Index that hears only UDP to port 68 (a
+-- small program the kernel runs on each packet decides). Before a device
+-- has an address the kernel drops what the server sends to an ordinary
+-- socket: it cannot see how the server's address could reach it.
+type Filter_Program is array (0 .. 8) of Integer;     -- struct sock_filter, 8 bytes each
+type Filter_Header is array (0 .. 1) of Integer;      -- struct sock_fprog
+
+function Instruction (Code, If_True, If_False, K : Integer) return Integer is
+begin
+   return Code + Shift_Left (If_True, 16) + Shift_Left (If_False, 24) + Shift_Left (K, 32);
+end Instruction;
+
+Dhcp_Filter : Filter_Program;
+Filter_Head : Filter_Header;
+
+function Open_Packet_Socket (Index : Integer) return Integer is
+   Fd : constant Integer := Unchecked_Syscall (41, 17, 2 + Net.Close_On_Exec, 0);
+   L  : Link_Address;
+   R  : Integer;
+begin
+   if Fd < 0 then
+      return Fd;
+   end if;
+   Dhcp_Filter (0) := Instruction (16#30#, 0, 0, 9);          -- the protocol byte
+   Dhcp_Filter (1) := Instruction (16#15#, 0, 6, 17);         -- UDP, or drop it
+   Dhcp_Filter (2) := Instruction (16#28#, 0, 0, 6);          -- fragment bits
+   Dhcp_Filter (3) := Instruction (16#45#, 4, 0, 16#1FFF#);   -- a later fragment: drop
+   Dhcp_Filter (4) := Instruction (16#B1#, 0, 0, 0);          -- X := the header's size
+   Dhcp_Filter (5) := Instruction (16#48#, 0, 0, 2);          -- the UDP destination port
+   Dhcp_Filter (6) := Instruction (16#15#, 0, 1, 68);         -- 68: keep it
+   Dhcp_Filter (7) := Instruction (16#06#, 0, 0, 16#4_0000#);
+   Dhcp_Filter (8) := Instruction (16#06#, 0, 0, 0);
+   Filter_Head (0) := 9;
+   Filter_Head (1) := Integer (Unchecked_Address (Dhcp_Filter));
+   R := Unchecked_Syscall (54, Fd, 1, 26, Unchecked_Address (Filter_Head), 16);  -- SO_ATTACH_FILTER
+   if R /= 0 then
+      Net.Close (Fd);
+      return R;
+   end if;
+   for I in 0 .. 19 loop
+      L (I) := 0;
+   end loop;
+   L (0) := 17;                                 -- AF_PACKET
+   L (2) := 8;                                  -- IPv4 packets
+   L (4) := U8 (Index and 255);
+   L (5) := U8 (Shift_Right (Index, 8) and 255);
+   R := Unchecked_Syscall (49, Fd, Unchecked_Address (L), 20);
+   if R /= 0 then
+      Net.Close (Fd);
+      return R;
+   end if;
+   return Fd;
+end Open_Packet_Socket;
+
+-- The device appeared: get ready to use it.
+procedure Bring_Up (D : Positive) is
+   Name : constant Text := Devices (D).Name;
+   Fd   : Integer;
+   R    : Integer;
+   Last : constant Text := Trimmed (Net.Read_All (Lease_Dir & "/" & Name));
+begin
+   Devices (D).Index := Number (Sys (Name, "ifindex"));
+   Devices (D).Mac := Mac_Bytes (Sys (Name, "address"));
+   Fd := Net.Udp_Socket;
+   if Fd < 0 or Devices (D).Index = 0 or Length (Devices (D).Mac) /= 6 then
+      return;
+   end if;
+   R := Net.Set_Option (Fd, 1, 2, 1);          -- SO_REUSEADDR
+   R := Net.Set_Option (Fd, 1, 6, 1);          -- SO_BROADCAST
+   R := Net.Bind_To_Device (Fd, Name);
+   if R = 0 then
+      R := Net.Bind (Fd, 0, 68);
+   end if;
+   if R /= 0 then
+      Say (D, "cannot listen for DHCP: " & Error_Message (R));
+      Net.Close (Fd);
+      return;
+   end if;
+   Devices (D).Raw_Fd := Open_Packet_Socket (Devices (D).Index);
+   if Devices (D).Raw_Fd < 0 then
+      Say (D, "cannot make a packet socket: " & Error_Message (Devices (D).Raw_Fd));
+      Net.Close (Fd);
+      return;
+   end if;
+   Devices (D).Fd := Fd;
+   Devices (D).Present := True;
+   Devices (D).Carrier := False;
+   Devices (D).Lost_At := 0;
+   Devices (D).State := Idle;
+   Devices (D).Offered := Net.Parse_Address (Last);
+   R := Set_Link_Up (Devices (D).Index);
+   if R /= 0 then
+      Say (D, "cannot switch it on: " & Error_Message (R));
+   end if;
+end Bring_Up;
+
+function Larger (A, B : Integer) return Integer is
+begin
+   if A > B then
+      return A;
+   end if;
+   return B;
+end Larger;
+
+-- Once a second, and whenever something arrives: what each device needs.
+-- Is the device still there (its /sys folder)? Without making text.
+function Still_There (D : Positive) return Boolean is
+begin
+   if Devices (D).Dir_C = Address (0) then
+      Devices (D).Dir_C := C_String ("/sys/class/net/" & Devices (D).Name);
+      Devices (D).Carrier_C := C_String ("/sys/class/net/" & Devices (D).Name & "/carrier");
+   end if;
+   return Unchecked_Syscall (21, Integer (Devices (D).Dir_C), 0) = 0;      -- access F_OK
+end Still_There;
+
+-- Its carrier ("1": a link), read into a buffer: no text made.
+type Flag_Buffer is array (0 .. 7) of U8;
+Flag_Bytes : Flag_Buffer;
+
+function Has_Carrier (D : Positive) return Boolean is
+   Fd, Got, R : Integer;
+begin
+   Fd := Unchecked_Syscall (2, Integer (Devices (D).Carrier_C), 524_288, 0);   -- O_CLOEXEC
+   if Fd < 0 then
+      return False;
+   end if;
+   Got := Unchecked_Syscall (0, Fd, Integer (Unchecked_Address (Flag_Bytes)), 8);
+   R := Unchecked_Syscall (3, Fd);
+   return Got >= 1 and then Flag_Bytes (0) = 49;                          -- '1'
+end Has_Carrier;
+
+procedure Look_After (D : Positive) is
+   Now     : constant Integer := Net.Now;
+   Carrier : Boolean;
+   St      : Integer;
+   Sent    : Boolean;
+   Kind    : Integer;
+begin
+   if not Devices (D).Present then
+      if Still_There (D) then
+         Bring_Up (D);
+      end if;
+      return;
+   end if;
+   if not Still_There (D) then
+      Say (D, "gone");
+      Net.Close (Devices (D).Fd);
+      Net.Close (Devices (D).Raw_Fd);
+      Devices (D).Fd := -1;
+      Devices (D).Present := False;
+      Devices (D).Address := 0;
+      Devices (D).State := Idle;
+      Write_Resolv;
+      return;
+   end if;
+   Carrier := Has_Carrier (D);
+   if Carrier and not Devices (D).Carrier then
+      Devices (D).Carrier := True;
+      if Devices (D).State = Idle then
+         Say (D, "link up");
+         if Devices (D).Offered > 0 then
+            Begin_Exchange (D, Rebooting);       -- ask for the address it had
+         else
+            Begin_Exchange (D, Selecting);
+         end if;
+      elsif Devices (D).Lost_At /= 0 and Devices (D).Address /= 0 then
+         -- Back within 3 seconds, perhaps on another network: check.
+         Devices (D).Offered := Devices (D).Address;
+         Begin_Exchange (D, Rebooting);
+      end if;
+      Devices (D).Lost_At := 0;
+   elsif not Carrier and Devices (D).Carrier then
+      Devices (D).Carrier := False;
+      Devices (D).Lost_At := Now;
+   end if;
+   if not Devices (D).Carrier then
+      if Devices (D).State /= Idle and Now - Devices (D).Lost_At >= 3000 then
+         Say (D, "link down");
+         if Devices (D).Address /= 0 then
+            Devices (D).Offered := Devices (D).Address;
+         end if;
+         Let_Go (D, "no link");
+         Devices (D).State := Idle;
+      end if;
+      return;
+   end if;
+   St := Devices (D).State;
+   if St = Selecting or St = Requesting or St = Rebooting then
+      if Now >= Devices (D).Next_Send then
+         if St = Requesting and Devices (D).Tries >= 4 then
+            Begin_Exchange (D, Selecting);
+         elsif St = Rebooting and Devices (D).Tries >= 2 then
+            if Devices (D).Address /= 0 then
+               Devices (D).State := Bound;      -- no one said no: keep it
+               Devices (D).T1_At := Now + 60_000;
+            else
+               Begin_Exchange (D, Selecting);
+            end if;
+         end if;
+         St := Devices (D).State;
+         if St /= Bound then
+            Kind := Request;
+            if St = Selecting then
+               Kind := Discover;
+            end if;
+            if Send_Dhcp (D, Kind) then
+               Devices (D).Tries := Devices (D).Tries + 1;
+               Schedule_Retry (D);
+            else
+               Devices (D).Next_Send := Now + 1000;
+            end if;
+         end if;
+      end if;
+   elsif St = Bound then
+      if Now >= Devices (D).T1_At then
+         Devices (D).State := Renewing;
+         Devices (D).Xid := Random;
+         Devices (D).Started := Now;
+         Devices (D).Next_Send := Now;
+      end if;
+   elsif St = Renewing or St = Rebinding then
+      if St = Renewing and Now >= Devices (D).T2_At then
+         Devices (D).State := Rebinding;
+         Devices (D).Next_Send := Now;
+      end if;
+      if Now >= Devices (D).Expire_At then
+         Let_Go (D, "the lease ran out");
+         Begin_Exchange (D, Selecting);
+      elsif Now >= Devices (D).Next_Send then
+         Sent := Send_Dhcp (D, Request);
+         if Devices (D).State = Renewing then
+            Devices (D).Next_Send := Now + Larger ((Devices (D).T2_At - Now) / 2, 60_000);
+         else
+            Devices (D).Next_Send := Now + Larger ((Devices (D).Expire_At - Now) / 2, 60_000);
+         end if;
+      end if;
+   end if;
+end Look_After;
+
+type Poll_List is array (0 .. 16) of Integer;
+type Owner_List is array (0 .. 16) of Integer;
+
+-- Its own memory (resident, in KB), from /proc/self/statm, read into a
+-- buffer (no text made).
+type Statm_Buffer is array (0 .. 127) of U8;
+Statm : Statm_Buffer;
+Statm_C : Address;
+
+function Own_Memory_Kb return Integer is
+   Fd, Got, R, I, Field, V : Integer;
+begin
+   if Statm_C = Address (0) then
+      Statm_C := C_String ("/proc/self/statm");
+   end if;
+   Fd := Unchecked_Syscall (2, Integer (Statm_C), 524_288, 0);
+   if Fd < 0 then
+      return 0;
+   end if;
+   Got := Unchecked_Syscall (0, Fd, Integer (Unchecked_Address (Statm)), 128);
+   R := Unchecked_Syscall (3, Fd);
+   -- "size resident shared ...": the second number, in 4 KB pages
+   I := 0;
+   Field := 1;
+   V := 0;
+   while I < Got loop
+      if Statm (I) = 32 then
+         Field := Field + 1;
+         exit when Field > 2;
+      elsif Field = 2 then
+         V := V * 10 + Integer (Statm (I)) - 48;
+      end if;
+      I := I + 1;
+   end loop;
+   return V * 4;
+end Own_Memory_Kb;
+
+Memory_Limit_Kb : constant Integer := 262_144;        -- 256 MB
+
+type Pause_Cells is array (0 .. 1) of Integer;
+Pause : Pause_Cells;                 -- 0.1 s (struct timespec), set in Main
+
+procedure Main is
+   Conf    : Text := "/etc/vesta/net.conf";
+   Polls   : Poll_List;
+   Owners  : Owner_List;
+   Count   : Natural;
+   R       : Integer;
+   Last_Scan : Integer := -10_000;
+   Spare   : Net.Packet;
+   Events, Which : Integer;
+   Turns   : Integer := 0;
+   Second_Began : Integer := 0;
+   Spinning : Boolean := False;
+   Last_Check : Integer := 0;
+   Last_Report : Integer := 0;
+   Kb : Integer;
+   Detail : Text;
+begin
+   Pause (1) := 100_000_000;
+   if Argument_Count >= 1 then
+      if Argument (1) = "--version" then
+         Print ("vesta-net " & Version);
+         return;
+      end if;
+      Conf := Argument (1);
+   end if;
+   Print ("vesta-net " & Version & ": looking after the network");
+   Host_Name := Trimmed (Net.Read_All ("/proc/sys/kernel/hostname"));
+   Read_Config (Conf);
+   R := Make_Directory ("/run/vesta", 8#755#);
+   Write_Resolv;
+   loop
+      if Net.Now - Last_Scan >= 5000 then
+         Find_Devices;
+         Last_Scan := Net.Now;
+      end if;
+      for D in 1 .. Device_Count loop
+         Look_After (D);
+      end loop;
+      Count := 0;
+      for D in 1 .. Device_Count loop
+         if Devices (D).Present and Devices (D).Fd >= 0 then
+            Polls (Count) := Devices (D).Raw_Fd + Shift_Left (1, 32);   -- POLLIN
+            Owners (Count) := D;
+            Polls (Count + 1) := Devices (D).Fd + Shift_Left (1, 32);
+            Owners (Count + 1) := 0 - D;           -- copies of the same: dropped
+            Count := Count + 2;
+         end if;
+      end loop;
+      R := Unchecked_Syscall (7, Unchecked_Address (Polls), Count, 1000);
+      if R > 0 then
+         for K in 0 .. Count - 1 loop
+            Events := Shift_Right (Polls (K), 48) and 16#FFFF#;
+            if Owners (K) > 0 then
+               Which := Owners (K);
+            else
+               Which := 0 - Owners (K);
+            end if;
+            if (Events and (8 + 16 + 32)) /= 0 then
+               -- POLLERR, POLLHUP, POLLNVAL: the socket is broken (the
+               -- link went, the device was reset). poll would say so again
+               -- straight away for ever: open the device's sockets afresh.
+               if Devices (Which).Present then
+                  Say (Which, "its socket broke: opening it again");
+                  Net.Close (Devices (Which).Fd);
+                  Net.Close (Devices (Which).Raw_Fd);
+                  Devices (Which).Fd := -1;
+                  Devices (Which).Present := False;
+               end if;
+            elsif (Events and 1) /= 0 then
+               if Owners (K) > 0 then
+                  Hear (Owners (K));
+               else
+                  R := Net.Receive (Devices (Which).Fd, Spare);
+               end if;
+            end if;
+         end loop;
+      end if;
+      -- A safety net: never more than 50 turns a second (a loop that
+      -- spins would otherwise use the processor, and memory, without end).
+      if Net.Now - Second_Began >= 1000 then
+         Second_Began := Net.Now;
+         Turns := 0;
+      end if;
+      Turns := Turns + 1;
+      if Turns > 50 then
+         if not Spinning then
+            -- Say once what poll was answering, so the cause can be found.
+            Spinning := True;
+            Detail := "";
+            for K in 0 .. Count - 1 loop
+               Detail := Detail & " fd " & Image (Polls (K) mod 4_294_967_296) & " events "
+                         & Image (Shift_Right (Polls (K), 48) and 16#FFFF#);
+            end loop;
+            Print ("vesta-net: the loop is turning more than 50 times a second (poll gave "
+                   & Image (R) & ":" & Detail & "); slowing it down");
+            Flush;
+         end if;
+         Unchecked_Syscall (35, Unchecked_Address (Pause), 0);              -- nanosleep 0.1 s
+      elsif Turns = 1 then
+         Spinning := False;
+      end if;
+      -- Its own memory, once a minute: past the limit it starts again
+      -- (Vesta brings it back in 2 s; the address stays). Once an hour it
+      -- says how much it uses.
+      if Net.Now - Last_Check >= 60_000 then
+         Last_Check := Net.Now;
+         Kb := Own_Memory_Kb;
+         if Kb > Memory_Limit_Kb then
+            Print ("vesta-net: using " & Image (Kb / 1024) & " MB, more than "
+                   & Image (Memory_Limit_Kb / 1024) & " MB: starting again");
+            Flush;
+            Stop (1);
+         end if;
+         if Net.Now - Last_Report >= 3_600_000 then
+            Last_Report := Net.Now;
+            Print ("vesta-net: using " & Image (Kb) & " KB");
+            Flush;
+         end if;
+      end if;
+   end loop;
+end Main;

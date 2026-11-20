@@ -1,0 +1,693 @@
+-- vesta-tmpfiles: makes the directories, links and files that programs
+-- expect at start-up and clears out what should not outlive a restart,
+-- following the tmpfiles.d files packages install (in place of
+-- systemd-tmpfiles --create --remove --boot).
+--
+-- Files are read from /usr/lib/tmpfiles.d, /usr/local/lib/tmpfiles.d,
+-- /run/tmpfiles.d and /etc/tmpfiles.d; one in /etc with the same name
+-- as one in /usr/lib replaces it. They are followed in order of name.
+--
+-- Each line: TYPE PATH MODE USER GROUP AGE ARGUMENT. What it does:
+--
+--    d D v q Q   a directory (D: emptied at start-up)
+--    f f+ F      a file (with ARGUMENT in it if it is new; + or F: emptied)
+--    w           ARGUMENT written to a file that is there
+--    L L+ L?     a symbolic link to ARGUMENT (+: replacing what is there)
+--    C           a copy of ARGUMENT (or /usr/share/factory/PATH) if missing
+--    p c b       a pipe, a character or a block device (ARGUMENT: MAJOR:MINOR)
+--    z Z         mode, owner and group of what is there (Z: and all inside)
+--    r R         removed (R: and all inside); PATH may end in a * pattern
+--
+-- Age-based cleaning (x X and the AGE column), ACLs (a A), attributes (h)
+-- and credentials (^) are not done. %m, %b, %H and %% are understood.
+--
+--    vesta-tmpfiles [--dry-run] [FILE...]
+with Net;
+
+Version : constant Text := "0.1";
+Nul : constant Character := Character (0);
+Lf  : constant Character := Character (10);
+
+Dry_Run : Boolean := False;
+Problems : Natural := 0;
+
+procedure Say (Message : Text) is
+begin
+   Print ("vesta-tmpfiles: " & Message);
+end Say;
+
+function Starts_With (T, Prefix : Text) return Boolean is
+begin
+   return Length (T) >= Length (Prefix) and then T (1 .. Length (Prefix)) = Prefix;
+end Starts_With;
+
+function Trimmed (T : Text) return Text is
+   N : Natural := Length (T);
+begin
+   while N > 0 and then (T (N) = Lf or T (N) = ' ') loop
+      N := N - 1;
+   end loop;
+   if N = 0 then
+      return "";
+   end if;
+   return T (1 .. N);
+end Trimmed;
+
+function Number (T : Text) return Integer is
+   V : Integer := 0;
+begin
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '9';
+      V := V * 10 + Integer (T (I)) - 48;
+   end loop;
+   return V;
+end Number;
+
+-- Names to numbers: /etc/passwd and /etc/group --------------------------------------
+
+Passwd, Groups : Text := "";
+
+function Id_Of (Database, Name : Text) return Integer is
+   L : Text;
+   Start : Positive := 1;
+begin
+   if Name = "" or Name = "-" then
+      return -1;
+   end if;
+   if Name (1) in '0' .. '9' then
+      return Number (Name);
+   end if;
+   for I in 1 .. Length (Database) loop
+      if Database (I) = Lf then
+         L := Database (Start .. I - 1);
+         Start := I + 1;
+         if Starts_With (L, Name & ":") then
+            for K in Length (Name) + 2 .. Length (L) loop
+               if L (K) = ':' then
+                  return Number (L (K + 1 .. Length (L)));
+               end if;
+            end loop;
+         end if;
+      end if;
+   end loop;
+   return -2;            -- no such name
+end Id_Of;
+
+-- Paths and patterns ------------------------------------------------------------------
+
+Machine_Id, Boot_Id, Host_Name : Text := "";
+
+function Expand (T : Text; Ok : in out Boolean) return Text is
+   R : Text := "";
+   I : Positive := 1;
+   C : Character;
+begin
+   while I <= Length (T) loop
+      if T (I) = '%' and I < Length (T) then
+         C := T (I + 1);
+         if C = 'm' then
+            R := R & Machine_Id;
+         elsif C = 'b' then
+            R := R & Boot_Id;
+         elsif C = 'H' then
+            R := R & Host_Name;
+         elsif C = '%' then
+            R := R & '%';
+         else
+            Ok := False;
+         end if;
+         I := I + 2;
+      else
+         R := R & T (I);
+         I := I + 1;
+      end if;
+   end loop;
+   return R;
+end Expand;
+
+function Glob (P : Text; Pi : Positive; S : Text; Si : Positive) return Boolean is
+   I : Positive := Pi;
+   J : Positive := Si;
+   K : Positive;
+   Hit : Boolean;
+begin
+   loop
+      if I > Length (P) then
+         return J > Length (S);
+      end if;
+      if P (I) = '*' then
+         for Rest in J .. Length (S) + 1 loop
+            if Glob (P, I + 1, S, Rest) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end if;
+      if J > Length (S) then
+         return False;
+      end if;
+      if P (I) = '?' then
+         null;
+      elsif P (I) = '[' then
+         K := I + 1;
+         Hit := False;
+         while K <= Length (P) and then P (K) /= ']' loop
+            if K + 2 <= Length (P) and then P (K + 1) = '-' and then P (K + 2) /= ']' then
+               if S (J) >= P (K) and S (J) <= P (K + 2) then
+                  Hit := True;
+               end if;
+               K := K + 3;
+            else
+               if S (J) = P (K) then
+                  Hit := True;
+               end if;
+               K := K + 1;
+            end if;
+         end loop;
+         if not Hit then
+            return False;
+         end if;
+         I := K;
+      elsif P (I) /= S (J) then
+         return False;
+      end if;
+      I := I + 1;
+      J := J + 1;
+   end loop;
+end Glob;
+
+function Has_Pattern (T : Text) return Boolean is
+begin
+   for I in 1 .. Length (T) loop
+      if T (I) = '*' or T (I) = '?' or T (I) = '[' then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Has_Pattern;
+
+function Dir_Name (Path : Text) return Text is
+begin
+   for I in reverse 1 .. Length (Path) loop
+      if Path (I) = '/' then
+         if I = 1 then
+            return "/";
+         end if;
+         return Path (1 .. I - 1);
+      end if;
+   end loop;
+   return ".";
+end Dir_Name;
+
+function Base_Name (Path : Text) return Text is
+begin
+   for I in reverse 1 .. Length (Path) loop
+      if Path (I) = '/' then
+         return Path (I + 1 .. Length (Path));
+      end if;
+   end loop;
+   return Path;
+end Base_Name;
+
+-- Doing things --------------------------------------------------------------------------
+
+Ignore_Errors : Boolean := False;
+
+procedure Failed (What, Path : Text; Error : Integer) is
+begin
+   if not Ignore_Errors then
+      Say ("cannot " & What & " " & Path & ": " & Error_Message (Error));
+      Problems := Problems + 1;
+   end if;
+end Failed;
+
+procedure Set_Owner (Path : Text; User, Group : Integer) is
+   P : constant Text := Path & Nul;
+   R : Integer;
+begin
+   if User < 0 and Group < 0 then
+      return;
+   end if;
+   if Dry_Run then
+      Print ("owner " & Path & " " & Image (User) & ":" & Image (Group));
+      return;
+   end if;
+   R := Unchecked_Syscall (94, Unchecked_Address (P) + 8, User, Group);   -- lchown
+   if R < 0 then
+      Failed ("change the owner of", Path, R);
+   end if;
+end Set_Owner;
+
+procedure Set_Mode (Path : Text; Mode : Integer) is
+   R : Integer;
+begin
+   if Mode < 0 or Is_Link (Path) then
+      return;
+   end if;
+   if Dry_Run then
+      Print ("mode " & Path & " " & Image (Mode));
+      return;
+   end if;
+   R := Change_Mode (Path, Mode);
+   if R < 0 then
+      Failed ("change the mode of", Path, R);
+   end if;
+end Set_Mode;
+
+procedure Remove_Tree (Path : Text; Keep_Top : Boolean) is
+   Names : Text;
+   Start : Positive := 1;
+   Name  : Text;
+   R     : Integer;
+begin
+   if Dry_Run then
+      if Keep_Top then
+         Print ("empty " & Path);
+      else
+         Print ("remove " & Path);
+      end if;
+      return;
+   end if;
+   if Is_Directory (Path) and not Is_Link (Path) then
+      Names := Directory_Names (Path);
+      for I in 1 .. Length (Names) loop
+         if Names (I) = Nul then
+            Name := Names (Start .. I - 1);
+            Start := I + 1;
+            if Name /= "." and Name /= ".." then
+               Remove_Tree (Path & "/" & Name, False);
+            end if;
+         end if;
+      end loop;
+      if not Keep_Top then
+         R := Remove_Directory (Path);
+      end if;
+   elsif not Keep_Top then
+      R := Remove_File (Path);
+   end if;
+end Remove_Tree;
+
+procedure Make_Parents (Path : Text) is
+   R : Integer;
+begin
+   for I in 2 .. Length (Path) loop
+      if Path (I) = '/' and not Is_Directory (Path (1 .. I - 1)) then
+         if not Dry_Run then
+            R := Make_Directory (Path (1 .. I - 1), 8#755#);
+         end if;
+      end if;
+   end loop;
+end Make_Parents;
+
+procedure Write_Text (Path, Contents : Text; Mode : Integer) is
+begin
+   if Dry_Run then
+      Print ("write " & Path);
+   elsif not Net.Write_Whole (Path, Contents, Mode) then
+      Failed ("write", Path, -5);
+   end if;
+end Write_Text;
+
+-- Each path PATTERN names (only the last part may be a pattern).
+function Matching (Pattern : Text) return Text is
+   Dir   : constant Text := Dir_Name (Pattern);
+   Want  : constant Text := Base_Name (Pattern);
+   Names : Text;
+   Start : Positive := 1;
+   Name, R : Text := "";
+begin
+   if not Has_Pattern (Want) then
+      if Exists (Pattern) or Is_Link (Pattern) then
+         return Pattern & Nul;
+      end if;
+      return "";
+   end if;
+   if not Is_Directory (Dir) then
+      return "";
+   end if;
+   Names := Directory_Names (Dir);
+   for I in 1 .. Length (Names) loop
+      if Names (I) = Nul then
+         Name := Names (Start .. I - 1);
+         Start := I + 1;
+         if Name /= "." and Name /= ".." and Glob (Want, 1, Name, 1) then
+            R := R & Dir & "/" & Name & Nul;
+         end if;
+      end if;
+   end loop;
+   return R;
+end Matching;
+
+procedure Recursive_Owner_Mode (Path : Text; Mode, User, Group : Integer) is
+   Names : Text;
+   Start : Positive := 1;
+   Name  : Text;
+begin
+   Set_Owner (Path, User, Group);
+   Set_Mode (Path, Mode);
+   if Is_Directory (Path) and not Is_Link (Path) then
+      Names := Directory_Names (Path);
+      for I in 1 .. Length (Names) loop
+         if Names (I) = Nul then
+            Name := Names (Start .. I - 1);
+            Start := I + 1;
+            if Name /= "." and Name /= ".." then
+               Recursive_Owner_Mode (Path & "/" & Name, Mode, User, Group);
+            end if;
+         end if;
+      end loop;
+   end if;
+end Recursive_Owner_Mode;
+
+-- One line --------------------------------------------------------------------------------
+
+function Unescape (T : Text) return Text is
+   R : Text := "";
+   I : Positive := 1;
+begin
+   while I <= Length (T) loop
+      if T (I) = '\' and I < Length (T) and then T (I + 1) = 'n' then
+         R := R & Lf;
+         I := I + 2;
+      else
+         R := R & T (I);
+         I := I + 1;
+      end if;
+   end loop;
+   return R;
+end Unescape;
+
+-- The argument: everything after the sixth word.
+function Argument_Of (L : Text) return Text is
+   K : Natural := 0;
+   In_Word : Boolean := False;
+begin
+   for I in 1 .. Length (L) loop
+      if L (I) = ' ' or L (I) = Character (9) then
+         In_Word := False;
+      elsif not In_Word then
+         In_Word := True;
+         K := K + 1;
+         if K = 7 then
+            return Trimmed (L (I .. Length (L)));
+         end if;
+      end if;
+   end loop;
+   return "";
+end Argument_Of;
+
+procedure Do_Line (Where, L : Text) is
+   Word_1 : constant Text := Net.Word (L, 1);
+   Kind   : Character;
+   Plus, Boot_Only, Question : Boolean := False;
+   Ok     : Boolean := True;
+   Path, Mode_T, User_T, Group_T, Arg, Target, Matches, P : Text;
+   Mode, User, Group, R, Fd : Integer;
+   Start  : Positive;
+   Made   : Boolean;
+begin
+   if Word_1 = "" or else Word_1 (1) = '#' then
+      return;
+   end if;
+   Kind := Word_1 (1);
+   Ignore_Errors := False;
+   for I in 2 .. Length (Word_1) loop
+      case Word_1 (I) is
+         when '+' => Plus := True;
+         when '!' => Boot_Only := True;
+         when '-' => Ignore_Errors := True;
+         when '?' => Question := True;
+         when '^' => return;                  -- from a credential: not done
+         when others => null;
+      end case;
+   end loop;
+   Path := Expand (Net.Word (L, 2), Ok);
+   if not Ok or Path = "" or else Path (1) /= '/' then
+      return;
+   end if;
+   while Length (Path) > 1 and then Path (Length (Path)) = '/' loop
+      Path := Path (1 .. Length (Path) - 1);
+   end loop;
+   Mode_T := Net.Word (L, 3);
+   User_T := Net.Word (L, 4);
+   Group_T := Net.Word (L, 5);
+   Arg := Expand (Argument_Of (L), Ok);
+   if Arg = "-" then
+      Arg := "";
+   end if;
+   -- ':' (only when it is made) and '~' (masked) in front: taken as plain.
+   if Length (Mode_T) > 1 and then (Mode_T (1) = ':' or Mode_T (1) = '~') then
+      Mode_T := Mode_T (2 .. Length (Mode_T));
+   end if;
+   if Length (User_T) > 1 and then User_T (1) = ':' then
+      User_T := User_T (2 .. Length (User_T));
+   end if;
+   if Length (Group_T) > 1 and then Group_T (1) = ':' then
+      Group_T := Group_T (2 .. Length (Group_T));
+   end if;
+   Mode := -1;
+   if Mode_T /= "" and Mode_T /= "-" then
+      Mode := 0;
+      for I in 1 .. Length (Mode_T) loop
+         exit when Mode_T (I) not in '0' .. '7';
+         Mode := Mode * 8 + Integer (Mode_T (I)) - 48;
+      end loop;
+   end if;
+   User := Id_Of (Passwd, User_T);
+   Group := Id_Of (Groups, Group_T);
+   if User = -2 or Group = -2 then
+      Say (Where & ": no such user or group: " & User_T & " " & Group_T);
+      Problems := Problems + 1;
+      return;
+   end if;
+   if Boot_Only then
+      null;                     -- vesta-tmpfiles always runs at start-up
+   end if;
+   case Kind is
+      when 'd' | 'D' | 'v' | 'q' | 'Q' =>
+         if Mode < 0 then
+            Mode := 8#755#;
+         end if;
+         Made := False;
+         if not Is_Directory (Path) then
+            if Dry_Run then
+               Print ("mkdir " & Path);
+            else
+               Make_Parents (Path);
+               R := Make_Directory (Path, Mode);
+               if R < 0 and not Is_Directory (Path) then
+                  Failed ("make", Path, R);
+                  return;
+               end if;
+            end if;
+            Made := True;
+         end if;
+         if Kind = 'D' and not Made then
+            Remove_Tree (Path, True);
+         end if;
+         Set_Mode (Path, Mode);
+         Set_Owner (Path, User, Group);
+      when 'f' | 'F' | 'w' =>
+         if Mode < 0 then
+            Mode := 8#644#;
+         end if;
+         if Kind = 'w' then
+            if Exists (Path) then
+               Write_Text (Path, Unescape (Arg), 8#644#);
+            end if;
+            return;
+         end if;
+         if not Exists (Path) or Plus or Kind = 'F' then
+            Make_Parents (Path);
+            Write_Text (Path, Unescape (Arg), Mode);
+         end if;
+         Set_Mode (Path, Mode);
+         Set_Owner (Path, User, Group);
+      when 'L' =>
+         if Arg = "" then
+            Arg := "/usr/share/factory" & Path;
+         end if;
+         if Question and not Exists (Arg) then
+            return;
+         end if;
+         if Is_Link (Path) and then Read_Link (Path) = Arg then
+            return;
+         end if;
+         if Exists (Path) or Is_Link (Path) then
+            if not Plus then
+               return;
+            end if;
+            Remove_Tree (Path, False);
+         end if;
+         if Dry_Run then
+            Print ("link " & Path & " -> " & Arg);
+         else
+            Make_Parents (Path);
+            R := Make_Link (Arg, Path);
+            if R < 0 then
+               Failed ("make the link", Path, R);
+            end if;
+         end if;
+      when 'C' =>
+         if Arg = "" then
+            Arg := "/usr/share/factory" & Path;
+         end if;
+         if Exists (Path) or not Is_Regular_File (Arg) then
+            return;
+         end if;
+         Write_Text (Path, Net.Read_All (Arg), 8#644#);
+         Set_Mode (Path, Mode);
+         Set_Owner (Path, User, Group);
+      when 'p' | 'c' | 'b' =>
+         if Exists (Path) then
+            return;
+         end if;
+         if Mode < 0 then
+            Mode := 8#644#;
+         end if;
+         if Kind = 'p' then
+            R := 8#010000#;
+         elsif Kind = 'c' then
+            R := 8#020000#;
+         else
+            R := 8#060000#;
+         end if;
+         -- MAJOR:MINOR as the kernel's device number
+         Fd := 0;
+         for I in 1 .. Length (Arg) loop
+            if Arg (I) = ':' then
+               Fd := Shift_Left (Number (Arg (1 .. I - 1)), 8) + Number (Arg (I + 1 .. Length (Arg)));
+            end if;
+         end loop;
+         if Dry_Run then
+            Print ("node " & Path);
+         else
+            P := Path & Nul;
+            R := Unchecked_Syscall (133, Unchecked_Address (P) + 8, R + Mode, Fd);   -- mknod
+            if R < 0 then
+               Failed ("make", Path, R);
+            end if;
+            Set_Owner (Path, User, Group);
+         end if;
+      when 'z' | 'Z' | 'r' | 'R' =>
+         Matches := Matching (Path);
+         Start := 1;
+         for I in 1 .. Length (Matches) loop
+            if Matches (I) = Nul then
+               Target := Matches (Start .. I - 1);
+               Start := I + 1;
+               if Kind = 'z' then
+                  Set_Mode (Target, Mode);
+                  Set_Owner (Target, User, Group);
+               elsif Kind = 'Z' then
+                  Recursive_Owner_Mode (Target, Mode, User, Group);
+               elsif Kind = 'R' then
+                  Remove_Tree (Target, False);
+               elsif Is_Directory (Target) and not Is_Link (Target) then
+                  if Dry_Run then
+                     Print ("remove " & Target);
+                  else
+                     R := Remove_Directory (Target);      -- only if it is empty
+                  end if;
+               else
+                  if Dry_Run then
+                     Print ("remove " & Target);
+                  else
+                     R := Remove_File (Target);
+                  end if;
+               end if;
+            end if;
+         end loop;
+      when others =>
+         null;                  -- x X a A h e: not done here
+   end case;
+end Do_Line;
+
+-- Which files, in which order ---------------------------------------------------------
+
+type Name_List is array (1 .. 256) of Text;
+Files, Owners : Name_List;            -- the name, and the directory it comes from
+File_Count : Natural := 0;
+
+procedure Collect (Dir : Text) is
+   Names : constant Text := Directory_Names (Dir);
+   Start : Positive := 1;
+   Name  : Text;
+   Found : Boolean;
+   J     : Natural;
+begin
+   for I in 1 .. Length (Names) loop
+      if Names (I) = Nul then
+         Name := Names (Start .. I - 1);
+         Start := I + 1;
+         if Length (Name) > 5 and then Name (Length (Name) - 4 .. Length (Name)) = ".conf" then
+            Found := False;
+            for K in 1 .. File_Count loop
+               if Files (K) = Name then
+                  Owners (K) := Dir;           -- a later directory wins
+                  Found := True;
+               end if;
+            end loop;
+            if not Found and File_Count < 256 then
+               File_Count := File_Count + 1;
+               J := File_Count;
+               while J > 1 and then Files (J - 1) > Name loop
+                  Files (J) := Files (J - 1);
+                  Owners (J) := Owners (J - 1);
+                  J := J - 1;
+               end loop;
+               Files (J) := Name;
+               Owners (J) := Dir;
+            end if;
+         end if;
+      end if;
+   end loop;
+end Collect;
+
+procedure Do_File (Path : Text) is
+   T : constant Text := Net.Read_All (Path);
+begin
+   for N in 1 .. Net.Lines_In (T) loop
+      Do_Line (Path & ":" & Image (N), Net.Line_Of (T, N));
+   end loop;
+end Do_File;
+
+procedure Main is
+   First : Positive := 1;
+   Id    : Text;
+begin
+   if Argument_Count >= 1 and then Argument (1) = "--version" then
+      Print ("vesta-tmpfiles " & Version);
+      return;
+   end if;
+   if Argument_Count >= 1 and then Argument (1) = "--dry-run" then
+      Dry_Run := True;
+      First := 2;
+   end if;
+   Passwd := Net.Read_All ("/etc/passwd");
+   Groups := Net.Read_All ("/etc/group");
+   Machine_Id := Trimmed (Net.Read_All ("/etc/machine-id"));
+   Host_Name := Trimmed (Net.Read_All ("/proc/sys/kernel/hostname"));
+   Id := Trimmed (Net.Read_All ("/proc/sys/kernel/random/boot_id"));
+   for I in 1 .. Length (Id) loop
+      if Id (I) /= '-' then
+         Boot_Id := Boot_Id & Id (I);
+      end if;
+   end loop;
+   if Argument_Count >= First then
+      for I in First .. Argument_Count loop
+         Do_File (Argument (I));
+      end loop;
+   else
+      Collect ("/usr/lib/tmpfiles.d");
+      Collect ("/usr/local/lib/tmpfiles.d");
+      Collect ("/run/tmpfiles.d");
+      Collect ("/etc/tmpfiles.d");
+      for K in 1 .. File_Count loop
+         Do_File (Owners (K) & "/" & Files (K));
+      end loop;
+   end if;
+   if Problems > 0 then
+      Set_Exit_Code (1);
+   end if;
+end Main;

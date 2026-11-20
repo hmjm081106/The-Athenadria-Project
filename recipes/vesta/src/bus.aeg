@@ -1,0 +1,2808 @@
+-- sd-bus: a D-Bus connection, Athenadria's own, for libsystemd.aeg.
+--
+-- What programs here use it for (gamemoded): connect to the session or
+-- system bus, own a name, serve objects described by sd_bus_vtable
+-- tables (methods, properties, signals; fallback objects found by a
+-- callback), send signals, call other services' methods and read the
+-- answers. Messages are built and read with the same signature letters
+-- as D-Bus itself (i, u, s, a(io), ...).
+--
+-- The wire format is D-Bus's: a 'l' (little-endian) header, the header
+-- fields, the body. Unix file descriptors (type h) are received.
+--
+-- Bytes are kept as Text (a Text can hold any byte); a string a C program
+-- reads points straight into the message's bytes, which stay as long as
+-- the library does.
+with Udev_Core;
+
+Kind_Bus  : constant Integer := 12;
+Kind_Msg  : constant Integer := 13;
+Kind_Slot : constant Integer := 14;
+
+EBADMSG    : constant C_Int := -74;
+ECONNRESET : constant C_Int := -104;
+ENOTCONN   : constant C_Int := -107;
+ETIMEDOUT  : constant C_Int := -110;
+EEXIST     : constant C_Int := -17;
+EALREADY   : constant C_Int := -114;
+EPERM      : constant C_Int := -1;
+EBADR      : constant C_Int := -53;
+EIO        : constant C_Int := -5;
+EACCES     : constant C_Int := -13;
+EHOSTDOWN  : constant C_Int := -112;
+ENOBUFS    : constant C_Int := -105;
+EROFS      : constant C_Int := -30;
+ESRCH      : constant C_Int := -3;
+ENOMSG     : constant C_Int := -42;
+EBUSY      : constant C_Int := -16;
+EOPNOTSUPP : constant C_Int := -95;
+ENOMEDIUM  : constant C_Int := -123;
+EDOM       : constant C_Int := -33;
+
+Msg_Call   : constant Integer := 1;
+Msg_Return : constant Integer := 2;
+Msg_Error  : constant Integer := 3;
+Msg_Signal : constant Integer := 4;
+
+-- Bytes ---------------------------------------------------------------------------------------------
+
+-- V as N bytes, least significant first.
+function Le (V : Integer; N : Positive) return Text is
+   T : Text := "";
+begin
+   for K in 0 .. N - 1 loop
+      T := T & Character (Shift_Right (V, 8 * K) and 255);
+   end loop;
+   return T;
+end Le;
+
+-- N bytes at Off (from 0) as an unsigned number.
+function Get_Le (T : Text; Off : Integer; N : Positive) return Integer is
+   V : Integer := 0;
+begin
+   if Off < 0 or Off + N > Length (T) then
+      return 0;
+   end if;
+   for K in reverse 0 .. N - 1 loop
+      V := Shift_Left (V, 8) or Integer (T (Off + K + 1));
+   end loop;
+   return V;
+end Get_Le;
+
+procedure Pad (T : in out Text; N : Positive) is
+begin
+   while Length (T) mod N /= 0 loop
+      T := T & Character (0);
+   end loop;
+end Pad;
+
+function Aligned (Off, N : Integer) return Integer is
+begin
+   return (Off + N - 1) / N * N;
+end Aligned;
+
+-- A D-Bus string: length, bytes, a 0.
+function Wire_String (S : Text) return Text is
+begin
+   return Le (Length (S), 4) & S & Character (0);
+end Wire_String;
+
+-- Signatures ----------------------------------------------------------------------------------------
+
+function Alignment (C : Character) return Integer is
+begin
+   case C is
+      when 'y' | 'g' | 'v' => return 1;
+      when 'n' | 'q' => return 2;
+      when 'b' | 'i' | 'u' | 'h' | 's' | 'o' | 'a' => return 4;
+      when 'x' | 't' | 'd' | '(' | '{' | 'r' | 'e' => return 8;
+      when others => return 1;
+   end case;
+end Alignment;
+
+function Is_Basic (C : Character) return Boolean is
+begin
+   return C in 'y' | 'b' | 'n' | 'q' | 'i' | 'u' | 'x' | 't' | 'd' | 'h' | 's' | 'o' | 'g';
+end Is_Basic;
+
+-- Where the complete type starting at I (from 1) in Sig ends: the index
+-- after it.
+function Type_End (Sig : Text; I : Integer) return Integer is
+   J     : Integer;
+   Depth : Integer;
+begin
+   if I > Length (Sig) then
+      return I;
+   end if;
+   if Sig (I) = 'a' then
+      return Type_End (Sig, I + 1);
+   end if;
+   if Sig (I) = '(' or Sig (I) = '{' then
+      Depth := 0;
+      J := I;
+      while J <= Length (Sig) loop
+         if Sig (J) = '(' or Sig (J) = '{' then
+            Depth := Depth + 1;
+         elsif Sig (J) = ')' or Sig (J) = '}' then
+            Depth := Depth - 1;
+            if Depth = 0 then
+               return J + 1;
+            end if;
+         end if;
+         J := J + 1;
+      end loop;
+      return J;
+   end if;
+   return I + 1;
+end Type_End;
+
+-- Messages ------------------------------------------------------------------------------------------
+
+Max_Msgs : constant Integer := 512;
+type Msg_Texts is array (1 .. 512) of Text;
+type Msg_Ints is array (1 .. 512) of Integer;
+type Msg_Flags is array (1 .. 512) of Boolean;
+Mg_Used, Mg_Sealed, Mg_Replied : Msg_Flags;
+Mg_Refs, Mg_Bus, Mg_Type, Mg_Flags, Mg_Serial, Mg_Reply_Serial, Mg_Call_Of : Msg_Ints;
+Mg_Path, Mg_Iface, Mg_Member, Mg_Error, Mg_Dest, Mg_Sender : Msg_Texts;
+Mg_Sig, Mg_Body, Mg_Fds : Msg_Texts;
+Mg_Pos : Msg_Ints;                     -- reading: the next byte of the body
+
+-- Reading and writing go into containers (arrays, structs, variants):
+-- each message has a stack of them, level 0 the body itself.
+type Level is record
+   Kind    : Character;   -- 'a', 'r', 'e', 'v', or ' ' for the body
+   Sig     : Text;        -- the signature inside
+   Sig_Pos : Integer;     -- the next type in it (from 1)
+   Ends    : Integer;     -- reading an array: where its bytes end
+   Len_At  : Integer;     -- writing an array: where its length goes
+   Start   : Integer;     -- writing an array: where its elements start
+end record;
+type Levels is array (0 .. 15) of Level;
+type Msg_Levels is array (1 .. 512) of Levels;
+Mg_Lv    : Msg_Levels;
+Mg_Depth : Msg_Ints;
+
+function Msg (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Msg, Max_Msgs);
+begin
+   if I = 0 then
+      return 0;
+   end if;
+   if not Mg_Used (I) then
+      return 0;
+   end if;
+   return I;
+end Msg;
+
+function New_Msg (Bus, Kind : Integer) return Integer is
+begin
+   for I in 1 .. Max_Msgs loop
+      if not Mg_Used (I) then
+         Mg_Used (I) := True;
+         Mg_Sealed (I) := False;
+         Mg_Replied (I) := False;
+         Mg_Refs (I) := 1;
+         Mg_Bus (I) := Bus;
+         Mg_Type (I) := Kind;
+         Mg_Flags (I) := 0;
+         Mg_Serial (I) := 0;
+         Mg_Reply_Serial (I) := 0;
+         Mg_Call_Of (I) := 0;
+         Mg_Path (I) := "";
+         Mg_Iface (I) := "";
+         Mg_Member (I) := "";
+         Mg_Error (I) := "";
+         Mg_Dest (I) := "";
+         Mg_Sender (I) := "";
+         Mg_Sig (I) := "";
+         Mg_Body (I) := "";
+         Mg_Fds (I) := "";
+         Mg_Pos (I) := 0;
+         Mg_Depth (I) := 0;
+         Mg_Lv (I)(0).Kind := ' ';
+         Mg_Lv (I)(0).Sig := "";
+         Mg_Lv (I)(0).Sig_Pos := 1;
+         Mg_Lv (I)(0).Ends := 0;
+         return I;
+      end if;
+   end loop;
+   return 0;
+end New_Msg;
+
+procedure Drop_Msg (I : Integer) is
+   R : Integer;
+begin
+   Mg_Refs (I) := Mg_Refs (I) - 1;
+   if Mg_Refs (I) > 0 then
+      return;
+   end if;
+   for K in 0 .. Length (Mg_Fds (I)) / 4 - 1 loop
+      R := Unchecked_Syscall (3, Get_Le (Mg_Fds (I), 4 * K, 4));          -- close
+   end loop;
+   Mg_Used (I) := False;
+end Drop_Msg;
+
+-- Writing a message ---------------------------------------------------------------------------------
+
+-- Bytes for type C at the end of message I's body (aligned first). At the
+-- top level the type joins the body's signature.
+procedure Add_Bytes (I : Integer; C : Character; Bytes : Text) is
+begin
+   Pad (Mg_Body (I), Alignment (C));
+   Mg_Body (I) := Mg_Body (I) & Bytes;
+   if Mg_Depth (I) = 0 then
+      Mg_Sig (I) := Mg_Sig (I) & C;
+   end if;
+end Add_Bytes;
+
+-- A basic value: Value for numbers, S for s, o and g.
+function Append_Value (I : Integer; C : Character; Value : Integer; S : Text) return C_Int is
+begin
+   if Mg_Sealed (I) then
+      return EPERM;
+   end if;
+   case C is
+      when 'y' => Add_Bytes (I, C, Le (Value, 1));
+      when 'b' =>
+         if Value /= 0 then
+            Add_Bytes (I, C, Le (1, 4));
+         else
+            Add_Bytes (I, C, Le (0, 4));
+         end if;
+      when 'n' | 'q' => Add_Bytes (I, C, Le (Value, 2));
+      when 'i' | 'u' => Add_Bytes (I, C, Le (Value, 4));
+      when 'x' | 't' | 'd' => Add_Bytes (I, C, Le (Value, 8));
+      when 's' | 'o' => Add_Bytes (I, C, Wire_String (S));
+      when 'g' => Add_Bytes (I, C, Character (Length (S)) & S & Character (0));
+      when 'h' => return EOPNOTSUPP;                    -- (sending descriptors: not yet)
+      when others => return EINVAL;
+   end case;
+   return 0;
+end Append_Value;
+
+function Open_Container (I : Integer; Kind : Character; Contents : Text) return C_Int is
+   D : constant Integer := Mg_Depth (I);
+   Sig : Text;
+begin
+   if Mg_Sealed (I) then
+      return EPERM;
+   end if;
+   if D >= 15 then
+      return EINVAL;
+   end if;
+   if Kind = 'a' then
+      Sig := "a" & Contents;
+   elsif Kind = 'r' then
+      Sig := "(" & Contents & ")";
+   elsif Kind = 'e' then
+      Sig := "{" & Contents & "}";
+   elsif Kind = 'v' then
+      Sig := "v";
+   else
+      return EINVAL;
+   end if;
+   if D = 0 then
+      Mg_Sig (I) := Mg_Sig (I) & Sig;
+   end if;
+   Mg_Lv (I)(D + 1).Kind := Kind;
+   Mg_Lv (I)(D + 1).Sig := Contents;
+   Mg_Lv (I)(D + 1).Sig_Pos := 1;
+   if Kind = 'a' then
+      Pad (Mg_Body (I), 4);
+      Mg_Lv (I)(D + 1).Len_At := Length (Mg_Body (I));
+      Mg_Body (I) := Mg_Body (I) & Le (0, 4);
+      if Length (Contents) > 0 then
+         Pad (Mg_Body (I), Alignment (Contents (1)));
+      end if;
+      Mg_Lv (I)(D + 1).Start := Length (Mg_Body (I));
+   elsif Kind = 'v' then
+      Mg_Body (I) := Mg_Body (I) & Character (Length (Contents)) & Contents & Character (0);
+   else
+      Pad (Mg_Body (I), 8);
+   end if;
+   Mg_Depth (I) := D + 1;
+   return 0;
+end Open_Container;
+
+function Close_Container (I : Integer) return C_Int is
+   D : constant Integer := Mg_Depth (I);
+   N, At_Len : Integer;
+begin
+   if D = 0 then
+      return EINVAL;
+   end if;
+   if Mg_Lv (I)(D).Kind = 'a' then
+      N := Length (Mg_Body (I)) - Mg_Lv (I)(D).Start;
+      At_Len := Mg_Lv (I)(D).Len_At;
+      Mg_Body (I) := Mg_Body (I)(1 .. At_Len) & Le (N, 4)
+                    & Mg_Body (I)(At_Len + 5 .. Length (Mg_Body (I)));
+   end if;
+   Mg_Depth (I) := D - 1;
+   return 0;
+end Close_Container;
+
+-- Values from a C caller's variadic list, as Sig says (sd_bus_message_append):
+-- numbers as they were passed, strings as char *, an array as its count
+-- and then each element, a variant as its signature and then its value.
+function Append_From_Va (I : Integer; Sig : Text) return C_Int is
+   P : Integer := 1;
+   E : Integer;
+   C : Character;
+   R : C_Int;
+   N : Integer;
+   Inner : Text;
+begin
+   while P <= Length (Sig) loop
+      C := Sig (P);
+      E := Type_End (Sig, P);
+      if Is_Basic (C) then
+         if C = 's' or C = 'o' or C = 'g' then
+            R := Append_Value (I, C, 0, From_C_String (Address (C_Next_Argument)));
+         elsif C = 'd' then
+            R := Append_Value (I, C, C_Next_Float, "");
+         else
+            R := Append_Value (I, C, C_Next_Argument, "");
+         end if;
+      elsif C = 'a' then
+         Inner := Sig (P + 1 .. E - 1);
+         N := C_Next_Argument mod 4_294_967_296;
+         R := Open_Container (I, 'a', Inner);
+         for K in 1 .. N loop
+            exit when R < 0;
+            R := Append_From_Va (I, Inner);
+         end loop;
+         if R >= 0 then
+            R := Close_Container (I);
+         end if;
+      elsif C = '(' or C = '{' then
+         Inner := Sig (P + 1 .. E - 2);
+         if C = '(' then
+            R := Open_Container (I, 'r', Inner);
+         else
+            R := Open_Container (I, 'e', Inner);
+         end if;
+         if R >= 0 then
+            R := Append_From_Va (I, Inner);
+         end if;
+         if R >= 0 then
+            R := Close_Container (I);
+         end if;
+      elsif C = 'v' then
+         Inner := From_C_String (Address (C_Next_Argument));
+         R := Open_Container (I, 'v', Inner);
+         if R >= 0 then
+            R := Append_From_Va (I, Inner);
+         end if;
+         if R >= 0 then
+            R := Close_Container (I);
+         end if;
+      else
+         R := EINVAL;
+      end if;
+      if R < 0 then
+         return R;
+      end if;
+      P := E;
+   end loop;
+   return 0;
+end Append_From_Va;
+
+-- A header field: code, a variant of one type, its value.
+procedure Field_S (W : in out Text; Code : Integer; Kind : Character; V : Text) is
+begin
+   if Length (V) > 0 then
+      Pad (W, 8);
+      W := W & Character (Code) & Character (1) & Kind & Character (0);
+      if Kind = 'g' then
+         W := W & Character (Length (V)) & V & Character (0);
+      else
+         Pad (W, 4);
+         W := W & Wire_String (V);
+      end if;
+   end if;
+end Field_S;
+
+-- The whole message, ready to send, with serial S.
+function Wire (I, S : Integer) return Text is
+   W : Text := "l" & Character (Mg_Type (I)) & Character (Mg_Flags (I)) & Character (1)
+               & Le (Length (Mg_Body (I)), 4) & Le (S, 4) & Le (0, 4);
+   N : Integer;
+begin
+   Field_S (W, 1, 'o', Mg_Path (I));
+   Field_S (W, 2, 's', Mg_Iface (I));
+   Field_S (W, 3, 's', Mg_Member (I));
+   Field_S (W, 4, 's', Mg_Error (I));
+   if Mg_Reply_Serial (I) /= 0 then
+      Pad (W, 8);
+      W := W & Character (5) & Character (1) & 'u' & Character (0) & Le (Mg_Reply_Serial (I), 4);
+   end if;
+   Field_S (W, 6, 's', Mg_Dest (I));
+   Field_S (W, 8, 'g', Mg_Sig (I));
+   N := Length (W) - 16;
+   W := W (1 .. 12) & Le (N, 4) & W (17 .. Length (W));
+   Pad (W, 8);
+   return W & Mg_Body (I);
+end Wire;
+
+-- Reading a message ---------------------------------------------------------------------------------
+
+-- The type the reader of message I is at, or ' ' at the end of the
+-- container it is in.
+function Next_Type (I : Integer) return Character is
+   D : constant Integer := Mg_Depth (I);
+begin
+   if Mg_Lv (I)(D).Kind = 'a' then
+      if Mg_Pos (I) >= Mg_Lv (I)(D).Ends then
+         return ' ';
+      end if;
+      if Mg_Lv (I)(D).Sig_Pos > Length (Mg_Lv (I)(D).Sig) then
+         Mg_Lv (I)(D).Sig_Pos := 1;           -- the next element
+      end if;
+   end if;
+   if Mg_Lv (I)(D).Sig_Pos > Length (Mg_Lv (I)(D).Sig) then
+      return ' ';
+   end if;
+   return Mg_Lv (I)(D).Sig (Mg_Lv (I)(D).Sig_Pos);
+end Next_Type;
+
+procedure Past_Type (I : Integer) is
+   D : constant Integer := Mg_Depth (I);
+begin
+   Mg_Lv (I)(D).Sig_Pos := Type_End (Mg_Lv (I)(D).Sig, Mg_Lv (I)(D).Sig_Pos);
+end Past_Type;
+
+-- The address of byte Off of message I's body (for C).
+function Body_At (I, Off : Integer) return Address is
+begin
+   return Unchecked_Address (Mg_Body (I)) + 8 + Off;
+end Body_At;
+
+-- Read one basic value of type C: its number in Value, or for s, o and g
+-- where its bytes start (Str). 1 read, 0 at the end, or an error.
+Got_Value : Integer;
+Got_Str   : Integer;
+Got_Len   : Integer;
+
+-- At the end of what is being read: 0 at the end of an array, an
+-- error (ENXIO) at the end of anything else (as sd-bus).
+function At_End (I : Integer) return C_Int is
+begin
+   if Mg_Lv (I)(Mg_Depth (I)).Kind = 'a' then
+      return 0;
+   end if;
+   return ENXIO;
+end At_End;
+
+function Read_Basic (I : Integer; C : Character) return C_Int is
+   T   : constant Character := Next_Type (I);
+   Pos : Integer;
+   N   : Integer;
+begin
+   if T = ' ' then
+      return At_End (I);
+   end if;
+   if T /= C then
+      return ENXIO;
+   end if;
+   Pos := Aligned (Mg_Pos (I), Alignment (C));
+   case C is
+      when 'y' =>
+         Got_Value := Get_Le (Mg_Body (I), Pos, 1);
+         N := 1;
+      when 'n' =>
+         Got_Value := Get_Le (Mg_Body (I), Pos, 2);
+         if Got_Value >= 32_768 then
+            Got_Value := Got_Value - 65_536;
+         end if;
+         N := 2;
+      when 'q' =>
+         Got_Value := Get_Le (Mg_Body (I), Pos, 2);
+         N := 2;
+      when 'b' | 'u' | 'h' =>
+         Got_Value := Get_Le (Mg_Body (I), Pos, 4);
+         N := 4;
+         if C = 'h' then
+            if Got_Value * 4 + 4 > Length (Mg_Fds (I)) then
+               return EBADMSG;
+            end if;
+            Got_Value := Get_Le (Mg_Fds (I), 4 * Got_Value, 4);
+         end if;
+      when 'i' =>
+         Got_Value := From_C_Int (Get_Le (Mg_Body (I), Pos, 4));
+         N := 4;
+      when 'x' | 't' | 'd' =>
+         Got_Value := Get_Le (Mg_Body (I), Pos, 8);
+         N := 8;
+      when 's' | 'o' =>
+         Got_Len := Get_Le (Mg_Body (I), Pos, 4);
+         Got_Str := Pos + 4;
+         N := 4 + Got_Len + 1;
+      when 'g' =>
+         Got_Len := Get_Le (Mg_Body (I), Pos, 1);
+         Got_Str := Pos + 1;
+         N := 1 + Got_Len + 1;
+      when others =>
+         return EINVAL;
+   end case;
+   if Pos + N > Length (Mg_Body (I)) then
+      return EBADMSG;
+   end if;
+   Mg_Pos (I) := Pos + N;
+   Past_Type (I);
+   return 1;
+end Read_Basic;
+
+function Got_Text (I : Integer) return Text is
+begin
+   return Mg_Body (I)(Got_Str + 1 .. Got_Str + Got_Len);
+end Got_Text;
+
+-- Into a container: Kind ('a', 'r', 'e', 'v') holding Contents ("" for
+-- any). 1, 0 at the end, or an error.
+function Enter_Container (I : Integer; Kind : Character; Contents : Text) return C_Int is
+   T   : constant Character := Next_Type (I);
+   D   : constant Integer := Mg_Depth (I);
+   P   : Integer;
+   E   : Integer;
+   Pos : Integer;
+   Inner : Text;
+   Len : Integer;
+begin
+   if T = ' ' then
+      return At_End (I);
+   end if;
+   if D >= 15 then
+      return EINVAL;
+   end if;
+   P := Mg_Lv (I)(D).Sig_Pos;
+   E := Type_End (Mg_Lv (I)(D).Sig, P);
+   if Kind = 'a' and T = 'a' then
+      Inner := Mg_Lv (I)(D).Sig (P + 1 .. E - 1);
+      Pos := Aligned (Mg_Pos (I), 4);
+      Len := Get_Le (Mg_Body (I), Pos, 4);
+      Pos := Pos + 4;
+      if Length (Inner) > 0 then
+         Pos := Aligned (Pos, Alignment (Inner (1)));
+      end if;
+      if Pos + Len > Length (Mg_Body (I)) then
+         return EBADMSG;
+      end if;
+      Mg_Lv (I)(D + 1).Ends := Pos + Len;
+   elsif (Kind = 'r' and T = '(') or (Kind = 'e' and T = '{') then
+      Inner := Mg_Lv (I)(D).Sig (P + 1 .. E - 2);
+      Pos := Aligned (Mg_Pos (I), 8);
+   elsif Kind = 'v' and T = 'v' then
+      Pos := Mg_Pos (I);
+      Len := Get_Le (Mg_Body (I), Pos, 1);
+      if Pos + Len + 2 > Length (Mg_Body (I)) then
+         return EBADMSG;
+      end if;
+      Inner := Mg_Body (I)(Pos + 2 .. Pos + 1 + Len);
+      Pos := Pos + Len + 2;
+   else
+      return ENXIO;
+   end if;
+   if Length (Contents) > 0 and then Contents /= Inner then
+      return ENXIO;
+   end if;
+   Mg_Pos (I) := Pos;
+   Mg_Lv (I)(D + 1).Kind := Kind;
+   Mg_Lv (I)(D + 1).Sig := Inner;
+   Mg_Lv (I)(D + 1).Sig_Pos := 1;
+   Mg_Depth (I) := D + 1;
+   return 1;
+end Enter_Container;
+
+function Exit_Container (I : Integer) return C_Int is
+   D : constant Integer := Mg_Depth (I);
+begin
+   if D = 0 then
+      return EINVAL;
+   end if;
+   if Mg_Lv (I)(D).Kind = 'a' then
+      Mg_Pos (I) := Mg_Lv (I)(D).Ends;
+   end if;
+   Mg_Depth (I) := D - 1;
+   Past_Type (I);
+   return 1;
+end Exit_Container;
+
+-- Skip one complete value of whatever type is next.
+function Skip_One (I : Integer) return C_Int is
+   T : constant Character := Next_Type (I);
+   R : C_Int;
+begin
+   if T = ' ' then
+      return At_End (I);
+   end if;
+   if Is_Basic (T) then
+      return Read_Basic (I, T);
+   end if;
+   if T = 'a' then
+      R := Enter_Container (I, 'a', "");
+   elsif T = '(' then
+      R := Enter_Container (I, 'r', "");
+   elsif T = '{' then
+      R := Enter_Container (I, 'e', "");
+   else
+      R := Enter_Container (I, 'v', "");
+   end if;
+   if R <= 0 then
+      return R;
+   end if;
+   if T = 'a' then
+      return Exit_Container (I);          -- (an array is skipped whole)
+   end if;
+   loop
+      exit when Next_Type (I) = ' ';
+      R := Skip_One (I);
+      if R < 0 then
+         return R;
+      end if;
+   end loop;
+   return Exit_Container (I);
+end Skip_One;
+
+-- Read into the C caller's pointers, as Sig says (sd_bus_message_read).
+-- Numbers go where the pointer says, in their own size; strings as a
+-- const char *; a struct is read field by field; a variant takes its
+-- expected signature first.
+function Read_To_Va (I : Integer; Sig : Text) return C_Int is
+   P : Integer := 1;
+   E : Integer;
+   C : Character;
+   R : C_Int;
+   Where : Address;
+   Inner : Text;
+begin
+   while P <= Length (Sig) loop
+      C := Sig (P);
+      E := Type_End (Sig, P);
+      if Is_Basic (C) then
+         R := Read_Basic (I, C);
+         if R = 0 and P = 1 then
+            return 0;                              -- the end of an array
+         end if;
+         if R <= 0 then
+            return ENXIO;
+         end if;
+         Where := Address (C_Next_Argument);
+         if not Is_Null (Where) then
+            case C is
+               when 'y' => Unchecked_Poke_8 (Where, Got_Value);
+               when 'n' | 'q' =>
+                  Unchecked_Poke_8 (Where, Got_Value and 255);
+                  Unchecked_Poke_8 (Where + 1, Shift_Right (Got_Value, 8) and 255);
+               when 'b' | 'i' | 'u' | 'h' =>
+                  for K in 0 .. 3 loop
+                     Unchecked_Poke_8 (Where + K, Shift_Right (Got_Value, 8 * K) and 255);
+                  end loop;
+               when 'x' | 't' | 'd' => Unchecked_Poke_64 (Where, Got_Value);
+               when others =>                                  -- s, o, g
+                  Unchecked_Poke_64 (Where, Integer (Body_At (I, Got_Str)));
+            end case;
+         end if;
+      elsif C = '(' or C = '{' then
+         Inner := Sig (P + 1 .. E - 2);
+         if C = '(' then
+            R := Enter_Container (I, 'r', Inner);
+         else
+            R := Enter_Container (I, 'e', Inner);
+         end if;
+         if R = 0 and P = 1 then
+            return 0;
+         end if;
+         if R <= 0 then
+            return ENXIO;
+         end if;
+         R := Read_To_Va (I, Inner);
+         if R < 0 then
+            return R;
+         end if;
+         R := Exit_Container (I);
+      elsif C = 'v' then
+         Inner := From_C_String (Address (C_Next_Argument));
+         R := Enter_Container (I, 'v', Inner);
+         if R <= 0 then
+            return ENXIO;
+         end if;
+         R := Read_To_Va (I, Inner);
+         if R < 0 then
+            return R;
+         end if;
+         R := Exit_Container (I);
+      else
+         return EOPNOTSUPP;                  -- (arrays: with enter_container)
+      end if;
+      P := E;
+   end loop;
+   return 1;
+end Read_To_Va;
+
+-- Message I's body read from the start again.
+procedure Rewind (I : Integer) is
+begin
+   Mg_Pos (I) := 0;
+   Mg_Depth (I) := 0;
+   Mg_Lv (I)(0).Kind := ' ';
+   Mg_Lv (I)(0).Sig := Mg_Sig (I);
+   Mg_Lv (I)(0).Sig_Pos := 1;
+end Rewind;
+
+-- Taking a message off the wire: W holds one whole message.
+function Parse_Msg (Bus : Integer; W : Text; Fds : in out Text) return Integer is
+   I : Integer;
+   Fields_Len, Body_Len, Pos, Ends, Code, Sig_Len, N : Integer;
+   Kind : Character;
+   Val : Text;
+   Num : Integer;
+begin
+   if Length (W) < 16 or else W (1) /= 'l' then
+      return 0;
+   end if;
+   I := New_Msg (Bus, Integer (W (2)));
+   if I = 0 then
+      return 0;
+   end if;
+   Mg_Flags (I) := Integer (W (3));
+   Body_Len := Get_Le (W, 4, 4);
+   Mg_Serial (I) := Get_Le (W, 8, 4);
+   Fields_Len := Get_Le (W, 12, 4);
+   Pos := 16;
+   Ends := 16 + Fields_Len;
+   while Pos < Ends loop
+      Pos := Aligned (Pos, 8);
+      exit when Pos >= Ends;
+      Code := Get_Le (W, Pos, 1);
+      Sig_Len := Get_Le (W, Pos + 1, 1);
+      Kind := W (Pos + 3);
+      Pos := Pos + 2 + Sig_Len + 1;
+      Val := "";
+      Num := 0;
+      if Kind = 's' or Kind = 'o' then
+         Pos := Aligned (Pos, 4);
+         N := Get_Le (W, Pos, 4);
+         Val := W (Pos + 5 .. Pos + 4 + N);
+         Pos := Pos + 4 + N + 1;
+      elsif Kind = 'g' then
+         N := Get_Le (W, Pos, 1);
+         Val := W (Pos + 2 .. Pos + 1 + N);
+         Pos := Pos + 1 + N + 1;
+      elsif Kind = 'u' then
+         Pos := Aligned (Pos, 4);
+         Num := Get_Le (W, Pos, 4);
+         Pos := Pos + 4;
+      else
+         Pos := Ends;                             -- (not a field D-Bus has)
+      end if;
+      case Code is
+         when 1 => Mg_Path (I) := Val;
+         when 2 => Mg_Iface (I) := Val;
+         when 3 => Mg_Member (I) := Val;
+         when 4 => Mg_Error (I) := Val;
+         when 5 => Mg_Reply_Serial (I) := Num;
+         when 6 => Mg_Dest (I) := Val;
+         when 7 => Mg_Sender (I) := Val;
+         when 8 => Mg_Sig (I) := Val;
+         when 9 =>
+            -- its descriptors: the first Num of those that came
+            N := 4 * Num;
+            if N > Length (Fds) then
+               N := Length (Fds);
+            end if;
+            Mg_Fds (I) := Fds (1 .. N);
+            Fds := Fds (N + 1 .. Length (Fds));
+         when others => null;
+      end case;
+   end loop;
+   Pos := Aligned (Ends, 8);
+   Mg_Body (I) := W (Pos + 1 .. Pos + Body_Len);
+   Mg_Sealed (I) := True;
+   Rewind (I);
+   return I;
+end Parse_Msg;
+
+-- Buses ---------------------------------------------------------------------------------------------
+
+Max_Buses : constant Integer := 16;
+type Bus_Ints is array (1 .. 16) of Integer;
+type Bus_Texts is array (1 .. 16) of Text;
+type Bus_Flags is array (1 .. 16) of Boolean;
+B_Used, B_Closed : Bus_Flags;
+B_Refs, B_Fd, B_Serial : Bus_Ints;
+B_Unique, B_In, B_In_Fds : Bus_Texts;
+type Msg_Queue is array (1 .. 256) of Integer;
+type Bus_Queues is array (1 .. 16) of Msg_Queue;
+B_Queue : Bus_Queues;
+B_Queued : Bus_Ints;
+
+Default_System : Integer := 0;
+Default_User   : Integer := 0;
+
+function Bus_Of (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Bus, Max_Buses);
+begin
+   if I = 0 then
+      return 0;
+   end if;
+   if not B_Used (I) then
+      return 0;
+   end if;
+   return I;
+end Bus_Of;
+
+procedure Enqueue (B, I : Integer) is
+begin
+   if B_Queued (B) < 256 then
+      B_Queued (B) := B_Queued (B) + 1;
+      B_Queue (B)(B_Queued (B)) := I;
+   else
+      Drop_Msg (I);
+   end if;
+end Enqueue;
+
+function Dequeue (B : Integer) return Integer is
+   I : Integer;
+begin
+   if B_Queued (B) = 0 then
+      return 0;
+   end if;
+   I := B_Queue (B)(1);
+   for K in 1 .. B_Queued (B) - 1 loop
+      B_Queue (B)(K) := B_Queue (B)(K + 1);
+   end loop;
+   B_Queued (B) := B_Queued (B) - 1;
+   return I;
+end Dequeue;
+
+function Send_All (Fd : Integer; T : Text) return C_Int is
+   Done : Integer := 0;
+   R    : Integer;
+begin
+   while Done < Length (T) loop
+      R := Unchecked_Syscall (44, Fd, Integer (Unchecked_Address (T) + 8 + Done), Length (T) - Done,
+                              16#4000#, 0, 0);                          -- sendto, MSG_NOSIGNAL
+      if R = -4 or R = -11 then
+         R := 0;                                                        -- EINTR, EAGAIN: again
+      elsif R < 0 then
+         return C_Int (R);
+      end if;
+      Done := Done + R;
+   end loop;
+   return 0;
+end Send_All;
+
+-- Receiving: bytes (and any descriptors) into B_In, whole messages onto
+-- the queue. Wait_Ms: how long to wait for something (0: don't, -1:
+-- for ever). The number of messages queued, or an error.
+type Recv_Buffer is array (0 .. 65535) of U8;
+Recv_Bytes : Recv_Buffer;
+type Recv_Cells is array (0 .. 31) of Integer;
+Recv_Header : Recv_Cells;     -- struct msghdr, then struct iovec
+Recv_Control : Recv_Cells;    -- the descriptors (SCM_RIGHTS)
+Poll_Fd : Recv_Cells;
+
+function Receive (B : Integer; Wait_Ms : Integer) return C_Int is
+   R, Total, Body_Len, Fields_Len, Count, Clen, Lvl, Kind, I : Integer;
+   Got : Text;
+begin
+   if B_Closed (B) then
+      return ECONNRESET;
+   end if;
+   if Wait_Ms /= 0 then
+      Poll_Fd (0) := B_Fd (B) + 16#1_0000_0000#;                         -- POLLIN
+      R := Unchecked_Syscall (7, Unchecked_Address (Poll_Fd), 1, Wait_Ms);
+      if R < 0 and R /= -4 then
+         return C_Int (R);
+      end if;
+   end if;
+   loop
+      Recv_Header (0) := 0;                                              -- msg_name
+      Recv_Header (1) := 0;
+      Recv_Header (2) := Integer (Unchecked_Address (Recv_Header)) + 64; -- msg_iov
+      Recv_Header (3) := 1;
+      Recv_Header (4) := Integer (Unchecked_Address (Recv_Control));
+      Recv_Header (5) := 256;
+      Recv_Header (6) := 0;
+      Recv_Header (8) := Integer (Unchecked_Address (Recv_Bytes));       -- iov_base
+      Recv_Header (9) := 65536;                                          -- iov_len
+      for K in 0 .. 31 loop
+         Recv_Control (K) := 0;
+      end loop;
+      R := Unchecked_Syscall (47, B_Fd (B), Integer (Unchecked_Address (Recv_Header)),
+                              16#40# + 16#4000_0000#);    -- recvmsg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC
+      exit when R = -11;                                                 -- nothing more now
+      if R = -4 then
+         R := 0;
+      elsif R < 0 then
+         return C_Int (R);
+      elsif R = 0 then
+         B_Closed (B) := True;
+         return ECONNRESET;
+      end if;
+      -- Descriptors that came with it
+      Clen := Recv_Header (5);
+      if Clen >= 16 then
+         Lvl := Recv_Control (1) mod 4_294_967_296;
+         Kind := Recv_Control (1) / 4_294_967_296;
+         if Lvl = 1 and Kind = 1 then
+            for K in 0 .. (Recv_Control (0) - 16) / 4 - 1 loop
+               B_In_Fds (B) := B_In_Fds (B)
+                 & Le (Shift_Right (Recv_Control (2 + K / 2), 32 * (K mod 2)) and 16#FFFF_FFFF#, 4);
+            end loop;
+         end if;
+      end if;
+      Got := "";
+      for K in 0 .. R - 1 loop
+         Got := Got & Character (Recv_Bytes (K));
+      end loop;
+      B_In (B) := B_In (B) & Got;
+      exit when R < 65536;
+   end loop;
+   -- Whole messages
+   Count := 0;
+   loop
+      exit when Length (B_In (B)) < 16;
+      Body_Len := Get_Le (B_In (B), 4, 4);
+      Fields_Len := Get_Le (B_In (B), 12, 4);
+      Total := Aligned (16 + Fields_Len, 8) + Body_Len;
+      exit when Length (B_In (B)) < Total;
+      I := Parse_Msg (B, B_In (B)(1 .. Total), B_In_Fds (B));
+      B_In (B) := B_In (B)(Total + 1 .. Length (B_In (B)));
+      if I > 0 then
+         Enqueue (B, I);
+         Count := Count + 1;
+      end if;
+   end loop;
+   return C_Int (Count);
+end Receive;
+
+-- Sending message I on bus B: its serial is given now.
+function Send_Msg (B, I : Integer) return C_Int is
+begin
+   if B_Closed (B) then
+      return ENOTCONN;
+   end if;
+   B_Serial (B) := B_Serial (B) + 1;
+   Mg_Serial (I) := B_Serial (B);
+   Mg_Sealed (I) := True;
+   return Send_All (B_Fd (B), Wire (I, Mg_Serial (I)));
+end Send_Msg;
+
+-- Errors --------------------------------------------------------------------------------------------
+
+-- The error number a D-Bus error name stands for (as sd-bus maps them).
+function Errno_Of (Name : Text) return C_Int is
+   P : constant Text := "org.freedesktop.DBus.Error.";
+   N : Text := Name;
+begin
+   if Length (Name) > Length (P) and then Name (1 .. Length (P)) = P then
+      N := Name (Length (P) + 1 .. Length (Name));
+   else
+      if Length (Name) > 23 and then Name (1 .. 23) = "System.Error." then
+         null;
+      end if;
+      return EIO;
+   end if;
+   if N in "Failed" | "AccessDenied" | "AuthFailed" | "InteractiveAuthorizationRequired" then
+      return EACCES;
+   elsif N in "NoMemory" then
+      return ENOMEM;
+   elsif N in "ServiceUnknown" then
+      return -113;                                   -- EHOSTUNREACH
+   elsif N in "NoServer" then
+      return EHOSTDOWN;
+   elsif N in "NameHasNoOwner" then
+      return ENXIO;
+   elsif N in "NoReply" | "Timeout" | "TimedOut" then
+      return ETIMEDOUT;
+   elsif N in "NotSupported" then
+      return EOPNOTSUPP;
+   elsif N in "LimitsExceeded" then
+      return ENOBUFS;
+   elsif N in "Disconnected" then
+      return ECONNRESET;
+   elsif N in "InvalidArgs" | "InvalidSignature" | "MatchRuleInvalid" | "InvalidFileContent" then
+      return EINVAL;
+   elsif N in "FileNotFound" | "MatchRuleNotFound" then
+      return ENOENT;
+   elsif N in "FileExists" then
+      return EEXIST;
+   elsif N in "UnknownMethod" | "UnknownObject" | "UnknownInterface" | "UnknownProperty" then
+      return EBADR;
+   elsif N in "PropertyReadOnly" then
+      return EROFS;
+   elsif N in "UnixProcessIdUnknown" | "SELinuxSecurityContextUnknown" then
+      return ESRCH;
+   elsif N in "InconsistentMessage" then
+      return EBADMSG;
+   elsif N in "ObjectPathInUse" then
+      return EBUSY;
+   end if;
+   return EIO;
+end Errno_Of;
+
+-- The name sd-bus gives an error number with no name of its own.
+function Name_Of_Errno (E : Integer) return Text is
+   N : Integer := E;
+begin
+   if N < 0 then
+      N := 0 - N;
+   end if;
+   case N is
+      when 12 => return "org.freedesktop.DBus.Error.NoMemory";
+      when 22 => return "org.freedesktop.DBus.Error.InvalidArgs";
+      when 13 | 1 => return "org.freedesktop.DBus.Error.AccessDenied";
+      when 95 => return "org.freedesktop.DBus.Error.NotSupported";
+      when 2 => return "org.freedesktop.DBus.Error.FileNotFound";
+      when 17 => return "org.freedesktop.DBus.Error.FileExists";
+      when 110 => return "org.freedesktop.DBus.Error.Timeout";
+      when 6 => return "org.freedesktop.DBus.Error.NameHasNoOwner";
+      when 30 => return "org.freedesktop.DBus.Error.PropertyReadOnly";
+      when 3 => return "org.freedesktop.DBus.Error.UnixProcessIdUnknown";
+      when others => return "System.Error.E" & Image (N);
+   end case;
+end Name_Of_Errno;
+
+-- A C sd_bus_error (name, message, _need_free) filled in, unless it
+-- already holds one; the error number it stands for.
+function Set_Error (E : Address; Name, Message : Text) return C_Int is
+begin
+   if not Is_Null (E) then
+      if Unchecked_Peek_64 (E) = 0 then
+         Unchecked_Poke_64 (E, Integer (C_String (Name)));
+         Unchecked_Poke_64 (E + 8, Integer (C_String (Message)));
+         Unchecked_Poke_64 (E + 16, 0);
+      end if;
+   end if;
+   return Errno_Of (Name);
+end Set_Error;
+
+-- printf, as far as programs use it: %s %d %i %u %x %X %o %c %p %%, with
+-- l, ll, z, j, t, h, hh; flags - 0 + space #; a width and a precision
+-- (for strings: the most to show). Values from the variadic list.
+function Pad_To (T : Text; Width : Integer; Left : Boolean; Fill : Character) return Text is
+   R : Text := T;
+begin
+   while Length (R) < Width loop
+      if Left then
+         R := R & ' ';
+      else
+         R := Fill & R;
+      end if;
+   end loop;
+   return R;
+end Pad_To;
+
+function In_Base (V : Integer; Base : Integer; Upper : Boolean) return Text is
+   Digits_L : constant Text := "0123456789abcdef";
+   Digits_U : constant Text := "0123456789ABCDEF";
+   T  : Text := "";
+   -- (V as an unsigned 64-bit number: its two halves, divided by Base
+   -- one digit at a time)
+   Hi : Integer := Shift_Right (V, 32);
+   Lo : Integer := V and 16#FFFF_FFFF#;
+   W, D : Integer;
+begin
+   if V = 0 then
+      return "0";
+   end if;
+   while Hi /= 0 or Lo /= 0 loop
+      W := (Hi mod Base) * 4_294_967_296 + Lo;
+      Hi := Hi / Base;
+      D := W mod Base;
+      Lo := W / Base;
+      if Upper then
+         T := Digits_U (D + 1) & T;
+      else
+         T := Digits_L (D + 1) & T;
+      end if;
+   end loop;
+   return T;
+end In_Base;
+
+function Format_Va (Fmt : Text) return Text is
+   R : Text := "";
+   P : Integer := 1;
+   C : Character;
+   Left, Zero, Plus, Space, Alt : Boolean;
+   Width, Prec, Size : Integer;
+   V : Integer;
+   S : Text;
+   Neg : Boolean;
+begin
+   while P <= Length (Fmt) loop
+      C := Fmt (P);
+      if C /= '%' or P = Length (Fmt) then
+         R := R & C;
+         P := P + 1;
+      else
+         P := P + 1;
+         Left := False; Zero := False; Plus := False; Space := False; Alt := False;
+         while P <= Length (Fmt) and then Fmt (P) in '-' | '0' | '+' | ' ' | '#' loop
+            case Fmt (P) is
+               when '-' => Left := True;
+               when '0' => Zero := True;
+               when '+' => Plus := True;
+               when ' ' => Space := True;
+               when others => Alt := True;
+            end case;
+            P := P + 1;
+         end loop;
+         Width := 0;
+         if P <= Length (Fmt) and then Fmt (P) = '*' then
+            Width := From_C_Int (C_Next_Argument);
+            P := P + 1;
+         end if;
+         while P <= Length (Fmt) and then Fmt (P) in '0' .. '9' loop
+            Width := Width * 10 + (Integer (Fmt (P)) - 48);
+            P := P + 1;
+         end loop;
+         Prec := -1;
+         if P <= Length (Fmt) and then Fmt (P) = '.' then
+            P := P + 1;
+            Prec := 0;
+            if P <= Length (Fmt) and then Fmt (P) = '*' then
+               Prec := From_C_Int (C_Next_Argument);
+               P := P + 1;
+            end if;
+            while P <= Length (Fmt) and then Fmt (P) in '0' .. '9' loop
+               Prec := Prec * 10 + (Integer (Fmt (P)) - 48);
+               P := P + 1;
+            end loop;
+         end if;
+         Size := 32;
+         while P <= Length (Fmt) and then Fmt (P) in 'l' | 'z' | 'j' | 't' | 'h' | 'L' | 'q' loop
+            if Fmt (P) = 'h' then
+               if Size = 16 then
+                  Size := 8;
+               else
+                  Size := 16;
+               end if;
+            else
+               Size := 64;
+            end if;
+            P := P + 1;
+         end loop;
+         exit when P > Length (Fmt);
+         C := Fmt (P);
+         P := P + 1;
+         S := "";
+         case C is
+            when '%' => S := "%";
+            when 'd' | 'i' =>
+               V := C_Next_Argument;
+               if Size = 32 then
+                  V := From_C_Int (V);
+               elsif Size = 16 then
+                  V := V mod 65_536;
+                  if V >= 32_768 then V := V - 65_536; end if;
+               elsif Size = 8 then
+                  V := V mod 256;
+                  if V >= 128 then V := V - 256; end if;
+               end if;
+               Neg := V < 0;
+               if Neg then
+                  S := In_Base (0 - V, 10, False);
+               else
+                  S := In_Base (V, 10, False);
+               end if;
+               if Prec >= 0 then
+                  S := Pad_To (S, Prec, False, '0');
+               end if;
+               if Neg then
+                  S := "-" & S;
+               elsif Plus then
+                  S := "+" & S;
+               elsif Space then
+                  S := " " & S;
+               end if;
+               if Zero and not Left and Prec < 0 and Length (S) < Width then
+                  if Neg or Plus or Space then
+                     S := S (1 .. 1) & Pad_To (S (2 .. Length (S)), Width - 1, False, '0');
+                  else
+                     S := Pad_To (S, Width, False, '0');
+                  end if;
+               end if;
+            when 'u' | 'x' | 'X' | 'o' =>
+               V := C_Next_Argument;
+               if Size = 32 then
+                  V := V mod 4_294_967_296;
+               elsif Size = 16 then
+                  V := V mod 65_536;
+               elsif Size = 8 then
+                  V := V mod 256;
+               end if;
+               if C = 'u' then
+                  S := In_Base (V, 10, False);
+               elsif C = 'o' then
+                  S := In_Base (V, 8, False);
+               else
+                  S := In_Base (V, 16, C = 'X');
+               end if;
+               if Prec >= 0 then
+                  S := Pad_To (S, Prec, False, '0');
+               end if;
+               if Alt and V /= 0 and C /= 'u' then
+                  if C = 'o' then
+                     S := "0" & S;
+                  elsif C = 'x' then
+                     S := "0x" & S;
+                  else
+                     S := "0X" & S;
+                  end if;
+               end if;
+               if Zero and not Left and Prec < 0 then
+                  S := Pad_To (S, Width, False, '0');
+               end if;
+            when 'p' =>
+               V := C_Next_Argument;
+               if V = 0 then
+                  S := "(nil)";
+               else
+                  S := "0x" & In_Base (V, 16, False);
+               end if;
+            when 'c' =>
+               S := "" & Character (C_Next_Argument and 255);
+            when 's' =>
+               V := C_Next_Argument;
+               if V = 0 then
+                  S := "(null)";
+               else
+                  S := From_C_String (Address (V));
+               end if;
+               if Prec >= 0 and Prec < Length (S) then
+                  S := S (1 .. Prec);
+               end if;
+            when 'm' =>
+               S := "";                                    -- (errno: not known here)
+            when 'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' =>
+               V := C_Next_Float;
+               S := "?";
+            when others =>
+               S := "%" & C;
+         end case;
+         R := R & Pad_To (S, Width, Left, ' ');
+      end if;
+   end loop;
+   return R;
+end Format_Va;
+
+-- Objects -------------------------------------------------------------------------------------------
+--
+-- What the program serves: vtables at a path (or, a fallback, under it,
+-- found by its callback), and node enumerators naming the children.
+
+Max_Objs : constant Integer := 64;
+type Obj_Ints is array (1 .. 64) of Integer;
+type Obj_Texts is array (1 .. 64) of Text;
+type Obj_Flags is array (1 .. 64) of Boolean;
+O_Used, O_Fallback, O_Enumerator : Obj_Flags;
+O_Bus, O_Vtable, O_Data, O_Find : Obj_Ints;
+O_Path, O_Iface : Obj_Texts;
+
+-- Vtable entries: the type letter, the flags, then the union's fields.
+function Vt_Size (Vt : Integer) return Integer is
+begin
+   return Unchecked_Peek_64 (Address (Vt + 8));         -- start.element_size
+end Vt_Size;
+
+function Vt_Type (E : Integer) return Character is
+begin
+   return Character (Unchecked_Peek_8 (Address (E)));
+end Vt_Type;
+
+function Vt_Flags (E : Integer) return Integer is
+begin
+   return Shift_Right (Unchecked_Peek_64 (Address (E)), 8);
+end Vt_Flags;
+
+function Vt_Field (E, N : Integer) return Integer is
+begin
+   return Unchecked_Peek_64 (Address (E + 8 + 8 * N));
+end Vt_Field;
+
+function Vt_Text (E, N : Integer) return Text is
+begin
+   return From_C_String (Address (Vt_Field (E, N)));
+end Vt_Text;
+
+-- Does object K serve Path?
+function Serves (K : Integer; Path : Text) return Boolean is
+   P : constant Text := O_Path (K);
+begin
+   if O_Fallback (K) or O_Enumerator (K) then
+      if P = "/" then
+         return Length (Path) > 1;
+      end if;
+      return Length (Path) > Length (P) + 1 and then Path (1 .. Length (P)) = P
+        and then Path (Length (P) + 1) = '/';
+   end if;
+   return P = Path;
+end Serves;
+
+-- The userdata object K has for Path: its own, or (a fallback) what its
+-- find callback says. Found tells which.
+Found_Cell : Recv_Cells;
+Err_Cells  : Recv_Cells;    -- an sd_bus_error the program's functions fill
+
+function Object_Data (B, K : Integer; Path : Text; Found : in out Boolean) return Integer is
+   R : Integer;
+begin
+   Found := True;
+   if O_Fallback (K) and O_Find (K) /= 0 then
+      Found_Cell (0) := 0;
+      R := From_C_Int (Unchecked_C_Call (Address (O_Find (K)), Integer (Handle (Kind_Bus, B)),
+                                         Integer (C_String (Path)), Integer (C_String (O_Iface (K))),
+                                         O_Data (K), Integer (Unchecked_Address (Found_Cell)), 0));
+      if R <= 0 then
+         Found := False;
+         return 0;
+      end if;
+      return Found_Cell (0);
+   end if;
+   return O_Data (K);
+end Object_Data;
+
+-- Replies -------------------------------------------------------------------------------------------
+
+function New_Reply (Call, Kind : Integer) return Integer is
+   I : constant Integer := New_Msg (Mg_Bus (Call), Kind);
+begin
+   if I > 0 then
+      Mg_Reply_Serial (I) := Mg_Serial (Call);
+      Mg_Dest (I) := Mg_Sender (Call);
+      Mg_Flags (I) := 1;                                   -- no reply expected
+      Mg_Call_Of (I) := Call;
+   end if;
+   return I;
+end New_Reply;
+
+-- Send reply I (to a method call): once, and not if none was wanted.
+function Send_Reply (I : Integer) return C_Int is
+   Call : constant Integer := Mg_Call_Of (I);
+   R    : C_Int;
+begin
+   if Call > 0 then
+      if Mg_Used (Call) then
+         if (Mg_Flags (Call) and 1) /= 0 or Mg_Replied (Call) then
+            return 0;
+         end if;
+         Mg_Replied (Call) := True;
+      end if;
+   end if;
+   R := Send_Msg (Mg_Bus (I), I);
+   return R;
+end Send_Reply;
+
+function Reply_Error (Call : Integer; Name, Message : Text) return C_Int is
+   I : constant Integer := New_Reply (Call, Msg_Error);
+   R : C_Int;
+begin
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   Mg_Error (I) := Name;
+   R := Append_Value (I, 's', 0, Message);
+   R := Send_Reply (I);
+   Drop_Msg (I);
+   return R;
+end Reply_Error;
+
+-- After the program's function for a call: if it failed and hasn't
+-- answered, the error goes back.
+procedure Answer_Failure (Call : Integer; R : Integer) is
+   Name : Text := "";
+   Message : Text := "";
+   Q : C_Int;
+begin
+   if Err_Cells (0) /= 0 then
+      Name := From_C_String (Address (Err_Cells (0)));
+      Message := From_C_String (Address (Err_Cells (1)));
+   elsif R < 0 then
+      Name := Name_Of_Errno (R);
+      Message := Error_Message (R);
+   end if;
+   if Length (Name) > 0 and not Mg_Replied (Call) then
+      Q := Reply_Error (Call, Name, Message);
+   end if;
+end Answer_Failure;
+
+-- Properties: a property's value (as a variant, or bare) appended to
+-- message Into, from the program's getter, or from memory at
+-- userdata + offset when it has none.
+function Append_Property (B, Into, E, Data : Integer; Path, Iface : Text) return C_Int is
+   Sig  : constant Text := Vt_Text (E, 1);
+   Get  : constant Integer := Vt_Field (E, 2);
+   Off  : constant Integer := Vt_Field (E, 4);
+   R    : C_Int;
+begin
+   R := Open_Container (Into, 'v', Sig);
+   if R < 0 then
+      return R;
+   end if;
+   if Get /= 0 then
+      Err_Cells (0) := 0;
+      Err_Cells (1) := 0;
+      Err_Cells (2) := 0;
+      R := C_Int (From_C_Int (Unchecked_C_Call (Address (Get), Integer (Handle (Kind_Bus, B)),
+                                         Integer (C_String (Path)), Integer (C_String (Iface)),
+                                         Integer (C_String (Vt_Text (E, 0))),
+                                         Integer (Handle (Kind_Msg, Into)), Data + Off,
+                                         Integer (Unchecked_Address (Err_Cells)))));
+      if R < 0 then
+         return R;
+      end if;
+      if Err_Cells (0) /= 0 then
+         return EIO;
+      end if;
+   elsif Length (Sig) = 1 then
+      case Sig (1) is
+         when 's' | 'o' | 'g' =>
+            R := Append_Value (Into, Sig (1), 0,
+                               From_C_String (Address (Unchecked_Peek_64 (Address (Data + Off)))));
+         when 'x' | 't' | 'd' =>
+            R := Append_Value (Into, Sig (1), Unchecked_Peek_64 (Address (Data + Off)), "");
+         when 'y' =>
+            R := Append_Value (Into, Sig (1), Unchecked_Peek_8 (Address (Data + Off)), "");
+         when others =>
+            R := Append_Value (Into, Sig (1), Unchecked_Peek_64 (Address (Data + Off)) mod 4_294_967_296, "");
+      end case;
+   else
+      return EOPNOTSUPP;
+   end if;
+   return Close_Container (Into);
+end Append_Property;
+
+-- Find property Name in interface Iface at Path: the vtable entry, with
+-- its object's userdata in Data.
+Prop_Object : Integer;
+Prop_Any    : Boolean;      -- was there an object at the path at all?
+
+function Find_Property (B : Integer; Path, Iface, Name : Text; Data : in out Integer) return Integer is
+   E, Size : Integer;
+   Found : Boolean := False;
+   D : Integer;
+begin
+   Prop_Any := False;
+   for K in 1 .. Max_Objs loop
+      if O_Used (K) and then O_Bus (K) = B and then not O_Enumerator (K) and then Serves (K, Path)
+        and then O_Iface (K) /= Iface
+      then
+         D := Object_Data (B, K, Path, Found);
+         if Found then
+            Prop_Any := True;
+         end if;
+      end if;
+   end loop;
+   for K in 1 .. Max_Objs loop
+      if O_Used (K) and then O_Bus (K) = B and then not O_Enumerator (K) and then Serves (K, Path)
+        and then O_Iface (K) = Iface
+      then
+         Data := Object_Data (B, K, Path, Found);
+         if Found then
+            Prop_Any := True;
+            Size := Vt_Size (O_Vtable (K));
+            E := O_Vtable (K) + Size;
+            while Vt_Type (E) /= '>' loop
+               if (Vt_Type (E) = 'P' or Vt_Type (E) = 'W') and then Vt_Text (E, 0) = Name then
+                  Prop_Object := K;
+                  return E;
+               end if;
+               E := E + Size;
+            end loop;
+         end if;
+      end if;
+   end loop;
+   return 0;
+end Find_Property;
+
+-- Children as "<a><b><a>": each once, as <node name="a"/> lines.
+function Child_Nodes (Children : Text) return Text is
+   NL : constant Character := Character (10);
+   Seen : Text := "";
+   X : Text := "";
+   Name : Text;
+   S, J : Integer;
+   Already : Boolean;
+begin
+   S := 1;
+   while S <= Length (Children) loop
+      J := S;
+      while Children (J) /= '>' loop
+         J := J + 1;
+      end loop;
+      Name := Children (S .. J);
+      if Length (Name) > 2 then
+         Already := False;
+         for Q in 1 .. Length (Seen) - Length (Name) + 1 loop
+            if Seen (Q .. Q + Length (Name) - 1) = Name then
+               Already := True;
+            end if;
+         end loop;
+         if not Already then
+            Seen := Seen & Name;
+            X := X & " <node name=""" & Name (2 .. Length (Name) - 1) & """/>" & NL;
+         end if;
+      end if;
+      S := J + 1;
+   end loop;
+   return X;
+end Child_Nodes;
+
+-- Introspection: the XML that says what is at Path.
+function Args_Xml (Sig, Direction : Text) return Text is
+   X : Text := "";
+   P : Integer := 1;
+   E : Integer;
+begin
+   while P <= Length (Sig) loop
+      E := Type_End (Sig, P);
+      X := X & "   <arg type=""" & Sig (P .. E - 1) & """";
+      if Length (Direction) > 0 then
+         X := X & " direction=""" & Direction & """";
+      end if;
+      X := X & "/>" & Character (10);
+      P := E;
+   end loop;
+   return X;
+end Args_Xml;
+
+function Introspect (B : Integer; Path : Text) return Text is
+   NL : constant Character := Character (10);
+   X : Text := "<!DOCTYPE node PUBLIC ""-//freedesktop//DTD D-BUS Object Introspection 1.0//EN""" & NL
+               & """http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd"">" & NL & "<node>" & NL
+               & " <interface name=""org.freedesktop.DBus.Peer"">" & NL
+               & "  <method name=""Ping""/>" & NL
+               & "  <method name=""GetMachineId"">" & NL & "   <arg type=""s"" name=""machine_uuid"" direction=""out""/>" & NL
+               & "  </method>" & NL & " </interface>" & NL
+               & " <interface name=""org.freedesktop.DBus.Introspectable"">" & NL
+               & "  <method name=""Introspect"">" & NL & "   <arg name=""xml_data"" type=""s"" direction=""out""/>" & NL
+               & "  </method>" & NL & " </interface>" & NL
+               & " <interface name=""org.freedesktop.DBus.Properties"">" & NL
+               & "  <method name=""Get"">" & NL & "   <arg name=""interface_name"" direction=""in"" type=""s""/>" & NL
+               & "   <arg name=""property_name"" direction=""in"" type=""s""/>" & NL
+               & "   <arg name=""value"" direction=""out"" type=""v""/>" & NL & "  </method>" & NL
+               & "  <method name=""GetAll"">" & NL & "   <arg name=""interface_name"" direction=""in"" type=""s""/>" & NL
+               & "   <arg name=""props"" direction=""out"" type=""a{sv}""/>" & NL & "  </method>" & NL
+               & "  <method name=""Set"">" & NL & "   <arg name=""interface_name"" direction=""in"" type=""s""/>" & NL
+               & "   <arg name=""property_name"" direction=""in"" type=""s""/>" & NL
+               & "   <arg name=""value"" direction=""in"" type=""v""/>" & NL & "  </method>" & NL
+               & "  <signal name=""PropertiesChanged"">" & NL & "   <arg type=""s"" name=""interface_name""/>" & NL
+               & "   <arg type=""a{sv}"" name=""changed_properties""/>" & NL
+               & "   <arg type=""as"" name=""invalidated_properties""/>" & NL & "  </signal>" & NL
+               & " </interface>" & NL;
+   E, Size, Data, Child_End : Integer;
+   Found : Boolean := False;
+   Children : Text := "";
+   Child : Text;
+   Nodes : Integer;
+   R : Integer;
+   Strv : Address;
+   Name : Text;
+begin
+   for K in 1 .. Max_Objs loop
+      if O_Used (K) and then O_Bus (K) = B and then not O_Enumerator (K) and then Serves (K, Path) then
+         Data := Object_Data (B, K, Path, Found);
+         if Found then
+            X := X & " <interface name=""" & O_Iface (K) & """>" & NL;
+            Size := Vt_Size (O_Vtable (K));
+            E := O_Vtable (K) + Size;
+            while Vt_Type (E) /= '>' loop
+               if (Vt_Flags (E) and 2) = 0 then                        -- not hidden
+                  if Vt_Type (E) = 'M' then
+                     X := X & "  <method name=""" & Vt_Text (E, 0) & """>" & NL
+                          & Args_Xml (Vt_Text (E, 1), "in") & Args_Xml (Vt_Text (E, 2), "out") & "  </method>" & NL;
+                  elsif Vt_Type (E) = 'S' then
+                     X := X & "  <signal name=""" & Vt_Text (E, 0) & """>" & NL
+                          & Args_Xml (Vt_Text (E, 1), "") & "  </signal>" & NL;
+                  elsif Vt_Type (E) = 'P' or Vt_Type (E) = 'W' then
+                     if Vt_Type (E) = 'W' then
+                        X := X & "  <property name=""" & Vt_Text (E, 0) & """ type=""" & Vt_Text (E, 1)
+                             & """ access=""readwrite""/>" & NL;
+                     else
+                        X := X & "  <property name=""" & Vt_Text (E, 0) & """ type=""" & Vt_Text (E, 1)
+                             & """ access=""read""/>" & NL;
+                     end if;
+                  end if;
+               end if;
+               E := E + Size;
+            end loop;
+            X := X & " </interface>" & NL;
+         end if;
+      end if;
+   end loop;
+   -- Children: objects registered below Path, and what enumerators name
+   for K in 1 .. Max_Objs loop
+      if O_Used (K) and then O_Bus (K) = B then
+         -- any object's path below Path (a fallback's or an enumerator's
+         -- prefix is a node too)
+         Child := O_Path (K);
+         if Length (Child) > 0 then
+            if Length (Child) > Length (Path) + 1 and then Child (1 .. Length (Path)) = Path
+              and then (Path = "/" or else Child (Length (Path) + 1) = '/')
+            then
+               if Path = "/" then
+                  Child := Child (2 .. Length (Child));
+               else
+                  Child := Child (Length (Path) + 2 .. Length (Child));
+               end if;
+               Child_End := Length (Child);
+               for J in 1 .. Length (Child) loop
+                  if Child (J) = '/' and Child_End = Length (Child) then
+                     Child_End := J - 1;
+                  end if;
+               end loop;
+               Children := Children & "<" & Child (1 .. Child_End) & ">";
+            end if;
+         end if;
+         if O_Enumerator (K) and then O_Path (K) = Path then
+            Found_Cell (0) := 0;
+            R := From_C_Int (Unchecked_C_Call (Address (O_Find (K)), Integer (Handle (Kind_Bus, B)),
+                                               Integer (C_String (Path)), O_Data (K),
+                                               Integer (Unchecked_Address (Found_Cell)), 0));
+            if R >= 0 and Found_Cell (0) /= 0 then
+               Strv := Address (Found_Cell (0));
+               Nodes := 0;
+               loop
+                  exit when Unchecked_Peek_64 (Strv + 8 * Nodes) = 0;
+                  Name := From_C_String (Address (Unchecked_Peek_64 (Strv + 8 * Nodes)));
+                  if Length (Name) > Length (Path) + 1 then
+                     Children := Children & "<" & Name (Length (Path) + 2 .. Length (Name)) & ">";
+                  end if;
+                  Nodes := Nodes + 1;
+               end loop;
+               -- (the list is the program's malloc'd memory: this library
+               -- can't give it back, so it stays)
+            end if;
+         end if;
+      end if;
+   end loop;
+   -- each child once
+   X := X & Child_Nodes (Children);
+   return X & "</node>" & NL;
+end Introspect;
+
+-- Answering a method call -----------------------------------------------------------------------------
+
+function Machine_Id return Text is
+   T : constant Text := Read_Value ("/etc/machine-id");
+begin
+   return T;
+end Machine_Id;
+
+procedure Dispatch_Call (B, I : Integer) is
+   Path   : constant Text := Mg_Path (I);
+   Iface  : constant Text := Mg_Iface (I);
+   Member : constant Text := Mg_Member (I);
+   R      : C_Int;
+   E, Size, Data : Integer;
+   Known_Object : Boolean := False;
+   Found  : Boolean := False;
+   Rep    : Integer;
+   Q      : C_Int;
+   Pi, Pn : Text;
+   Pdata  : Integer := 0;
+begin
+   -- The interfaces every object has
+   if Iface = "org.freedesktop.DBus.Peer" or (Length (Iface) = 0 and Member in "Ping" | "GetMachineId") then
+      Rep := New_Reply (I, Msg_Return);
+      if Member = "GetMachineId" then
+         Q := Append_Value (Rep, 's', 0, Machine_Id);
+      end if;
+      Q := Send_Reply (Rep);
+      Drop_Msg (Rep);
+      return;
+   end if;
+   if Iface = "org.freedesktop.DBus.Introspectable" and Member = "Introspect" then
+      Rep := New_Reply (I, Msg_Return);
+      Q := Append_Value (Rep, 's', 0, Introspect (B, Path));
+      Q := Send_Reply (Rep);
+      Drop_Msg (Rep);
+      return;
+   end if;
+   if Iface = "org.freedesktop.DBus.Properties" then
+      Rewind (I);
+      if Member = "Get" and Mg_Sig (I) = "ss" then
+         R := Read_Basic (I, 's');
+         Pi := Got_Text (I);
+         R := Read_Basic (I, 's');
+         Pn := Got_Text (I);
+         E := Find_Property (B, Path, Pi, Pn, Pdata);
+         if E = 0 then
+            if Prop_Any then
+               Q := Reply_Error (I, "org.freedesktop.DBus.Error.UnknownProperty",
+                                 "Unknown interface " & Pi & " or property " & Pn & ".");
+            else
+               Q := Reply_Error (I, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object '" & Path & "'.");
+            end if;
+            return;
+         end if;
+         Rep := New_Reply (I, Msg_Return);
+         Err_Cells (0) := 0;
+         R := Append_Property (B, Rep, E, Pdata, Path, Pi);
+         if R < 0 then
+            Drop_Msg (Rep);
+            Answer_Failure (I, Integer (R));
+            return;
+         end if;
+         Q := Send_Reply (Rep);
+         Drop_Msg (Rep);
+         return;
+      elsif Member = "GetAll" and Mg_Sig (I) = "s" then
+         R := Read_Basic (I, 's');
+         Pi := Got_Text (I);
+         Rep := New_Reply (I, Msg_Return);
+         R := Open_Container (Rep, 'a', "{sv}");
+         for K in 1 .. Max_Objs loop
+            if O_Used (K) and then O_Bus (K) = B and then not O_Enumerator (K) and then Serves (K, Path)
+              and then (O_Iface (K) = Pi or Length (Pi) = 0)
+            then
+               Data := Object_Data (B, K, Path, Found);
+               if Found then
+                  Size := Vt_Size (O_Vtable (K));
+                  E := O_Vtable (K) + Size;
+                  while Vt_Type (E) /= '>' and R >= 0 loop
+                     if Vt_Type (E) = 'P' or Vt_Type (E) = 'W' then
+                        R := Open_Container (Rep, 'e', "sv");
+                        R := Append_Value (Rep, 's', 0, Vt_Text (E, 0));
+                        R := Append_Property (B, Rep, E, Data, Path, O_Iface (K));
+                        if R >= 0 then
+                           R := Close_Container (Rep);
+                        end if;
+                     end if;
+                     E := E + Size;
+                  end loop;
+               end if;
+            end if;
+         end loop;
+         if R < 0 then
+            Drop_Msg (Rep);
+            Answer_Failure (I, Integer (R));
+            return;
+         end if;
+         R := Close_Container (Rep);
+         Q := Send_Reply (Rep);
+         Drop_Msg (Rep);
+         return;
+      elsif Member = "Set" then
+         Q := Reply_Error (I, "org.freedesktop.DBus.Error.PropertyReadOnly", "Property is read-only.");
+         return;
+      end if;
+   end if;
+   -- The program's own methods
+   for K in 1 .. Max_Objs loop
+      if O_Used (K) and then O_Bus (K) = B and then not O_Enumerator (K) and then Serves (K, Path) then
+         Data := Object_Data (B, K, Path, Found);
+         if Found then
+            Known_Object := True;
+            if Length (Iface) = 0 or else O_Iface (K) = Iface then
+               Size := Vt_Size (O_Vtable (K));
+               E := O_Vtable (K) + Size;
+               while Vt_Type (E) /= '>' loop
+                  if Vt_Type (E) = 'M' and then Vt_Text (E, 0) = Member then
+                     if Vt_Text (E, 1) /= Mg_Sig (I) then
+                        Q := Reply_Error (I, "org.freedesktop.DBus.Error.InvalidArgs",
+                                          "Invalid arguments '" & Mg_Sig (I) & "' to call " & O_Iface (K)
+                                          & "." & Member & "(), expecting '" & Vt_Text (E, 1) & "'.");
+                        return;
+                     end if;
+                     Rewind (I);
+                     Err_Cells (0) := 0;
+                     Err_Cells (1) := 0;
+                     Err_Cells (2) := 0;
+                     R := C_Int (From_C_Int (Unchecked_C_Call (Address (Vt_Field (E, 3)),
+                                                               Integer (Handle (Kind_Msg, I)),
+                                                               Data + Vt_Field (E, 4),
+                                                               Integer (Unchecked_Address (Err_Cells)))));
+                     Answer_Failure (I, Integer (R));
+                     return;
+                  end if;
+                  E := E + Size;
+               end loop;
+            end if;
+         end if;
+      end if;
+   end loop;
+   if Known_Object then
+      Q := Reply_Error (I, "org.freedesktop.DBus.Error.UnknownMethod",
+                        "Unknown method " & Member & " or interface " & Iface & ".");
+   else
+      Q := Reply_Error (I, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object '" & Path & "'.");
+   end if;
+end Dispatch_Call;
+
+-- Connecting ----------------------------------------------------------------------------------------
+
+-- The socket an address names: "unix:path=..." or "unix:abstract=..."
+-- (the first of several, separated by ;). A connected socket, or an error.
+function Connect_To (Addr : Text) return Integer is
+   A : Text := Addr;
+   Path : Text := "";
+   Abstract : Boolean := False;
+   Fd, R, K : Integer;
+   Sa : Text;
+   Part : Text;
+begin
+   for J in 1 .. Length (A) loop
+      if A (J) = ';' then
+         A := A (1 .. J - 1);
+         exit;
+      end if;
+   end loop;
+   if Length (A) < 5 or else A (1 .. 5) /= "unix:" then
+      return -97;                                                       -- EAFNOSUPPORT
+   end if;
+   A := A (6 .. Length (A)) & ",";
+   K := 1;
+   for J in 1 .. Length (A) loop
+      if A (J) = ',' then
+         Part := A (K .. J - 1);
+         if Length (Part) > 5 and then Part (1 .. 5) = "path=" then
+            Path := Part (6 .. Length (Part));
+         elsif Length (Part) > 9 and then Part (1 .. 9) = "abstract=" then
+            Path := Part (10 .. Length (Part));
+            Abstract := True;
+         end if;
+         K := J + 1;
+      end if;
+   end loop;
+   if Length (Path) = 0 then
+      return Integer (EINVAL);
+   end if;
+   Fd := Unchecked_Syscall (41, 1, 1 + 524_288, 0);                     -- socket: AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC
+   if Fd < 0 then
+      return Fd;
+   end if;
+   if Abstract then
+      Sa := Le (1, 2) & Character (0) & Path;
+   else
+      Sa := Le (1, 2) & Path & Character (0);
+   end if;
+   R := Unchecked_Syscall (42, Fd, Integer (Unchecked_Address (Sa) + 8), Length (Sa));
+   if R < 0 then
+      R := Unchecked_Syscall (3, Fd);
+      return R;
+   end if;
+   return Fd;
+end Connect_To;
+
+-- One line from the server while authenticating (up to \r\n).
+function Auth_Line (Fd : Integer) return Text is
+   T : Text := "";
+   R : Integer;
+begin
+   loop
+      R := Unchecked_Syscall (0, Fd, Integer (Unchecked_Address (Recv_Bytes)), 1);
+      exit when R <= 0;
+      T := T & Character (Recv_Bytes (0));
+      exit when Length (T) >= 2 and then T (Length (T) - 1 .. Length (T)) = "" & Character (13) & Character (10);
+      exit when Length (T) > 4096;
+   end loop;
+   return T;
+end Auth_Line;
+
+function Hex_Text (T : Text) return Text is
+   H : constant Text := "0123456789abcdef";
+   R : Text := "";
+begin
+   for J in 1 .. Length (T) loop
+      R := R & H (Integer (T (J)) / 16 + 1) & H (Integer (T (J)) mod 16 + 1);
+   end loop;
+   return R;
+end Hex_Text;
+
+-- Call a method and wait for its answer (25 seconds at most). The
+-- answer's message, or an error (an error answer is a message too:
+-- the caller looks at its type).
+function Call_And_Wait (B, I : Integer; Timeout_Ms : Integer) return Integer is
+   R, Serial, Left, Started : Integer;
+   J : Integer;
+begin
+   R := Integer (Send_Msg (B, I));
+   if R < 0 then
+      return R;
+   end if;
+   Serial := Mg_Serial (I);
+   Started := Current_Time;
+   loop
+      for K in 1 .. B_Queued (B) loop
+         J := B_Queue (B)(K);
+         if (Mg_Type (J) = Msg_Return or Mg_Type (J) = Msg_Error) and then Mg_Reply_Serial (J) = Serial then
+            for L in K .. B_Queued (B) - 1 loop
+               B_Queue (B)(L) := B_Queue (B)(L + 1);
+            end loop;
+            B_Queued (B) := B_Queued (B) - 1;
+            return J;
+         end if;
+      end loop;
+      Left := Timeout_Ms - (Current_Time - Started) * 1000;
+      if Left <= 0 then
+         return Integer (ETIMEDOUT);
+      end if;
+      R := Integer (Receive (B, Left));
+      if R < 0 then
+         return R;
+      end if;
+   end loop;
+end Call_And_Wait;
+
+function New_Call (B : Integer; Dest, Path, Iface, Member : Text) return Integer is
+   I : constant Integer := New_Msg (B, Msg_Call);
+begin
+   if I > 0 then
+      Mg_Dest (I) := Dest;
+      Mg_Path (I) := Path;
+      Mg_Iface (I) := Iface;
+      Mg_Member (I) := Member;
+   end if;
+   return I;
+end New_Call;
+
+function Open_Bus (Addr : Text) return Integer is
+   Fd, B, R, I, J : Integer;
+   Line : Text;
+   CRLF : constant Text := "" & Character (13) & Character (10);
+begin
+   Fd := Connect_To (Addr);
+   if Fd < 0 then
+      return Fd;
+   end if;
+   R := Integer (Send_All (Fd, Character (0) & "AUTH EXTERNAL " & Hex_Text (Image (Unchecked_Syscall (107))) & CRLF));  -- geteuid
+   Line := Auth_Line (Fd);
+   if Length (Line) < 3 or else Line (1 .. 3) /= "OK " then
+      R := Unchecked_Syscall (3, Fd);
+      return Integer (EPERM);
+   end if;
+   R := Integer (Send_All (Fd, "NEGOTIATE_UNIX_FD" & CRLF));
+   Line := Auth_Line (Fd);
+   R := Integer (Send_All (Fd, "BEGIN" & CRLF));
+   B := 0;
+   for K in 1 .. Max_Buses loop
+      if not B_Used (K) and B = 0 then
+         B := K;
+      end if;
+   end loop;
+   if B = 0 then
+      R := Unchecked_Syscall (3, Fd);
+      return Integer (ENOMEM);
+   end if;
+   B_Used (B) := True;
+   B_Closed (B) := False;
+   B_Refs (B) := 1;
+   B_Fd (B) := Fd;
+   B_Serial (B) := 0;
+   B_Unique (B) := "";
+   B_In (B) := "";
+   B_In_Fds (B) := "";
+   B_Queued (B) := 0;
+   -- Hello: the bus gives us our unique name
+   I := New_Call (B, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello");
+   J := Call_And_Wait (B, I, 25_000);
+   Drop_Msg (I);
+   if J <= 0 then
+      R := Unchecked_Syscall (3, Fd);
+      B_Used (B) := False;
+      if J = 0 then
+         return Integer (EIO);
+      end if;
+      return J;
+   end if;
+   if Mg_Type (J) = Msg_Return and then Read_Basic (J, 's') = 1 then
+      B_Unique (B) := Got_Text (J);
+   end if;
+   Drop_Msg (J);
+   return B;
+end Open_Bus;
+
+function User_Bus_Address return Text is
+   A : constant Text := Environment ("DBUS_SESSION_BUS_ADDRESS");
+begin
+   if Length (A) > 0 then
+      return A;
+   end if;
+   if Length (Environment ("XDG_RUNTIME_DIR")) > 0 then
+      return "unix:path=" & Environment ("XDG_RUNTIME_DIR") & "/bus";
+   end if;
+   return "";
+end User_Bus_Address;
+
+function System_Bus_Address return Text is
+   A : constant Text := Environment ("DBUS_SYSTEM_BUS_ADDRESS");
+begin
+   if Length (A) > 0 then
+      return A;
+   end if;
+   return "unix:path=/run/dbus/system_bus_socket";
+end System_Bus_Address;
+
+-- What C programs call ----------------------------------------------------------------------------------
+
+function Give_Bus (B : Integer; Ret : Address) return C_Int is
+begin
+   if B < 0 then
+      return C_Int (B);
+   end if;
+   if not Is_Null (Ret) then
+      Unchecked_Poke_64 (Ret, Integer (Handle (Kind_Bus, B)));
+   end if;
+   return 0;
+end Give_Bus;
+
+function Sd_Bus_Open_User (Ret : Address) return C_Int is
+   A : constant Text := User_Bus_Address;
+begin
+   if Length (A) = 0 then
+      return ENOMEDIUM;
+   end if;
+   return Give_Bus (Open_Bus (A), Ret);
+end Sd_Bus_Open_User;
+
+function Sd_Bus_Open_System (Ret : Address) return C_Int is
+begin
+   return Give_Bus (Open_Bus (System_Bus_Address), Ret);
+end Sd_Bus_Open_System;
+
+function Sd_Bus_Default_System (Ret : Address) return C_Int is
+   B : Integer;
+begin
+   if Default_System > 0 then
+      if B_Used (Default_System) then
+         B_Refs (Default_System) := B_Refs (Default_System) + 1;
+         return Give_Bus (Default_System, Ret);
+      end if;
+   end if;
+   B := Open_Bus (System_Bus_Address);
+   if B > 0 then
+      Default_System := B;
+   end if;
+   return Give_Bus (B, Ret);
+end Sd_Bus_Default_System;
+
+function Sd_Bus_Default_User (Ret : Address) return C_Int is
+   B : Integer;
+   A : constant Text := User_Bus_Address;
+begin
+   if Default_User > 0 then
+      if B_Used (Default_User) then
+         B_Refs (Default_User) := B_Refs (Default_User) + 1;
+         return Give_Bus (Default_User, Ret);
+      end if;
+   end if;
+   if Length (A) = 0 then
+      return ENOMEDIUM;
+   end if;
+   B := Open_Bus (A);
+   if B > 0 then
+      Default_User := B;
+   end if;
+   return Give_Bus (B, Ret);
+end Sd_Bus_Default_User;
+
+procedure Sd_Bus_Close (H : Address) is
+   B : constant Integer := Bus_Of (H);
+   R : Integer;
+begin
+   if B > 0 and then not B_Closed (B) then
+      R := Unchecked_Syscall (3, B_Fd (B));
+      B_Closed (B) := True;
+   end if;
+end Sd_Bus_Close;
+
+function Sd_Bus_Ref (H : Address) return Address is
+   B : constant Integer := Bus_Of (H);
+begin
+   if B > 0 then
+      B_Refs (B) := B_Refs (B) + 1;
+   end if;
+   return H;
+end Sd_Bus_Ref;
+
+function Sd_Bus_Unref (H : Address) return Address is
+   B : constant Integer := Bus_Of (H);
+   I : Integer;
+begin
+   if B > 0 then
+      B_Refs (B) := B_Refs (B) - 1;
+      if B_Refs (B) <= 0 then
+         Sd_Bus_Close (H);
+         loop
+            I := Dequeue (B);
+            exit when I = 0;
+            Drop_Msg (I);
+         end loop;
+         for K in 1 .. Max_Objs loop
+            if O_Used (K) and O_Bus (K) = B then
+               O_Used (K) := False;
+            end if;
+         end loop;
+         B_Used (B) := False;
+         if Default_System = B then
+            Default_System := 0;
+         end if;
+         if Default_User = B then
+            Default_User := 0;
+         end if;
+      end if;
+   end if;
+   return Address (0);
+end Sd_Bus_Unref;
+
+-- (everything is written as it is sent: nothing to wait for)
+function Sd_Bus_Flush (H : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+begin
+   if B = 0 then
+      return EINVAL;
+   end if;
+   if B_Closed (B) then
+      return ENOTCONN;
+   end if;
+   return 0;
+end Sd_Bus_Flush;
+
+function Sd_Bus_Get_Fd (H : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+begin
+   if B = 0 then
+      return EINVAL;
+   end if;
+   if B_Closed (B) then
+      return ENOTCONN;
+   end if;
+   return C_Int (B_Fd (B));
+end Sd_Bus_Get_Fd;
+
+function Sd_Bus_Get_N_Queued_Read (H : Address; Ret : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+begin
+   if B = 0 then
+      return EINVAL;
+   end if;
+   if not Is_Null (Ret) then
+      Unchecked_Poke_64 (Ret, B_Queued (B));
+   end if;
+   return 0;
+end Sd_Bus_Get_N_Queued_Read;
+
+function Sd_Bus_Get_N_Queued_Write (H : Address; Ret : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+begin
+   if B = 0 then
+      return EINVAL;
+   end if;
+   if not Is_Null (Ret) then
+      Unchecked_Poke_64 (Ret, 0);             -- (everything is written straight away)
+   end if;
+   return 0;
+end Sd_Bus_Get_N_Queued_Write;
+
+-- One message dealt with: 1, 0 if there was none, or an error.
+function Sd_Bus_Process (H : Address; Ret : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+   I : Integer;
+   R : C_Int;
+begin
+   if B = 0 then
+      return EINVAL;
+   end if;
+   if not Is_Null (Ret) then
+      Unchecked_Poke_64 (Ret, 0);
+   end if;
+   if B_Queued (B) = 0 then
+      R := Receive (B, 0);
+      if R < 0 then
+         return R;
+      end if;
+   end if;
+   I := Dequeue (B);
+   if I = 0 then
+      return 0;
+   end if;
+   if Mg_Type (I) = Msg_Call then
+      Dispatch_Call (B, I);
+   end if;
+   -- (answers nobody waits for, and signals with no match, are dropped)
+   Drop_Msg (I);
+   return 1;
+end Sd_Bus_Process;
+
+-- Exported unlocked: while it waits, other threads may use the library
+-- (gamemoded sends signals from another thread). So it only reads, and
+-- keeps what it needs on its own stack.
+function Sd_Bus_Wait (H : Address; Usec : Integer) return C_Int is
+   B : constant Integer := Slot (H, Kind_Bus, Max_Buses);
+   R : Integer;
+   Ms : Integer;
+   Cells : Recv_Cells;
+begin
+   if B = 0 then
+      return EINVAL;
+   end if;
+   if not B_Used (B) then
+      return EINVAL;
+   end if;
+   if B_Closed (B) then
+      return ENOTCONN;
+   end if;
+   if B_Queued (B) > 0 then
+      return 1;
+   end if;
+   if Usec < 0 then
+      Ms := -1;                                     -- (uint64_t) -1: for ever
+   else
+      Ms := (Usec + 999) / 1000;
+   end if;
+   Cells (0) := B_Fd (B) + 16#1_0000_0000#;         -- struct pollfd: POLLIN
+   R := Unchecked_Syscall (7, Unchecked_Address (Cells), 1, Ms);
+   if R = -4 then
+      return 0;
+   end if;
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   if R > 0 then
+      return 1;
+   end if;
+   return 0;
+end Sd_Bus_Wait;
+
+-- Owning a well-known name
+function Sd_Bus_Request_Name (H : Address; Name : Address; Flags : Integer) return C_Int is
+   B : constant Integer := Bus_Of (H);
+   I, J, Want : Integer;
+   R : C_Int;
+begin
+   if B = 0 or Is_Null (Name) then
+      return EINVAL;
+   end if;
+   -- sd-bus's flags to D-Bus's: replace existing 1 -> 2, allow
+   -- replacement 2 -> 1, and not queueing unless asked (4)
+   Want := 0;
+   if (Flags and 1) /= 0 then
+      Want := Want + 2;
+   end if;
+   if (Flags and 2) /= 0 then
+      Want := Want + 1;
+   end if;
+   if (Flags and 4) = 0 then
+      Want := Want + 4;
+   end if;
+   I := New_Call (B, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName");
+   R := Append_Value (I, 's', 0, From_C_String (Name));
+   R := Append_Value (I, 'u', Want, "");
+   J := Call_And_Wait (B, I, 25_000);
+   Drop_Msg (I);
+   if J < 0 then
+      return C_Int (J);
+   end if;
+   if Mg_Type (J) = Msg_Error then
+      R := Errno_Of (Mg_Error (J));
+      Drop_Msg (J);
+      return R;
+   end if;
+   R := Read_Basic (J, 'u');
+   I := Got_Value;
+   Drop_Msg (J);
+   case I is
+      when 1 => return 1;                          -- the owner now
+      when 2 => return 0;                          -- in the queue
+      when 3 => return EEXIST;
+      when 4 => return EALREADY;
+      when others => return EIO;
+   end case;
+end Sd_Bus_Request_Name;
+
+-- Serving objects
+function Add_Object (H : Address; Slot_Ret : Address; Path, Iface : Address; Vtable : Address;
+                     Find : Integer; Data : Integer; Fallback, Enumerator : Boolean) return C_Int is
+   B : constant Integer := Bus_Of (H);
+begin
+   if B = 0 or Is_Null (Path) then
+      return EINVAL;
+   end if;
+   if not Enumerator then
+      if Is_Null (Vtable) or Is_Null (Iface) then
+         return EINVAL;
+      end if;
+      if Vt_Type (Integer (Vtable)) /= '<' then
+         return EINVAL;
+      end if;
+   end if;
+   for K in 1 .. Max_Objs loop
+      if not O_Used (K) then
+         O_Used (K) := True;
+         O_Bus (K) := B;
+         O_Path (K) := From_C_String (Path);
+         if Enumerator then
+            O_Iface (K) := "";
+            O_Vtable (K) := 0;
+         else
+            O_Iface (K) := From_C_String (Iface);
+            O_Vtable (K) := Integer (Vtable);
+         end if;
+         O_Find (K) := Find;
+         O_Data (K) := Data;
+         O_Fallback (K) := Fallback;
+         O_Enumerator (K) := Enumerator;
+         if not Is_Null (Slot_Ret) then
+            Unchecked_Poke_64 (Slot_Ret, Integer (Handle (Kind_Slot, K)));
+         end if;
+         return 0;
+      end if;
+   end loop;
+   return ENOMEM;
+end Add_Object;
+
+function Sd_Bus_Add_Object_Vtable (H, Slot_Ret, Path, Iface, Vtable, Data : Address) return C_Int is
+begin
+   return Add_Object (H, Slot_Ret, Path, Iface, Vtable, 0, Integer (Data), False, False);
+end Sd_Bus_Add_Object_Vtable;
+
+-- (bus, slot, prefix, interface, vtable, find, userdata: the last on the stack)
+function Sd_Bus_Add_Fallback_Vtable (H, Slot_Ret, Path, Iface, Vtable, Find : Address) return C_Int is
+   Data : constant Integer := C_Next_Argument;
+begin
+   return Add_Object (H, Slot_Ret, Path, Iface, Vtable, Integer (Find), Data, True, False);
+end Sd_Bus_Add_Fallback_Vtable;
+
+function Sd_Bus_Add_Node_Enumerator (H, Slot_Ret, Path, Callback, Data : Address) return C_Int is
+begin
+   if Is_Null (Callback) then
+      return EINVAL;
+   end if;
+   return Add_Object (H, Slot_Ret, Path, Address (0), Address (0), Integer (Callback), Integer (Data),
+                      False, True);
+end Sd_Bus_Add_Node_Enumerator;
+
+function Sd_Bus_Slot_Unref (S : Address) return Address is
+   K : constant Integer := Slot (S, Kind_Slot, Max_Objs);
+begin
+   if K > 0 then
+      O_Used (K) := False;
+   end if;
+   return Address (0);
+end Sd_Bus_Slot_Unref;
+
+-- Messages
+function Sd_Bus_Message_Ref (H : Address) return Address is
+   I : constant Integer := Msg (H);
+begin
+   if I > 0 then
+      Mg_Refs (I) := Mg_Refs (I) + 1;
+   end if;
+   return H;
+end Sd_Bus_Message_Ref;
+
+function Sd_Bus_Message_Unref (H : Address) return Address is
+   I : constant Integer := Msg (H);
+begin
+   if I > 0 then
+      Drop_Msg (I);
+   end if;
+   return Address (0);
+end Sd_Bus_Message_Unref;
+
+function Sd_Bus_Message_New_Method_Return (Call : Address; Ret : Address) return C_Int is
+   C : constant Integer := Msg (Call);
+   I : Integer;
+begin
+   if C = 0 or Is_Null (Ret) then
+      return EINVAL;
+   end if;
+   if Mg_Type (C) /= Msg_Call then
+      return EPERM;
+   end if;
+   I := New_Reply (C, Msg_Return);
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   Unchecked_Poke_64 (Ret, Integer (Handle (Kind_Msg, I)));
+   return 0;
+end Sd_Bus_Message_New_Method_Return;
+
+function Sd_Bus_Reply_Method_Return (Call : Address; Types : Address) return C_Int is
+   C : constant Integer := Msg (Call);
+   I : Integer;
+   R : C_Int;
+begin
+   if C = 0 then
+      return EINVAL;
+   end if;
+   if Mg_Type (C) /= Msg_Call then
+      return EPERM;
+   end if;
+   I := New_Reply (C, Msg_Return);
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   R := Append_From_Va (I, From_C_String (Types));
+   if R >= 0 then
+      R := Send_Reply (I);
+   end if;
+   Drop_Msg (I);
+   return R;
+end Sd_Bus_Reply_Method_Return;
+
+function Sd_Bus_Send (H : Address; M : Address; Cookie : Address) return C_Int is
+   I : constant Integer := Msg (M);
+   B : Integer;
+   R : C_Int;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   B := Bus_Of (H);
+   if B = 0 then
+      B := Mg_Bus (I);
+   end if;
+   if B = 0 then
+      return ENOTCONN;
+   end if;
+   Mg_Bus (I) := B;
+   if Mg_Call_Of (I) > 0 then
+      R := Send_Reply (I);
+   else
+      R := Send_Msg (B, I);
+   end if;
+   if R >= 0 and not Is_Null (Cookie) then
+      Unchecked_Poke_64 (Cookie, Mg_Serial (I));
+   end if;
+   if R < 0 then
+      return R;
+   end if;
+   return 1;
+end Sd_Bus_Send;
+
+function Sd_Bus_Message_Append (M : Address; Types : Address) return C_Int is
+   I : constant Integer := Msg (M);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Append_From_Va (I, From_C_String (Types));
+end Sd_Bus_Message_Append;
+
+function Sd_Bus_Message_Append_Basic (M : Address; Kind : Character; P : Address) return C_Int is
+   I : constant Integer := Msg (M);
+   V : Integer := 0;
+begin
+   if I = 0 or Is_Null (P) then
+      return EINVAL;
+   end if;
+   case Kind is
+      when 's' | 'o' | 'g' => return Append_Value (I, Kind, 0, From_C_String (P));
+      when 'y' => V := Unchecked_Peek_8 (P);
+      when 'n' | 'q' => V := Unchecked_Peek_8 (P) + 256 * Unchecked_Peek_8 (P + 1);
+      when 'b' | 'i' | 'u' | 'h' => V := Unchecked_Peek_64 (P) mod 4_294_967_296;
+      when 'x' | 't' | 'd' => V := Unchecked_Peek_64 (P);
+      when others => return EINVAL;
+   end case;
+   return Append_Value (I, Kind, V, "");
+end Sd_Bus_Message_Append_Basic;
+
+function Sd_Bus_Message_Open_Container (M : Address; Kind : Character; Contents : Address) return C_Int is
+   I : constant Integer := Msg (M);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Open_Container (I, Kind, From_C_String (Contents));
+end Sd_Bus_Message_Open_Container;
+
+function Sd_Bus_Message_Close_Container (M : Address) return C_Int is
+   I : constant Integer := Msg (M);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Close_Container (I);
+end Sd_Bus_Message_Close_Container;
+
+function Sd_Bus_Message_Read (M : Address; Types : Address) return C_Int is
+   I : constant Integer := Msg (M);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Read_To_Va (I, From_C_String (Types));
+end Sd_Bus_Message_Read;
+
+function Sd_Bus_Message_Read_Basic (M : Address; Kind : Character; P : Address) return C_Int is
+   I : constant Integer := Msg (M);
+   R : C_Int;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   R := Read_Basic (I, Kind);
+   if R <= 0 then
+      return R;
+   end if;
+   if not Is_Null (P) then
+      case Kind is
+         when 'y' => Unchecked_Poke_8 (P, Got_Value);
+         when 'n' | 'q' =>
+            Unchecked_Poke_8 (P, Got_Value and 255);
+            Unchecked_Poke_8 (P + 1, Shift_Right (Got_Value, 8) and 255);
+         when 'b' | 'i' | 'u' | 'h' =>
+            for K in 0 .. 3 loop
+               Unchecked_Poke_8 (P + K, Shift_Right (Got_Value, 8 * K) and 255);
+            end loop;
+         when 'x' | 't' | 'd' => Unchecked_Poke_64 (P, Got_Value);
+         when others => Unchecked_Poke_64 (P, Integer (Body_At (I, Got_Str)));
+      end case;
+   end if;
+   return 1;
+end Sd_Bus_Message_Read_Basic;
+
+function Sd_Bus_Message_Enter_Container (M : Address; Kind : Character; Contents : Address) return C_Int is
+   I : constant Integer := Msg (M);
+   K : Character := Kind;
+   T : Character;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Integer (K) = 0 then
+      -- whatever comes next
+      T := Next_Type (I);
+      if T = ' ' then
+         return 0;
+      end if;
+      if T = '(' then
+         K := 'r';
+      elsif T = '{' then
+         K := 'e';
+      else
+         K := T;
+      end if;
+   end if;
+   return Enter_Container (I, K, From_C_String (Contents));
+end Sd_Bus_Message_Enter_Container;
+
+function Sd_Bus_Message_Exit_Container (M : Address) return C_Int is
+   I : constant Integer := Msg (M);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Exit_Container (I);
+end Sd_Bus_Message_Exit_Container;
+
+-- Skip values: as Types says, or (null) the next one.
+function Sd_Bus_Message_Skip (M : Address; Types : Address) return C_Int is
+   I : constant Integer := Msg (M);
+   T : Text;
+   R : C_Int;
+   P : Integer;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Is_Null (Types) then
+      return Skip_One (I);
+   end if;
+   T := From_C_String (Types);
+   P := 1;
+   while P <= Length (T) loop
+      if Next_Type (I) /= T (P) then
+         return ENXIO;
+      end if;
+      R := Skip_One (I);
+      if R <= 0 then
+         return ENXIO;
+      end if;
+      P := Type_End (T, P);
+   end loop;
+   return 1;
+end Sd_Bus_Message_Skip;
+
+function Sd_Bus_Message_Is_Method_Error (M : Address; Name : Address) return C_Int is
+   I : constant Integer := Msg (M);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Mg_Type (I) /= Msg_Error then
+      return 0;
+   end if;
+   if not Is_Null (Name) and then From_C_String (Name) /= Mg_Error (I) then
+      return 0;
+   end if;
+   return 1;
+end Sd_Bus_Message_Is_Method_Error;
+
+-- An error message's error, as an sd_bus_error kept with the message.
+type Error_Store is array (1 .. 512) of Recv_Cells;
+Msg_Errors : Error_Store;
+
+function Sd_Bus_Message_Get_Error (M : Address) return Address is
+   I : constant Integer := Msg (M);
+   Text_Of : Text := "";
+   Save : Integer;
+   R : C_Int;
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   if Mg_Type (I) /= Msg_Error then
+      return Address (0);
+   end if;
+   Save := Mg_Pos (I);
+   Rewind (I);
+   if Read_Basic (I, 's') = 1 then
+      Text_Of := Got_Text (I);
+   end if;
+   Rewind (I);
+   Msg_Errors (I)(0) := 0;
+   R := Set_Error (Unchecked_Address (Msg_Errors (I)), Mg_Error (I), Text_Of);
+   return Unchecked_Address (Msg_Errors (I));
+end Sd_Bus_Message_Get_Error;
+
+-- Calling other services: (bus, destination, path, interface, member,
+-- error, &reply, types, values...): the last three and the values come
+-- as variadic ones.
+function Sd_Bus_Call_Method (H, Dest, Path, Iface, Member, Error : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+   Reply : constant Address := Address (C_Next_Argument);
+   Types : constant Address := Address (C_Next_Argument);
+   I, J : Integer;
+   R : C_Int;
+   Text_Of : Text := "";
+begin
+   if not Is_Null (Reply) then
+      Unchecked_Poke_64 (Reply, 0);
+   end if;
+   if B = 0 or Is_Null (Path) or Is_Null (Member) then
+      return EINVAL;
+   end if;
+   I := New_Call (B, From_C_String (Dest), From_C_String (Path), From_C_String (Iface), From_C_String (Member));
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   if not Is_Null (Types) then
+      R := Append_From_Va (I, From_C_String (Types));
+      if R < 0 then
+         Drop_Msg (I);
+         return R;
+      end if;
+   end if;
+   J := Call_And_Wait (B, I, 25_000);
+   Drop_Msg (I);
+   if J < 0 then
+      if J = Integer (ETIMEDOUT) then
+         return Set_Error (Error, "org.freedesktop.DBus.Error.Timeout", "Connection timed out");
+      end if;
+      return C_Int (J);
+   end if;
+   if Mg_Type (J) = Msg_Error then
+      if Read_Basic (J, 's') = 1 then
+         Text_Of := Got_Text (J);
+      end if;
+      R := Set_Error (Error, Mg_Error (J), Text_Of);
+      Drop_Msg (J);
+      return R;
+   end if;
+   if Is_Null (Reply) then
+      Drop_Msg (J);
+   else
+      Unchecked_Poke_64 (Reply, Integer (Handle (Kind_Msg, J)));
+   end if;
+   return 1;
+end Sd_Bus_Call_Method;
+
+-- Signals
+function Sd_Bus_Emit_Signal (H, Path, Iface, Member, Types : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+   I : Integer;
+   R : C_Int;
+begin
+   if B = 0 or Is_Null (Path) or Is_Null (Iface) or Is_Null (Member) then
+      return EINVAL;
+   end if;
+   I := New_Msg (B, Msg_Signal);
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   Mg_Path (I) := From_C_String (Path);
+   Mg_Iface (I) := From_C_String (Iface);
+   Mg_Member (I) := From_C_String (Member);
+   Mg_Flags (I) := 1;
+   R := 0;
+   if not Is_Null (Types) then
+      R := Append_From_Va (I, From_C_String (Types));
+   end if;
+   if R >= 0 then
+      R := Send_Msg (B, I);
+   end if;
+   Drop_Msg (I);
+   return R;
+end Sd_Bus_Emit_Signal;
+
+-- PropertiesChanged for the named properties (a list ending with NULL,
+-- after Name): their new values, or only their names when they say so.
+function Sd_Bus_Emit_Properties_Changed (H, Path, Iface, Name : Address) return C_Int is
+   B : constant Integer := Bus_Of (H);
+   P, I_Name : Text;
+   N : Address := Name;
+   Names : Text := "";              -- each followed by a 0
+   I, E, Data, S, Flags : Integer;
+   R : C_Int;
+   Invalid : Text := "";
+begin
+   if B = 0 or Is_Null (Path) or Is_Null (Iface) then
+      return EINVAL;
+   end if;
+   while not Is_Null (N) loop
+      Names := Names & From_C_String (N) & Character (0);
+      N := Address (C_Next_Argument);
+   end loop;
+   P := From_C_String (Path);
+   I_Name := From_C_String (Iface);
+   I := New_Msg (B, Msg_Signal);
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   Mg_Path (I) := P;
+   Mg_Iface (I) := "org.freedesktop.DBus.Properties";
+   Mg_Member (I) := "PropertiesChanged";
+   Mg_Flags (I) := 1;
+   R := Append_Value (I, 's', 0, I_Name);
+   R := Open_Container (I, 'a', "{sv}");
+   S := 1;
+   for J in 1 .. Length (Names) loop
+      if Names (J) = Character (0) then
+         Data := 0;
+         E := Find_Property (B, P, I_Name, Names (S .. J - 1), Data);
+         if E = 0 then
+            Drop_Msg (I);
+            return ENOENT;
+         end if;
+         Flags := Vt_Flags (E);
+         if (Flags and 32) /= 0 then                                   -- emits the change
+            R := Open_Container (I, 'e', "sv");
+            R := Append_Value (I, 's', 0, Names (S .. J - 1));
+            R := Append_Property (B, I, E, Data, P, I_Name);
+            if R < 0 then
+               Drop_Msg (I);
+               return R;
+            end if;
+            R := Close_Container (I);
+         elsif (Flags and 64) /= 0 then                                -- only that it changed
+            Invalid := Invalid & Names (S .. J - 1) & Character (0);
+         else
+            Drop_Msg (I);
+            return EDOM;
+         end if;
+         S := J + 1;
+      end if;
+   end loop;
+   R := Close_Container (I);
+   R := Open_Container (I, 'a', "s");
+   S := 1;
+   for J in 1 .. Length (Invalid) loop
+      if Invalid (J) = Character (0) then
+         R := Append_Value (I, 's', 0, Invalid (S .. J - 1));
+         S := J + 1;
+      end if;
+   end loop;
+   R := Close_Container (I);
+   R := Send_Msg (B, I);
+   Drop_Msg (I);
+   return R;
+end Sd_Bus_Emit_Properties_Changed;
+
+-- (error, name, format, values...)
+function Sd_Bus_Error_Setf (E : Address; Name : Address; Format : Address) return C_Int is
+   Message : Text := "";
+begin
+   if Is_Null (Name) then
+      return 0;
+   end if;
+   if not Is_Null (Format) then
+      Message := Format_Va (From_C_String (Format));
+   end if;
+   return Set_Error (E, From_C_String (Name), Message);
+end Sd_Bus_Error_Setf;

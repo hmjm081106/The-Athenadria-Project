@@ -1,0 +1,685 @@
+-- vesta-power: what happens when the power button is pressed or the lid
+-- is closed, and putting the machine to sleep. Under systemd, logind and
+-- systemd-sleep did this.
+--
+-- As a service (no arguments) it watches every input device that has a
+-- power, sleep or suspend key or a lid switch - the devices vesta-dev
+-- tags "power-switch", as logind watched - and does what
+-- /etc/vesta/power.conf says:
+--
+--    power-key      poweroff      (the default for each is shown)
+--    suspend-key    suspend       the key marked "sleep"
+--    hibernate-key  hibernate     the key marked "suspend" (logind's choice)
+--    lid-close      suspend
+--    lid-docked     ignore        lid closed with another screen plugged in
+--
+-- An action is ignore, poweroff, reboot, halt, suspend or hibernate.
+-- Like logind it does nothing about the lid for 30 seconds after start-up
+-- or waking up, and if the lid is still closed after that it acts again
+-- (so a laptop woken in a bag goes back to sleep).
+--
+--    vesta-power suspend     put the machine to sleep now (root)
+--    vesta-power hibernate   save it to swap and switch off (needs resume=)
+--    vesta-power --list      say which devices it would watch, and why
+--
+-- Going to sleep runs the hooks first, each "HOOK pre suspend", and again
+-- after waking ("post"): /etc/vesta/sleep.d, then the systemd places
+-- (/etc/systemd/system-sleep, /usr/local/lib/..., /usr/lib/systemd/
+-- system-sleep), in name order, a name in an earlier place hiding the same
+-- name in a later one. Only one sleep happens at a time.
+with Net;
+
+Version     : constant Text := "0.1";
+Config_Path : constant Text := "/etc/vesta/power.conf";
+Tag_Dir     : constant Text := "/run/udev/tags/power-switch";
+Nul         : constant Character := Character (0);
+Lf          : constant Character := Character (10);
+
+Holdoff     : constant Integer := 30_000;    -- ms after start-up or waking: lid ignored
+Key_Guard   : constant Integer := 5_000;     -- ms after waking: power key ignored
+
+Key_Power   : constant Integer := 116;
+Key_Power_2 : constant Integer := 356;
+Key_Sleep   : constant Integer := 142;
+Key_Suspend : constant Integer := 205;
+Sw_Lid      : constant Integer := 0;
+
+-- Little things --------------------------------------------------------------------------------
+
+-- A line for the log (Vesta keeps it in /var/log/vesta/power.log), written
+-- out straight away: the service may wait a long time for the next one.
+procedure Say (Message : Text) is
+begin
+   Print ("vesta-power: " & Message);
+   Flush;
+end Say;
+
+function Item (S : Text) return Text is
+begin
+   return S & Nul;
+end Item;
+
+function Contains (T, Part : Text) return Boolean is
+begin
+   if Length (Part) = 0 then
+      return True;
+   end if;
+   for I in 1 .. Length (T) - Length (Part) + 1 loop
+      if T (I .. I + Length (Part) - 1) = Part then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Contains;
+
+-- Milliseconds on a clock: 1 does not count sleep, 7 does.
+function Clock_Ms (Which : Integer) return Integer is
+begin
+   Unchecked_Syscall (228, Which, Net.Cells_At);
+   return Net.Kernel_Cells (0) * 1000 + Net.Kernel_Cells (1) / 1_000_000;
+end Clock_Ms;
+
+-- How long the machine has been asleep in all, in milliseconds. When this
+-- grows, it has just woken up.
+function Slept return Integer is
+begin
+   return Clock_Ms (7) - Clock_Ms (1);
+end Slept;
+
+Dry : Boolean := False;          -- --list: change nothing
+
+-- The configuration ------------------------------------------------------------------------------
+
+Power_Action, Suspend_Action, Hibernate_Action, Lid_Action, Docked_Action : Text;
+
+function Known (Action : Text) return Boolean is
+begin
+   return Action = "ignore" or Action = "poweroff" or Action = "reboot" or Action = "halt"
+     or Action = "suspend" or Action = "hibernate";
+end Known;
+
+procedure Load_Config is
+   T : constant Text := Net.Read_All (Config_Path);
+   L, Key, Action : Text;
+begin
+   Power_Action := "poweroff";
+   Suspend_Action := "suspend";
+   Hibernate_Action := "hibernate";
+   Lid_Action := "suspend";
+   Docked_Action := "ignore";
+   for N in 1 .. Net.Lines_In (T) loop
+      L := Net.Line_Of (T, N);
+      Key := Net.Word (L, 1);
+      Action := Net.Word (L, 2);
+      if Key = "" or else Key (1) = '#' then
+         null;
+      elsif not Known (Action) then
+         Say ("" & Config_Path & " line " & Image (N) & ": what is '" & Action & "'?");
+      elsif Key = "power-key" then
+         Power_Action := Action;
+      elsif Key = "suspend-key" then
+         Suspend_Action := Action;
+      elsif Key = "hibernate-key" then
+         Hibernate_Action := Action;
+      elsif Key = "lid-close" then
+         Lid_Action := Action;
+      elsif Key = "lid-docked" then
+         Docked_Action := Action;
+      else
+         Say ("" & Config_Path & " line " & Image (N) & ": what is '" & Key & "'?");
+      end if;
+   end loop;
+end Load_Config;
+
+-- Running the hooks -------------------------------------------------------------------------------
+
+Environment_List : Text := "";
+
+-- Run Path with its two words; wait at most 90 seconds (as systemd did).
+procedure Run_Hook (Path, Phase, Kind : Text) is
+   Pid, Got, R : Integer;
+   Waited : Integer := 0;
+begin
+   Pid := Fork;
+   if Pid = 0 then
+      R := Execute (Path, Item (Path) & Item (Phase) & Item (Kind),
+                    Environment_List & Item ("SYSTEMD_SLEEP_ACTION=" & Kind));
+      Stop (127);
+   end if;
+   if Pid < 0 then
+      Say ("cannot run " & Path & ": " & Error_Message (Pid));
+      return;
+   end if;
+   loop
+      Net.Kernel_Cells (0) := 0;
+      Got := Unchecked_Syscall (61, Pid, Net.Cells_At, 1, 0);        -- WNOHANG
+      if Got = Pid then
+         R := Net.Kernel_Cells (0) and 16#FFFF#;
+         if R /= 0 then
+            Say ("" & Path & " " & Phase & " ended with status " & Image (R));
+         end if;
+         return;
+      end if;
+      exit when Got < 0 and Got /= -4;
+      if Waited >= 90_000 then
+         Say ("" & Path & " " & Phase & " took too long; stopped it");
+         R := Send_Signal (Pid, 9);
+         Got := Unchecked_Syscall (61, Pid, 0, 0, 0);
+         return;
+      end if;
+      Net.Sleep (50);
+      Waited := Waited + 50;
+   end loop;
+end Run_Hook;
+
+type Name_List is array (1 .. 64) of Text;
+Hooks : Name_List;
+Hook_Names : Name_List;
+Hook_Count : Natural := 0;
+
+function Already (Name : Text) return Boolean is
+begin
+   for I in 1 .. Hook_Count loop
+      if Hook_Names (I) = Name then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Already;
+
+-- Every hook, in name order.
+procedure Find_Hooks is
+   Places : constant Text := Item ("/etc/vesta/sleep.d") & Item ("/etc/systemd/system-sleep")
+     & Item ("/usr/local/lib/systemd/system-sleep") & Item ("/usr/lib/systemd/system-sleep");
+   Start, From : Positive := 1;
+   Dir, Names, Name, P : Text;
+   J : Natural;
+begin
+   Hook_Count := 0;
+   for I in 1 .. Length (Places) loop
+      if Places (I) = Nul then
+         Dir := Places (Start .. I - 1);
+         Start := I + 1;
+         Names := Directory_Names (Dir);
+         From := 1;
+         for K in 1 .. Length (Names) loop
+            if Names (K) = Nul then
+               Name := Names (From .. K - 1);
+               From := K + 1;
+               if Length (Name) > 0 and then Name (1) /= '.' and then not Already (Name)
+                 and then Hook_Count < 64
+               then
+                  -- Kept even when it can't run: a link to /dev/null in /etc
+                  -- hides a hook of that name further down.
+                  Hook_Count := Hook_Count + 1;
+                  Hook_Names (Hook_Count) := Name;
+                  P := Dir & "/" & Name;
+                  if Is_Regular_File (P) and then Can_Access (P, 1) then
+                     Hooks (Hook_Count) := P;
+                  else
+                     Hooks (Hook_Count) := "";
+                  end if;
+               end if;
+            end if;
+         end loop;
+      end if;
+   end loop;
+   -- In name order (a handful of names: insertion sort is plenty).
+   for I in 2 .. Hook_Count loop
+      J := I;
+      while J > 1 and then Hook_Names (J) < Hook_Names (J - 1) loop
+         Name := Hook_Names (J);
+         Hook_Names (J) := Hook_Names (J - 1);
+         Hook_Names (J - 1) := Name;
+         P := Hooks (J);
+         Hooks (J) := Hooks (J - 1);
+         Hooks (J - 1) := P;
+         J := J - 1;
+      end loop;
+   end loop;
+end Find_Hooks;
+
+procedure Run_Hooks (Phase, Kind : Text) is
+begin
+   for I in 1 .. Hook_Count loop
+      if Hooks (I) /= "" then
+         Run_Hook (Hooks (I), Phase, Kind);
+      end if;
+   end loop;
+end Run_Hooks;
+
+-- Sleeping ----------------------------------------------------------------------------------------
+
+function Can_Hibernate return Boolean is
+begin
+   return Contains (Net.Read_All ("/proc/cmdline"), "resume=")
+     and Contains (Net.Read_All ("/sys/power/state"), "disk");
+end Can_Hibernate;
+
+-- Put the machine to sleep: Kind is "suspend" or "hibernate". Comes back
+-- once it is awake again. True if it slept.
+function Go_To_Sleep (Kind : Text) return Boolean is
+   Lock_Path : constant Text := "/run/vesta/sleep.lock" & Nul;
+   State_Path : constant Text := "/sys/power/state" & Nul;
+   Word : Text := "mem";
+   Lock, Fd, R : Integer;
+   Slept_Before : constant Integer := Slept;
+begin
+   if Kind = "hibernate" then
+      Word := "disk";
+      if not Can_Hibernate then
+         Say ("cannot hibernate: no resume= on the kernel's command line, "
+                & "so the machine could not come back");
+         return False;
+      end if;
+   elsif not Contains (Net.Read_All ("/sys/power/state"), "mem") then
+      Say ("this machine cannot suspend (no mem in /sys/power/state)");
+      return False;
+   end if;
+   R := Make_Directory ("/run/vesta", 8#755#);
+   Lock := Unchecked_Syscall (2, Unchecked_Address (Lock_Path) + 8, 2 + 64 + Net.Close_On_Exec, 8#600#);
+   if Lock < 0 then
+      Say ("cannot open " & Lock_Path & ": " & Error_Message (Lock));
+      return False;
+   end if;
+   if Unchecked_Syscall (73, Lock, 2 + 4) < 0 then          -- flock LOCK_EX | LOCK_NB
+      Say ("already going to sleep");
+      Net.Close (Lock);
+      return False;
+   end if;
+   Say ("going to sleep (" & Kind & ")");
+   Find_Hooks;
+   Run_Hooks ("pre", Kind);
+   Unchecked_Syscall (162);                                 -- sync
+   Fd := Unchecked_Syscall (2, Unchecked_Address (State_Path) + 8, 1 + Net.Close_On_Exec);
+   if Fd < 0 then
+      R := Fd;
+   else
+      R := Unchecked_Syscall (1, Fd, Unchecked_Address (Word) + 8, Length (Word));   -- back after waking
+      Net.Close (Fd);
+   end if;
+   if R < 0 then
+      Say ("the kernel would not sleep: " & Error_Message (R));
+   else
+      Say ("awake again after " & Image ((Slept - Slept_Before) / 1000) & " s");
+   end if;
+   Run_Hooks ("post", Kind);
+   Net.Close (Lock);
+   return R >= 0;
+end Go_To_Sleep;
+
+-- Doing what the configuration says ---------------------------------------------------------------
+
+procedure Ask_Init (Signal : Integer; What : Text) is
+   R : Integer;
+begin
+   if Net.Read_All ("/proc/1/comm") /= "vesta" & Lf then
+      Say ("process 1 is not Vesta, so I won't " & What);
+      return;
+   end if;
+   R := Send_Signal (1, Signal);
+   if R < 0 then
+      Say ("cannot ask process 1 to " & What & ": " & Error_Message (R));
+   end if;
+end Ask_Init;
+
+procedure Act (Action, Why : Text) is
+begin
+   if Action = "ignore" then
+      Say ("" & Why & " (ignored)");
+      return;
+   end if;
+   Say ("" & Why & ": " & Action);
+   if Action = "poweroff" then
+      Ask_Init (12, "power off");             -- what Vesta's poweroff sends
+   elsif Action = "reboot" then
+      Ask_Init (15, "restart");
+   elsif Action = "halt" then
+      Ask_Init (10, "halt");
+   elsif Go_To_Sleep (Action) then
+      null;
+   end if;
+end Act;
+
+-- Another screen plugged in: a connector other than the built-in panel's.
+function Docked return Boolean is
+   Names : constant Text := Directory_Names ("/sys/class/drm");
+   From : Positive := 1;
+   Name : Text;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Length (Name) > 5 and then Name (1 .. 4) = "card" and then Contains (Name, "-")
+           and then not Contains (Name, "-eDP") and then not Contains (Name, "-LVDS")
+           and then not Contains (Name, "-DSI")
+           and then Net.Read_All ("/sys/class/drm/" & Name & "/status") = "connected" & Lf
+         then
+            return True;
+         end if;
+      end if;
+   end loop;
+   return False;
+end Docked;
+
+-- The devices --------------------------------------------------------------------------------------
+
+type Key_Bits is array (0 .. 11) of Integer;      -- KEY_MAX + 1 = 768 bits
+Bits : Key_Bits;
+
+function Bit_Set (N : Integer) return Boolean is
+begin
+   return (Shift_Right (Bits (N / 64), N mod 64) and 1) = 1;
+end Bit_Set;
+
+Max_Devices : constant Integer := 32;
+type Fd_List is array (1 .. 32) of Integer;
+type Id_List is array (1 .. 32) of Text;
+type Flag_List is array (1 .. 32) of Boolean;
+Dev_Fd   : Fd_List;
+Dev_Id   : Id_List;            -- "c13:65"
+Dev_Name : Id_List;            -- "/dev/input/event1 (Power Button)"
+Dev_Lid  : Flag_List;
+Dev_Count : Natural := 0;
+
+-- Is the lid on device Fd closed now?
+function Lid_Closed (Fd : Integer) return Boolean is
+begin
+   Bits (0) := 0;
+   if Unchecked_Syscall (16, Fd, 16#8008_451B#, Unchecked_Address (Bits)) < 0 then   -- EVIOCGSW
+      return False;
+   end if;
+   return (Bits (0) and 1) = 1;
+end Lid_Closed;
+
+-- What the device with this id ("c13:65") is: the /dev path from sysfs.
+function Node_Of (Id : Text) return Text is
+   U : constant Text := Net.Read_All ("/sys/dev/char/" & Id (2 .. Length (Id)) & "/uevent");
+   L : Text;
+begin
+   for N in 1 .. Net.Lines_In (U) loop
+      L := Net.Line_Of (U, N);
+      if Length (L) > 8 and then L (1 .. 8) = "DEVNAME=" then
+         return "/dev/" & L (9 .. Length (L));
+      end if;
+   end loop;
+   return "";
+end Node_Of;
+
+function Watching (Id : Text) return Boolean is
+begin
+   for I in 1 .. Dev_Count loop
+      if Dev_Id (I) = Id then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Watching;
+
+Lid_Pending : Boolean := False;     -- the lid is closed and not yet acted on
+Lid_Seen    : Boolean := False;
+
+-- Look at one tagged device; watch it if it has something of ours.
+procedure Consider (Id : Text) is
+   Node : constant Text := Node_Of (Id);
+   Path : constant Text := Node & Nul;
+   Fd : Integer;
+   What : Text := "";
+   Has_Lid : Boolean := False;
+begin
+   if Node = "" or else Dev_Count >= Max_Devices then
+      return;
+   end if;
+   Fd := Unchecked_Syscall (2, Unchecked_Address (Path) + 8, 2048 + Net.Close_On_Exec);   -- O_NONBLOCK
+   if Fd < 0 then
+      if Dry then
+         Print (Node & ": cannot open: " & Error_Message (Fd));
+      end if;
+      return;
+   end if;
+   for I in 0 .. 11 loop
+      Bits (I) := 0;
+   end loop;
+   if Unchecked_Syscall (16, Fd, 16#8060_4521#, Unchecked_Address (Bits)) >= 0 then   -- EVIOCGBIT(EV_KEY)
+      if Bit_Set (Key_Power) or Bit_Set (Key_Power_2) then
+         What := What & " power";
+      end if;
+      if Bit_Set (Key_Sleep) then
+         What := What & " sleep";
+      end if;
+      if Bit_Set (Key_Suspend) then
+         What := What & " suspend";
+      end if;
+   end if;
+   Bits (0) := 0;
+   if Unchecked_Syscall (16, Fd, 16#8008_4525#, Unchecked_Address (Bits)) >= 0       -- EVIOCGBIT(EV_SW)
+     and then (Bits (0) and 1) = 1
+   then
+      What := What & " lid";
+      Has_Lid := True;
+   end if;
+   if What = "" then
+      Net.Close (Fd);
+      return;
+   end if;
+   Dev_Count := Dev_Count + 1;
+   Dev_Fd (Dev_Count) := Fd;
+   Dev_Id (Dev_Count) := Id;
+   Dev_Lid (Dev_Count) := Has_Lid;
+   Dev_Name (Dev_Count) := Node & " (" & Net.Line_Of (Net.Read_All ("/sys/dev/char/"
+     & Id (2 .. Length (Id)) & "/device/name"), 1) & ")";
+   Say ("watching " & Dev_Name (Dev_Count) & ":" & What);
+   if Has_Lid then
+      Lid_Seen := True;
+      if Lid_Closed (Fd) then
+         Lid_Pending := True;
+         Say ("the lid is closed");
+      end if;
+   end if;
+end Consider;
+
+-- Every tagged device not yet watched.
+procedure Scan is
+   Names : constant Text := Directory_Names (Tag_Dir);
+   From : Positive := 1;
+   Id : Text;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Id := Names (From .. K - 1);
+         From := K + 1;
+         if Length (Id) > 4 and then Id (1 .. 4) = "c13:" and then not Watching (Id) then
+            Consider (Id);
+         end if;
+      end if;
+   end loop;
+end Scan;
+
+procedure Drop (I : Positive) is
+begin
+   Say ("" & Dev_Name (I) & " is gone");
+   Net.Close (Dev_Fd (I));
+   Dev_Fd (I) := Dev_Fd (Dev_Count);
+   Dev_Id (I) := Dev_Id (Dev_Count);
+   Dev_Name (I) := Dev_Name (Dev_Count);
+   Dev_Lid (I) := Dev_Lid (Dev_Count);
+   Dev_Count := Dev_Count - 1;
+end Drop;
+
+-- The service ----------------------------------------------------------------------------------------
+
+type Event_Cells is array (0 .. 191) of Integer;   -- 64 struct input_event, 24 bytes each
+Events : Event_Cells;
+type Poll_Cells is array (0 .. 32) of Integer;     -- struct pollfd: fd, events, revents
+Polls : Poll_Cells;
+
+Awake_At    : Integer := 0;       -- ms (monotonic): started, or last woke up
+Woke_At     : Integer := -100_000;
+
+procedure Woke_Up is
+begin
+   Awake_At := Clock_Ms (1);
+   Woke_At := Awake_At;
+   Lid_Pending := False;
+   for I in 1 .. Dev_Count loop
+      if Dev_Lid (I) and then Lid_Closed (Dev_Fd (I)) then
+         Lid_Pending := True;
+      end if;
+   end loop;
+end Woke_Up;
+
+-- What came from device I.
+procedure Read_Device (I : Positive) is
+   Got, C, Kind, Code, Value : Integer;
+begin
+   loop
+      Got := Unchecked_Syscall (0, Dev_Fd (I), Unchecked_Address (Events), 1536);
+      if Got = -19 then                                      -- ENODEV: unplugged
+         Drop (I);
+         return;
+      end if;
+      exit when Got < 24;
+      for E in 0 .. Got / 24 - 1 loop
+         C := Events (3 * E + 2);
+         Kind := C and 16#FFFF#;
+         Code := Shift_Right (C, 16) and 16#FFFF#;
+         Value := Shift_Right (C, 32) and 16#FFFF_FFFF#;
+         if Kind = 1 and Value = 1 then                         -- a key went down
+            if Code = Key_Power or Code = Key_Power_2 then
+               if Clock_Ms (1) - Woke_At < Key_Guard then
+                  Say ("power key just after waking (ignored)");
+               else
+                  Act (Power_Action, "power key");
+               end if;
+            elsif Code = Key_Sleep then
+               Act (Suspend_Action, "sleep key");
+            elsif Code = Key_Suspend then
+               Act (Hibernate_Action, "suspend key");
+            end if;
+         elsif Kind = 5 and Code = Sw_Lid then
+            Lid_Pending := Value = 1;
+            if Value = 1 then
+               Say ("the lid was closed");
+            else
+               Say ("the lid was opened");
+            end if;
+         end if;
+      end loop;
+   end loop;
+end Read_Device;
+
+procedure Serve is
+   Watch, R, Wait, N, Last_Slept : Integer;
+   Events_Back : Integer;
+   Junk : Net.Packet;
+begin
+   Print ("vesta-power " & Version & ": power key " & Power_Action & ", lid " & Lid_Action);
+   R := Make_Directory ("/run/udev", 8#755#);
+   R := Make_Directory ("/run/udev/tags", 8#755#);
+   R := Make_Directory (Tag_Dir, 8#755#);
+   Watch := Unchecked_Syscall (294, Net.Close_On_Exec + 2048);              -- inotify_init1
+   R := Unchecked_Syscall (254, Watch, Unchecked_Address (Tag_Dir & Nul) + 8,
+                           16#100# + 16#80#);                                -- IN_CREATE, IN_MOVED_TO
+   Awake_At := Clock_Ms (1);
+   Last_Slept := Slept;
+   Scan;
+   if not Lid_Seen then
+      Say ("no lid here");
+   end if;
+   loop
+      -- Woken from sleep, by us or anyone?
+      if Slept - Last_Slept > 1000 then
+         Last_Slept := Slept;
+         Woke_Up;
+      end if;
+      if Lid_Pending and then Clock_Ms (1) - Awake_At >= Holdoff then
+         Lid_Pending := False;
+         if Docked then
+            Act (Docked_Action, "lid closed, another screen plugged in");
+         else
+            Act (Lid_Action, "lid closed");
+         end if;
+         if Slept - Last_Slept > 1000 then
+            Last_Slept := Slept;
+            Woke_Up;
+         end if;
+      end if;
+      Polls (0) := Watch + Shift_Left (1, 32);                -- POLLIN
+      for I in 1 .. Dev_Count loop
+         Polls (I) := Dev_Fd (I) + Shift_Left (1, 32);
+      end loop;
+      Wait := -1;
+      if Lid_Pending then
+         Wait := Holdoff - (Clock_Ms (1) - Awake_At) + 10;
+         if Wait < 10 then
+            Wait := 10;
+         end if;
+      end if;
+      N := Dev_Count;
+      R := Unchecked_Syscall (7, Unchecked_Address (Polls), N + 1, Wait);
+      if R > 0 then
+         Events_Back := Shift_Right (Polls (0), 48) and 16#FFFF#;
+         if Events_Back /= 0 then
+            loop
+               exit when Unchecked_Syscall (0, Watch, Unchecked_Address (Junk), 2048) <= 0;
+            end loop;
+            Scan;
+         end if;
+         for I in reverse 1 .. N loop
+            if I <= Dev_Count and then (Shift_Right (Polls (I), 48) and 16#FFFF#) /= 0 then
+               Read_Device (I);
+            end if;
+         end loop;
+      end if;
+   end loop;
+end Serve;
+
+procedure List is
+begin
+   Dry := True;
+   Print ("power key " & Power_Action & ", sleep key " & Suspend_Action & ", suspend key "
+          & Hibernate_Action & ", lid " & Lid_Action & ", lid with another screen " & Docked_Action);
+   Scan;
+   if Dev_Count = 0 then
+      Print ("no device to watch (is vesta-dev running, and am I root?)");
+   end if;
+   if Lid_Seen and then Docked then
+      Print ("another screen is plugged in");
+   end if;
+   if Can_Hibernate then
+      Print ("hibernating is possible");
+   else
+      Print ("hibernating is not possible (no resume= on the kernel's command line)");
+   end if;
+   Find_Hooks;
+   for I in 1 .. Hook_Count loop
+      if Hooks (I) /= "" then
+         Print ("sleep hook: " & Hooks (I));
+      end if;
+   end loop;
+end List;
+
+procedure Main is
+   Mode : Text := "";
+begin
+   Environment_List := Item ("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+   if Argument_Count >= 1 then
+      Mode := Argument (1);
+   end if;
+   Load_Config;
+   if Mode = "" then
+      Serve;
+   elsif Mode = "--version" then
+      Print ("vesta-power " & Version);
+   elsif Mode = "--list" then
+      List;
+   elsif Mode = "suspend" or Mode = "hibernate" then
+      if not Go_To_Sleep (Mode) then
+         Set_Exit_Code (1);
+      end if;
+   else
+      Print_Error ("vesta-power", ": ", "usage: vesta-power [suspend | hibernate | --list | --version]");
+      Set_Exit_Code (2);
+   end if;
+end Main;

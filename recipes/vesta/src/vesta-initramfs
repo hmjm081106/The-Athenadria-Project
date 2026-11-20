@@ -1,0 +1,177 @@
+#!/bin/bash
+# vesta-initramfs: make Athenadria's initramfs, in place of dracut.
+#
+# The image holds vesta-early as /init, vesta-dev to load drivers and name
+# the disks, cryptsetup and lvm to open them, blkid, a shell for when
+# something goes wrong, the libraries those need, the kernel modules for
+# the disks the root lives on, and the processor's microcode (loaded by
+# the kernel before anything else, as dracut's image did). libudev and
+# libsystemd, which cryptsetup and lvm link, are Athenadria's own when
+# they are built beside this script (bin/) or installed.
+#
+# Usage: vesta-initramfs -o OUTPUT [-k KERNEL-VERSION] [-m "MODULE ..."]
+#                        [--no-detect] [--list]
+#   -o       where to write the image (nothing is written anywhere else)
+#   -k       the kernel version whose modules to take (default: running)
+#   -m       more modules to take, with what they need
+#   --no-detect  don't look at what the running root sits on
+#   --list   show what went into the image
+set -euo pipefail
+
+out=""; kver="$(uname -r)"; extra=""; detect=1; list=0
+here="$(cd "$(dirname "$0")" && pwd)"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -k) kver="$2"; shift 2 ;;
+    -m) extra="$extra $2"; shift 2 ;;
+    --no-detect) detect=0; shift ;;
+    --list) list=1; shift ;;
+    *) echo "usage: vesta-initramfs -o OUTPUT [-k KERNEL-VERSION] [-m \"MODULE ...\"] [--no-detect] [--list]" >&2; exit 2 ;;
+  esac
+done
+[ -n "$out" ] || { echo "vesta-initramfs: say where the image goes (-o)" >&2; exit 2; }
+moddir="/usr/lib/modules/$kver"
+[ -d "$moddir" ] || { echo "vesta-initramfs: no modules for $kver in $moddir" >&2; exit 1; }
+
+# Our own programs: beside this script (the build tree) or installed.
+find_prog() {
+  for p in "$here/bin/$1" "/usr/local/sbin/$1" "/usr/local/lib/vesta/$1"; do
+    [ -x "$p" ] && { echo "$p"; return; }
+  done
+  echo "vesta-initramfs: cannot find $1" >&2; exit 1
+}
+early="$(find_prog vesta-early)"
+dev="$(find_prog vesta-dev)"
+
+stage="$(mktemp -d)"; ucode="$(mktemp -d)"
+trap 'rm -rf "$stage" "$ucode"' EXIT
+cd "$stage"
+mkdir -p usr/bin usr/sbin usr/lib etc/vesta dev proc sys run sysroot tmp
+ln -s usr/bin bin; ln -s usr/sbin sbin; ln -s usr/lib lib; ln -s usr/lib lib64
+
+# A program and every library it needs (ldd says which), at the same place.
+add_file() {   # add_file SOURCE [DEST]
+  local dest="${2:-$1}"
+  mkdir -p "$stage/usr/$(dirname "${dest#/usr}")" 2>/dev/null || true
+  dest="usr${dest#/usr}"
+  [ -e "$stage/$dest" ] || cp -L "$1" "$stage/$dest"
+}
+add_program() {   # add_program PATH [DEST]
+  add_file "$1" "${2:-$1}"
+  # (ldd fails on a static program, like ours: then there are none)
+  { ldd "$1" 2>/dev/null || true; } | sed -n 's/.*=> \(\/[^ ]*\) .*/\1/p; s/^\t\(\/[^ ]*\) .*/\1/p' |
+  while read -r lib; do
+    # (everything goes to /usr/lib: /lib and /lib64 point there;
+    # libudev and libsystemd are Athenadria's own when they are built)
+    case "$(basename "$lib")" in
+      libudev.so.1|libsystemd.so.0)
+        for own in "$here/bin/$(basename "$lib")" "/usr/local/lib/vesta/$(basename "$lib")"; do
+          if [ -f "$own" ]; then lib="$own"; break; fi
+        done ;;
+    esac
+    add_file "$lib" "/usr/lib/$(basename "$lib")"
+  done
+}
+
+cp "$early" init; chmod 755 init
+add_program "$dev" /usr/sbin/vesta-dev
+add_program "$(command -v cryptsetup)" /usr/sbin/cryptsetup
+add_program "$(command -v lvm)" /usr/sbin/lvm
+add_program "$(command -v blkid)" /usr/sbin/blkid
+add_program "$(command -v kmod)" /usr/bin/kmod
+ln -s ../bin/kmod usr/sbin/modprobe
+add_program /bin/bash /usr/bin/bash
+ln -s bash usr/bin/sh
+if [ -x /usr/local/bin/ash ]; then mkdir -p usr/local/bin; add_program /usr/local/bin/ash /usr/local/bin/ash; fi
+for p in ls cat mount umount dmesg mkdir; do
+  command -v "$p" >/dev/null && add_program "$(command -v $p)" "/usr/bin/$p"
+done
+chmod 755 usr/bin/* usr/sbin/*
+
+# vesta-dev here only loads drivers and names disks: no rules
+cat > etc/vesta/devices.conf <<'EOF'
+# vesta-dev in the initramfs: no rules (the real system's apply after it starts)
+EOF
+printf 'root:x:0:0:root:/:/bin/sh\n' > etc/passwd
+printf 'root:x:0:\ndisk:x:6:\n' > etc/group
+
+# The kernel modules: what the running root sits on (each device from the
+# file system down to the disk, and every parent of each disk: controller,
+# bus), the ones asked for, and what each of those needs.
+mods="$extra"
+if [ $detect = 1 ]; then
+  holders() {   # the block devices under one, down to the disks
+    local b="$1" s
+    echo "$b"
+    for s in /sys/class/block/"$b"/slaves/*; do [ -e "$s" ] && holders "$(basename "$s")"; done
+    return 0
+  }
+  src="$(findmnt -n -o SOURCE / | sed 's/\[.*//')"
+  for b in $(holders "$(basename "$(readlink -f "$src")")"); do
+    p="$(readlink -f /sys/class/block/$b)"
+    [ -e "$p/device" ] || p="$(dirname "$p")"       # a partition: its disk
+    p="$(readlink -f "$p/device" 2>/dev/null || true)"
+    while [ -n "$p" ] && [ "$p" != / ] && [ "$p" != /sys ]; do
+      [ -e "$p/driver/module" ] && mods="$mods $(basename "$(readlink -f "$p/driver/module")")"
+      p="$(dirname "$p")"
+    done
+  done
+  # file system and device-mapper pieces, when they are modules
+  mods="$mods $(findmnt -n -o FSTYPE /) dm_crypt dm_mod"
+fi
+modfiles=""
+for m in $mods; do
+  # (built into the kernel: nothing to take, and modprobe says so by failing)
+  modfiles="$modfiles $({ modprobe -S "$kver" --show-depends "$m" 2>/dev/null || true; } | sed -n 's/^insmod \([^ ]*\).*/\1/p')"
+done
+mkdir -p "usr/lib/modules/$kver"
+for f in $(echo $modfiles | tr ' ' '\n' | sort -u); do
+  rel="${f#*/modules/$kver/}"          # (modprobe may say /lib/modules/...)
+  mkdir -p "usr/lib/modules/$kver/$(dirname "$rel")"
+  cp "$f" "usr/lib/modules/$kver/$rel"
+  for fw in $(modinfo -F firmware "$f" 2>/dev/null); do
+    for base in /usr/lib/firmware/$fw /usr/lib/firmware/$fw.zst /usr/lib/firmware/$fw.xz; do
+      if [ -e "$base" ]; then mkdir -p "usr/lib/firmware/$(dirname "$fw")"; cp "$base" "usr/lib/firmware/${base#/usr/lib/firmware/}"; fi
+    done
+  done
+done
+for f in modules.builtin modules.builtin.modinfo modules.order; do
+  [ -e "$moddir/$f" ] && cp "$moddir/$f" "usr/lib/modules/$kver/"
+done
+depmod -b "$stage" "$kver"
+
+# The processor's microcode, in a first uncompressed part the kernel reads
+# before anything else.
+# Only this machine's maker's (ALL_MICROCODE=1 for both, as dracut did).
+vendor="$(sed -n 's/^vendor_id[^:]*: //p' /proc/cpuinfo | head -1)"
+mkdir -p "$ucode/kernel/x86/microcode"
+if [ "$vendor" = AuthenticAMD ] || [ "${ALL_MICROCODE:-0}" = 1 ]; then
+  if ls /usr/lib/firmware/amd-ucode/microcode_amd*.bin >/dev/null 2>&1; then
+    cat /usr/lib/firmware/amd-ucode/microcode_amd*.bin > "$ucode/kernel/x86/microcode/AuthenticAMD.bin"
+  fi
+fi
+if [ "$vendor" = GenuineIntel ] || [ "${ALL_MICROCODE:-0}" = 1 ]; then
+  if ls /usr/lib/firmware/intel-ucode/* >/dev/null 2>&1; then
+    cat /usr/lib/firmware/intel-ucode/* > "$ucode/kernel/x86/microcode/GenuineIntel.bin"
+  fi
+fi
+
+# The image: microcode first, then everything else (zstd).
+tmp="$out.new"
+{ (cd "$ucode" && find . | LC_ALL=C sort | cpio -o -H newc --quiet --reproducible -R 0:0)
+  (cd "$stage" && find . | LC_ALL=C sort | cpio -o -H newc --quiet --reproducible -R 0:0 | zstd -q -15 -T0)
+} > "$tmp"
+mv "$tmp" "$out"
+
+if [ $list = 1 ]; then (cd "$stage" && find . -type f -o -type l | LC_ALL=C sort); fi
+for l in libudev.so.1 libsystemd.so.0; do
+  if [ -f "$stage/usr/lib/$l" ]; then
+    if cmp -s "$stage/usr/lib/$l" "$here/bin/$l" || cmp -s "$stage/usr/lib/$l" "/usr/local/lib/vesta/$l"; then
+      echo "vesta-initramfs: $l: Athenadria's"
+    else
+      echo "vesta-initramfs: $l: systemd's"
+    fi
+  fi
+done
+echo "vesta-initramfs: $out ($(du -h "$out" | cut -f1)) for $kver; modules:$(for f in $modfiles; do printf ' %s' "$(basename "$f" .ko)"; done | tr ' ' '\n' | sed 's/\.ko.*//' | sort -u | tr '\n' ' ')"

@@ -1,0 +1,2766 @@
+-- udev_core: the workings of Athenadria's libudev (libudev.aeg exports
+-- them to C programs), shared with its libsystemd (libsystemd.aeg), whose
+-- sd_device and sd_hwdb are the same things.
+--
+-- libudev: Athenadria's own, in place of systemd's libudev.so.1.
+--
+-- Programs ask libudev about devices: Xorg and libinput for keyboards and
+-- mice, PulseAudio for sound cards, lsblk and lvm for disks, lsusb for
+-- names. This library answers the same questions, the same way, from the
+-- same places: sysfs (/sys), and the database vesta-dev writes
+-- (/run/udev/data), and it hears of new devices through vesta-dev's
+-- messages (netlink group 2) or the kernel's (group 1). Hardware names
+-- come from /usr/lib/udev/hwdb.bin.
+--
+-- Built with:  aegis build --library libudev.so.1 libudev.aeg
+--
+-- C programs hold "struct udev *", "struct udev_device *" and the rest as
+-- pointers they never look inside. Here each is a handle: a number naming
+-- a slot in one of the tables below (contexts, devices, enumerations,
+-- monitors, list entries, queues, hwdbs).
+--
+-- Every function of systemd's libudev (92, symbol versions LIBUDEV_183
+-- to LIBUDEV_247) is here; the export lines at the end name them.
+with Net;
+
+Nul : constant Character := Character (0);
+Lf  : constant Character := Character (10);
+
+type C_Int is range -2_147_483_648 .. 2_147_483_647;
+EINVAL  : constant C_Int := -22;
+ENOENT  : constant C_Int := -2;
+ENOMEM  : constant C_Int := -12;
+
+-- Small things ------------------------------------------------------------------------------------
+
+function Starts_With (T, Part : Text) return Boolean is
+begin
+   return Length (T) >= Length (Part) and then T (1 .. Length (Part)) = Part;
+end Starts_With;
+
+-- The last part of a path ("card0" of "/sys/class/sound/card0").
+function Base_Name (P : Text) return Text is
+   Cut : Natural := 0;
+begin
+   for I in 1 .. Length (P) loop
+      if P (I) = '/' then
+         Cut := I;
+      end if;
+   end loop;
+   return P (Cut + 1 .. Length (P));
+end Base_Name;
+
+-- Everything before the last "/" ("" when there is none).
+function Dir_Name (P : Text) return Text is
+   Cut : Natural := 0;
+begin
+   for I in 1 .. Length (P) loop
+      if P (I) = '/' then
+         Cut := I;
+      end if;
+   end loop;
+   if Cut <= 1 then
+      return "";
+   end if;
+   return P (1 .. Cut - 1);
+end Dir_Name;
+
+function To_Number (T : Text) return Integer is
+   N : Integer := 0;
+begin
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '9' or N > 100_000_000_000_000;
+      N := N * 10 + (Integer (T (I)) - 48);
+   end loop;
+   return N;
+end To_Number;
+
+-- A small file's contents without the line end(s) at the end.
+function Read_Value (Path : Text) return Text is
+   T : constant Text := Net.Read_All (Path);
+   N : Natural := Length (T);
+begin
+   while N > 0 and then (T (N) = Lf or T (N) = Character (13)) loop
+      N := N - 1;
+   end loop;
+   return T (1 .. N);
+end Read_Value;
+
+-- A C string argument as Text.
+function Arg (A : Address) return Text is
+begin
+   return From_C_String (A);
+end Arg;
+
+function Is_Null (A : Address) return Boolean is
+begin
+   return A = Address (0);
+end Is_Null;
+
+-- A path with "." and ".." taken out ("/sys/bus/usb/../../devices/x" is
+-- "/sys/devices/x"). P must start with "/".
+function Normal (P : Text) return Text is
+   R : Text := "";
+   Start : Positive := 2;
+   Part : Text;
+begin
+   for I in 2 .. Length (P) + 1 loop
+      if I > Length (P) or else P (I) = '/' then
+         Part := P (Start .. I - 1);
+         Start := I + 1;
+         if Part = "" or Part = "." then
+            null;
+         elsif Part = ".." then
+            R := Dir_Name (R);
+         else
+            R := R & "/" & Part;
+         end if;
+      end if;
+   end loop;
+   if R = "" then
+      return "/";
+   end if;
+   return R;
+end Normal;
+
+-- Where a link leads, as a whole normal path (Link sits in Dir).
+function Follow (Dir, Link : Text) return Text is
+begin
+   if Starts_With (Link, "/") then
+      return Normal (Link);
+   end if;
+   return Normal (Dir & "/" & Link);
+end Follow;
+
+-- The real path of P, every link on the way followed.
+function Real_Path (P : Text) return Text is
+   Done : Text := "";
+   Rest : Text := Normal (P);
+   Part, L : Text;
+   Cut : Natural;
+   Hops : Natural := 0;
+begin
+   loop
+      exit when Rest = "" or Rest = "/";
+      -- the first part of Rest ("/a/b/c": "a")
+      Cut := 0;
+      for I in 2 .. Length (Rest) loop
+         if Rest (I) = '/' then
+            Cut := I;
+            exit;
+         end if;
+      end loop;
+      if Cut = 0 then
+         Part := Rest (2 .. Length (Rest));
+         Rest := "";
+      else
+         Part := Rest (2 .. Cut - 1);
+         Rest := Rest (Cut .. Length (Rest));
+      end if;
+      L := Read_Link (Done & "/" & Part);
+      if L = "" then
+         Done := Done & "/" & Part;
+      else
+         Hops := Hops + 1;
+         if Hops > 40 then
+            return "";
+         end if;
+         Rest := Follow (Done, L) & Rest;
+         Done := "";
+      end if;
+   end loop;
+   if Done = "" then
+      return "/";
+   end if;
+   return Done;
+end Real_Path;
+
+-- Shell-style patterns: * ? [a-z] [!a-z] (as fnmatch, which udev uses).
+function Glob (P : Text; Pi : Positive; S : Text; Si : Positive) return Boolean is
+   I : Positive := Pi;
+   J : Positive := Si;
+   K : Positive;
+   Hit, Negate : Boolean;
+   C : Character;
+begin
+   loop
+      if I > Length (P) then
+         return J > Length (S);
+      end if;
+      if P (I) = '*' then
+         for Rest in J .. Length (S) + 1 loop
+            if Glob (P, I + 1, S, Rest) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end if;
+      if J > Length (S) then
+         return False;
+      end if;
+      if P (I) = '?' then
+         I := I + 1;
+         J := J + 1;
+      elsif P (I) = '[' then
+         K := I + 1;
+         Hit := False;
+         Negate := K <= Length (P) and then (P (K) = '!' or P (K) = '^');
+         if Negate then
+            K := K + 1;
+         end if;
+         C := S (J);
+         while K <= Length (P) and then P (K) /= ']' loop
+            if K + 2 <= Length (P) and then P (K + 1) = '-' and then P (K + 2) /= ']' then
+               if C >= P (K) and C <= P (K + 2) then
+                  Hit := True;
+               end if;
+               K := K + 3;
+            else
+               if C = P (K) then
+                  Hit := True;
+               end if;
+               K := K + 1;
+            end if;
+         end loop;
+         if Hit = Negate then
+            return False;
+         end if;
+         I := K + 1;
+         J := J + 1;
+      elsif P (I) = '\' and then I < Length (P) then
+         if P (I + 1) /= S (J) then
+            return False;
+         end if;
+         I := I + 2;
+         J := J + 1;
+      else
+         if P (I) /= S (J) then
+            return False;
+         end if;
+         I := I + 1;
+         J := J + 1;
+      end if;
+   end loop;
+end Glob;
+
+function Matches (Pattern, Name : Text) return Boolean is
+begin
+   return Glob (Pattern, 1, Name, 1);
+end Matches;
+
+-- Handles ---------------------------------------------------------------------------------------------
+--
+-- A handle is Handle_Base + Kind * 2**32 + Index * 16: it looks like a
+-- pointer (C programs only keep it and pass it back), and a wrong one is
+-- recognised and refused rather than followed.
+
+Handle_Base : constant Integer := 16#7EDE_0000_0000#;
+Kind_Udev   : constant Integer := 1;
+Kind_Device : constant Integer := 2;
+Kind_Enum   : constant Integer := 3;
+Kind_Mon    : constant Integer := 4;
+Kind_Entry  : constant Integer := 5;
+Kind_Queue  : constant Integer := 6;
+Kind_Hwdb   : constant Integer := 7;
+
+function Handle (Kind, Index : Integer) return Address is
+begin
+   if Index <= 0 then
+      return Address (0);
+   end if;
+   return Address (Handle_Base + Kind * 16#1_0000_0000# + Index * 16);
+end Handle;
+
+-- The slot a handle names, or 0 if it isn't one of Kind (up to Max).
+function Slot (H : Address; Kind, Max : Integer) return Integer is
+   V : constant Integer := Integer (H) - Handle_Base;
+   I : Integer;
+begin
+   if V < 0 or else V / 16#1_0000_0000# /= Kind or else V mod 16 /= 0 then
+      return 0;
+   end if;
+   I := (V mod 16#1_0000_0000#) / 16;
+   if I < 1 or I > Max then
+      return 0;
+   end if;
+   return I;
+end Slot;
+
+-- A C string kept for as long as the thing it belongs to: made the first
+-- time it is asked for, then the same one every time.
+function Kept (Cache : in out Address; T : Text) return Address is
+begin
+   if Is_Null (Cache) then
+      Cache := C_String (T);
+   end if;
+   return Cache;
+end Kept;
+
+-- List entries --------------------------------------------------------------------------------------
+--
+-- A list (of properties, links, tags, devices found...) is a chain of
+-- entries from one pool: each has a name, maybe a value, and the next.
+
+Max_Entries : constant Integer := 65536;
+type Entry_Texts is array (1 .. 65536) of Text;
+type Entry_Ints is array (1 .. 65536) of Integer;
+type Entry_Addrs is array (1 .. 65536) of Address;
+type Entry_Flags is array (1 .. 65536) of Boolean;
+E_Name, E_Value : Entry_Texts;
+E_Has_Value     : Entry_Flags;
+E_C_Name, E_C_Value : Entry_Addrs;
+E_Next          : Entry_Ints;
+E_Aux           : Entry_Ints;       -- hwdb: the priority it came with
+E_Used          : Entry_Flags;
+Free_Entry      : Integer := 0;
+Fresh_Entry     : Integer := 1;
+
+type List is record
+   Head, Tail : Integer;
+end record;
+
+function New_Entry (Name, Value : Text; Has_Value : Boolean) return Integer is
+   I : Integer;
+begin
+   if Free_Entry > 0 then
+      I := Free_Entry;
+      Free_Entry := E_Next (I);
+   elsif Fresh_Entry <= Max_Entries then
+      I := Fresh_Entry;
+      Fresh_Entry := Fresh_Entry + 1;
+   else
+      return 0;
+   end if;
+   E_Used (I) := True;
+   E_Name (I) := Name;
+   E_Value (I) := Value;
+   E_Has_Value (I) := Has_Value;
+   E_C_Name (I) := Address (0);
+   E_C_Value (I) := Address (0);
+   E_Next (I) := 0;
+   E_Aux (I) := 0;
+   return I;
+end New_Entry;
+
+procedure Clear (L : in out List) is
+   I : Integer := L.Head;
+   N : Integer;
+begin
+   while I > 0 loop
+      N := E_Next (I);
+      E_Used (I) := False;
+      E_Name (I) := "";
+      E_Value (I) := "";
+      E_Next (I) := Free_Entry;
+      Free_Entry := I;
+      I := N;
+   end loop;
+   L.Head := 0;
+   L.Tail := 0;
+end Clear;
+
+function Find (L : List; Name : Text) return Integer is
+   I : Integer := L.Head;
+begin
+   while I > 0 loop
+      if E_Name (I) = Name then
+         return I;
+      end if;
+      I := E_Next (I);
+   end loop;
+   return 0;
+end Find;
+
+procedure Append (L : in out List; Name, Value : Text; Has_Value : Boolean) is
+   I : constant Integer := New_Entry (Name, Value, Has_Value);
+begin
+   if I = 0 then
+      return;
+   end if;
+   if L.Tail > 0 then
+      E_Next (L.Tail) := I;
+   else
+      L.Head := I;
+   end if;
+   L.Tail := I;
+end Append;
+
+-- Name = Value: a new entry, or the value of the one already there.
+procedure Set (L : in out List; Name, Value : Text) is
+   I : constant Integer := Find (L, Name);
+begin
+   if I > 0 then
+      if E_Value (I) /= Value then
+         E_Value (I) := Value;
+         E_C_Value (I) := Address (0);
+      end if;
+      E_Has_Value (I) := True;
+   else
+      Append (L, Name, Value, True);
+   end if;
+end Set;
+
+-- Name once (no value).
+procedure Add_Name (L : in out List; Name : Text) is
+begin
+   if Find (L, Name) = 0 then
+      Append (L, Name, "", False);
+   end if;
+end Add_Name;
+
+function Get (L : List; Name : Text) return Text is
+   I : constant Integer := Find (L, Name);
+begin
+   if I = 0 then
+      return "";
+   end if;
+   return E_Value (I);
+end Get;
+
+function First_Of (L : List) return Address is
+begin
+   return Handle (Kind_Entry, L.Head);
+end First_Of;
+
+function Entry_Of (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Entry, Max_Entries);
+begin
+   if I > 0 and then E_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Entry_Of;
+
+function List_Entry_Get_Next (H : Address) return Address is
+   I : constant Integer := Entry_Of (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Handle (Kind_Entry, E_Next (I));
+end List_Entry_Get_Next;
+
+function List_Entry_Get_By_Name (H : Address; Name : Address) return Address is
+   I : Integer := Entry_Of (H);
+   N : constant Text := Arg (Name);
+begin
+   while I > 0 loop
+      if E_Name (I) = N then
+         return Handle (Kind_Entry, I);
+      end if;
+      I := E_Next (I);
+   end loop;
+   return Address (0);
+end List_Entry_Get_By_Name;
+
+function List_Entry_Get_Name (H : Address) return Address is
+   I : constant Integer := Entry_Of (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Kept (E_C_Name (I), E_Name (I));
+end List_Entry_Get_Name;
+
+function List_Entry_Get_Value (H : Address) return Address is
+   I : constant Integer := Entry_Of (H);
+begin
+   if I = 0 or else not E_Has_Value (I) then
+      return Address (0);
+   end if;
+   return Kept (E_C_Value (I), E_Value (I));
+end List_Entry_Get_Value;
+
+-- The library context (struct udev) ------------------------------------------------------------
+
+type Ctx_Flags is array (1 .. 256) of Boolean;
+type Ctx_Ints is array (1 .. 256) of Integer;
+type Ctx_Addrs is array (1 .. 256) of Address;
+U_Used     : Ctx_Flags;
+U_Refs     : Ctx_Ints;
+U_Priority : Ctx_Ints;
+U_Userdata : Ctx_Addrs;
+
+function Udev_New return Address is
+begin
+   for I in 1 .. 256 loop
+      if not U_Used (I) then
+         U_Used (I) := True;
+         U_Refs (I) := 1;
+         U_Priority (I) := 3;
+         U_Userdata (I) := Address (0);
+         return Handle (Kind_Udev, I);
+      end if;
+   end loop;
+   return Address (0);
+end Udev_New;
+
+function Ctx (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Udev, 256);
+begin
+   if I > 0 and then U_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Ctx;
+
+function Udev_Ref (H : Address) return Address is
+   I : constant Integer := Ctx (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   U_Refs (I) := U_Refs (I) + 1;
+   return H;
+end Udev_Ref;
+
+function Udev_Unref (H : Address) return Address is
+   I : constant Integer := Ctx (H);
+begin
+   if I > 0 then
+      U_Refs (I) := U_Refs (I) - 1;
+      if U_Refs (I) <= 0 then
+         U_Used (I) := False;
+      end if;
+   end if;
+   return Address (0);
+end Udev_Unref;
+
+-- Logging goes nowhere: this library has nothing to say.
+procedure Udev_Set_Log_Fn (H : Address; Fn : Address) is
+begin
+   null;
+end Udev_Set_Log_Fn;
+
+function Udev_Get_Log_Priority (H : Address) return C_Int is
+   I : constant Integer := Ctx (H);
+begin
+   if I = 0 then
+      return 0;
+   end if;
+   return C_Int (U_Priority (I));
+end Udev_Get_Log_Priority;
+
+procedure Udev_Set_Log_Priority (H : Address; Priority : C_Int) is
+   I : constant Integer := Ctx (H);
+begin
+   if I > 0 then
+      U_Priority (I) := Integer (Priority);
+   end if;
+end Udev_Set_Log_Priority;
+
+function Udev_Get_Userdata (H : Address) return Address is
+   I : constant Integer := Ctx (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return U_Userdata (I);
+end Udev_Get_Userdata;
+
+procedure Udev_Set_Userdata (H : Address; Data : Address) is
+   I : constant Integer := Ctx (H);
+begin
+   if I > 0 then
+      U_Userdata (I) := Data;
+   end if;
+end Udev_Set_Userdata;
+
+-- Devices (struct udev_device) ----------------------------------------------------------------------
+--
+-- What sysfs says (the directory's uevent file and links) and what
+-- vesta-dev recorded about it (/run/udev/data/ID), or - for a device that
+-- came in a message - what the message said.
+
+Max_Devices : constant Integer := 4096;
+type Dev_Flags is array (1 .. 4096) of Boolean;
+type Dev_Ints is array (1 .. 4096) of Integer;
+type Dev_Texts is array (1 .. 4096) of Text;
+type Dev_Addrs is array (1 .. 4096) of Address;
+type Dev_Lists is array (1 .. 4096) of List;
+
+D_Used, D_Initialized, D_Got_Subsystem, D_Got_Driver, D_Got_Attr_Names : Dev_Flags;
+D_Refs, D_Udev, D_Parent, D_Devnum, D_Ifindex, D_Seqnum, D_Usec : Dev_Ints;
+D_Syspath, D_Devpath, D_Sysname, D_Sysnum, D_Subsystem, D_Devtype, D_Devnode,
+  D_Driver, D_Action : Dev_Texts;
+C_Syspath, C_Devpath, C_Sysname, C_Sysnum, C_Subsystem, C_Devtype, C_Devnode,
+  C_Driver, C_Action : Dev_Addrs;
+D_Props, D_Links, D_Tags, D_Current, D_Attrs, D_Attr_Names : Dev_Lists;
+Next_Device : Integer := 1;
+
+function New_Device (Udev : Integer) return Integer is
+   I : Integer := Next_Device;
+begin
+   for Tries in 1 .. Max_Devices loop
+      if not D_Used (I) then
+         D_Used (I) := True;
+         D_Refs (I) := 1;
+         D_Udev (I) := Udev;
+         D_Parent (I) := -1;
+         D_Initialized (I) := False;
+         D_Got_Subsystem (I) := False;
+         D_Got_Driver (I) := False;
+         D_Got_Attr_Names (I) := False;
+         D_Devnum (I) := 0;
+         D_Ifindex (I) := 0;
+         D_Seqnum (I) := 0;
+         D_Usec (I) := 0;
+         D_Syspath (I) := "";
+         D_Devpath (I) := "";
+         D_Sysname (I) := "";
+         D_Sysnum (I) := "";
+         D_Subsystem (I) := "";
+         D_Devtype (I) := "";
+         D_Devnode (I) := "";
+         D_Driver (I) := "";
+         D_Action (I) := "";
+         C_Syspath (I) := Address (0);
+         C_Devpath (I) := Address (0);
+         C_Sysname (I) := Address (0);
+         C_Sysnum (I) := Address (0);
+         C_Subsystem (I) := Address (0);
+         C_Devtype (I) := Address (0);
+         C_Devnode (I) := Address (0);
+         C_Driver (I) := Address (0);
+         C_Action (I) := Address (0);
+         Next_Device := I mod Max_Devices + 1;
+         return I;
+      end if;
+      I := I mod Max_Devices + 1;
+   end loop;
+   return 0;
+end New_Device;
+
+function Dev (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Device, Max_Devices);
+begin
+   if I > 0 and then D_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Dev;
+
+procedure Drop_Device (I : Integer) is
+   P : Integer;
+begin
+   if I <= 0 or else not D_Used (I) then
+      return;
+   end if;
+   D_Refs (I) := D_Refs (I) - 1;
+   if D_Refs (I) > 0 then
+      return;
+   end if;
+   P := D_Parent (I);
+   D_Used (I) := False;
+   Clear (D_Props (I));
+   Clear (D_Links (I));
+   Clear (D_Tags (I));
+   Clear (D_Current (I));
+   Clear (D_Attrs (I));
+   Clear (D_Attr_Names (I));
+   if P > 0 then
+      Drop_Device (P);             -- a device keeps its parent while it lives
+   end if;
+end Drop_Device;
+
+-- From the devpath: the name ("sda1", with "!" for "/") and its number.
+procedure Set_Names (I : Integer) is
+   N : Text := Base_Name (D_Devpath (I));
+   K : Natural;
+begin
+   for J in 1 .. Length (N) loop
+      if N (J) = '!' then
+         N := N (1 .. J - 1) & "/" & N (J + 1 .. Length (N));
+      end if;
+   end loop;
+   D_Sysname (I) := N;
+   K := Length (N);
+   while K > 0 and then N (K) in '0' .. '9' loop
+      K := K - 1;
+   end loop;
+   if K < Length (N) then
+      D_Sysnum (I) := N (K + 1 .. Length (N));
+   end if;
+end Set_Names;
+
+function Make_Devnum (Major, Minor : Integer) return Integer is
+begin
+   -- glibc's makedev
+   return Shift_Left (Major and 16#FFF#, 8) + (Minor and 16#FF#)
+     + Shift_Left (Minor and 16#FFF_FF00#, 12) + Shift_Left (Major and 16#FFFF_F000#, 32);
+end Make_Devnum;
+
+function Major_Of (D : Integer) return Integer is
+begin
+   return (Shift_Right (D, 8) and 16#FFF#) + (Shift_Right (D, 32) and 16#FFFF_F000#);
+end Major_Of;
+
+function Minor_Of (D : Integer) return Integer is
+begin
+   return (D and 16#FF#) + (Shift_Right (D, 12) and 16#FFF_FF00#);
+end Minor_Of;
+
+function Subsystem_Of (I : Integer) return Text is
+   L : Text;
+begin
+   if not D_Got_Subsystem (I) then
+      D_Got_Subsystem (I) := True;
+      L := Read_Link (D_Syspath (I) & "/subsystem");
+      if L /= "" then
+         D_Subsystem (I) := Base_Name (L);
+      elsif Starts_With (D_Devpath (I), "/module/") then
+         D_Subsystem (I) := "module";
+      elsif Starts_With (D_Devpath (I), "/subsystem/") or else Starts_With (D_Devpath (I), "/class/")
+        or else (Starts_With (D_Devpath (I), "/bus/") and then Base_Name (Dir_Name (D_Devpath (I))) = "bus")
+      then
+         D_Subsystem (I) := "subsystem";
+      elsif Base_Name (Dir_Name (D_Devpath (I))) = "drivers" then
+         D_Subsystem (I) := "drivers";
+      end if;
+      if D_Subsystem (I) /= "" then
+         Set (D_Props (I), "SUBSYSTEM", D_Subsystem (I));
+      end if;
+   end if;
+   return D_Subsystem (I);
+end Subsystem_Of;
+
+function Driver_Of (I : Integer) return Text is
+   L : Text;
+begin
+   if not D_Got_Driver (I) then
+      D_Got_Driver (I) := True;
+      L := Read_Link (D_Syspath (I) & "/driver");
+      if L /= "" then
+         D_Driver (I) := Base_Name (L);
+         Set (D_Props (I), "DRIVER", D_Driver (I));
+      end if;
+   end if;
+   return D_Driver (I);
+end Driver_Of;
+
+-- The name of the device's database file: b8:0, c13:64, n3 or +subsystem:name.
+function Db_Id (I : Integer) return Text is
+begin
+   if Major_Of (D_Devnum (I)) > 0 then
+      if Subsystem_Of (I) = "block" then
+         return "b" & Image (Major_Of (D_Devnum (I))) & ":" & Image (Minor_Of (D_Devnum (I)));
+      end if;
+      return "c" & Image (Major_Of (D_Devnum (I))) & ":" & Image (Minor_Of (D_Devnum (I)));
+   elsif D_Ifindex (I) > 0 then
+      return "n" & Image (D_Ifindex (I));
+   end if;
+   return "+" & Subsystem_Of (I) & ":" & D_Sysname (I);
+end Db_Id;
+
+-- ":a:b:" for a list of tags.
+function Tag_Text (L : List) return Text is
+   T : Text := ":";
+   E : Integer := L.Head;
+begin
+   if E = 0 then
+      return "";
+   end if;
+   while E > 0 loop
+      T := T & E_Name (E) & ":";
+      E := E_Next (E);
+   end loop;
+   return T;
+end Tag_Text;
+
+-- DEVLINKS, TAGS and CURRENT_TAGS among the properties, as udev has them.
+procedure Set_Joined_Properties (I : Integer) is
+   T : Text := "";
+   E : Integer := D_Links (I).Head;
+begin
+   while E > 0 loop
+      if T /= "" then
+         T := T & " ";
+      end if;
+      T := T & E_Name (E);
+      E := E_Next (E);
+   end loop;
+   if T /= "" then
+      Set (D_Props (I), "DEVLINKS", T);
+   end if;
+   if D_Tags (I).Head > 0 then
+      Set (D_Props (I), "TAGS", Tag_Text (D_Tags (I)));
+   end if;
+   if D_Current (I).Head > 0 then
+      Set (D_Props (I), "CURRENT_TAGS", Tag_Text (D_Current (I)));
+   end if;
+end Set_Joined_Properties;
+
+-- What vesta-dev recorded: S: links, E: properties, G: tags, Q: current
+-- tags, I: when it was set up. A device with a record is initialized.
+procedure Read_Db (I : Integer) is
+   Path : constant Text := "/run/udev/data/" & Db_Id (I);
+   T : Text;
+   L, V : Text;
+   Eq : Natural;
+begin
+   if not Exists (Path) then
+      return;
+   end if;
+   D_Initialized (I) := True;                 -- (even when the record is empty)
+   T := Net.Read_All (Path);
+   for N in 1 .. Net.Lines_In (T) loop
+      L := Net.Line_Of (T, N);
+      if Length (L) >= 2 and then L (2) = ':' then
+         V := L (3 .. Length (L));
+         if L (1) = 'S' then
+            Add_Name (D_Links (I), "/dev/" & V);
+         elsif L (1) = 'G' then
+            Add_Name (D_Tags (I), V);
+         elsif L (1) = 'Q' then
+            Add_Name (D_Current (I), V);
+         elsif L (1) = 'I' then
+            D_Usec (I) := To_Number (V);
+         elsif L (1) = 'E' then
+            Eq := 0;
+            for J in 1 .. Length (V) loop
+               if V (J) = '=' then
+                  Eq := J;
+                  exit;
+               end if;
+            end loop;
+            if Eq > 1 then
+               Set (D_Props (I), V (1 .. Eq - 1), V (Eq + 1 .. Length (V)));
+            end if;
+         end if;
+      end if;
+   end loop;
+   if D_Usec (I) > 0 then
+      Set (D_Props (I), "USEC_INITIALIZED", Image (D_Usec (I)));
+   end if;
+   Set_Joined_Properties (I);
+end Read_Db;
+
+-- One KEY=VALUE from a uevent file or a message.
+procedure Take_Property (I : Integer; Key, Value : Text) is
+   Major, Minor : Integer;
+begin
+   if Value = "" then
+      return;                                 -- (as udev: empty means not there)
+   end if;
+   if Key = "DEVNAME" then
+      if Starts_With (Value, "/") then
+         D_Devnode (I) := Value;
+      else
+         D_Devnode (I) := "/dev/" & Value;
+      end if;
+      Set (D_Props (I), "DEVNAME", D_Devnode (I));
+      return;
+   elsif Key = "DEVTYPE" then
+      D_Devtype (I) := Value;
+   elsif Key = "MAJOR" then
+      Major := To_Number (Value);
+      Minor := Minor_Of (D_Devnum (I));
+      D_Devnum (I) := Make_Devnum (Major, Minor);
+   elsif Key = "MINOR" then
+      Major := Major_Of (D_Devnum (I));
+      Minor := To_Number (Value);
+      D_Devnum (I) := Make_Devnum (Major, Minor);
+   elsif Key = "IFINDEX" then
+      D_Ifindex (I) := To_Number (Value);
+   elsif Key = "DRIVER" then
+      D_Driver (I) := Value;
+      D_Got_Driver (I) := True;
+   elsif Key = "SUBSYSTEM" then
+      D_Subsystem (I) := Value;
+      D_Got_Subsystem (I) := True;
+   elsif Key = "ACTION" then
+      D_Action (I) := Value;
+   elsif Key = "SEQNUM" then
+      D_Seqnum (I) := To_Number (Value);
+   elsif Key = "USEC_INITIALIZED" then
+      D_Usec (I) := To_Number (Value);
+   elsif Key = "DEVPATH" or Key = "UDEV_DATABASE_VERSION" then
+      return;                                 -- set already / udev's own business
+   end if;
+   Set (D_Props (I), Key, Value);
+end Take_Property;
+
+-- A device from its directory in /sys (any path to it: links are followed).
+function Device_At (Udev : Integer; Path : Text) return Integer is
+   P : Text;
+   I : Integer;
+   U, L : Text;
+   Eq : Natural;
+begin
+   if not Starts_With (Path, "/sys/") then
+      return 0;
+   end if;
+   P := Real_Path (Path);
+   if not Starts_With (P, "/sys/") or else not Is_Directory (P) then
+      return 0;
+   end if;
+   if Starts_With (P, "/sys/devices/") and then not Is_Regular_File (P & "/uevent") then
+      return 0;
+   end if;
+   I := New_Device (Udev);
+   if I = 0 then
+      return 0;
+   end if;
+   D_Syspath (I) := P;
+   D_Devpath (I) := P (5 .. Length (P));
+   Set_Names (I);
+   Set (D_Props (I), "DEVPATH", D_Devpath (I));
+   U := Net.Read_All (P & "/uevent");
+   for N in 1 .. Net.Lines_In (U) loop
+      L := Net.Line_Of (U, N);
+      Eq := 0;
+      for J in 1 .. Length (L) loop
+         if L (J) = '=' then
+            Eq := J;
+            exit;
+         end if;
+      end loop;
+      if Eq > 1 then
+         Take_Property (I, L (1 .. Eq - 1), L (Eq + 1 .. Length (L)));
+      end if;
+   end loop;
+   if Subsystem_Of (I) /= "" then
+      null;
+   end if;
+   if Driver_Of (I) /= "" then
+      null;
+   end if;
+   Read_Db (I);
+   return I;
+end Device_At;
+
+function Device_Handle (I : Integer) return Address is
+begin
+   return Handle (Kind_Device, I);
+end Device_Handle;
+
+function Udev_Device_New_From_Syspath (U : Address; Syspath : Address) return Address is
+begin
+   return Device_Handle (Device_At (Ctx (U), Arg (Syspath)));
+end Udev_Device_New_From_Syspath;
+
+-- 'c' or 'b', and the device number.
+function Udev_Device_New_From_Devnum (U : Address; Kind : Character; Devnum : Integer) return Address is
+   Where : Text := "/sys/dev/char/";
+begin
+   if Kind = 'b' then
+      Where := "/sys/dev/block/";
+   elsif Kind /= 'c' then
+      return Address (0);
+   end if;
+   return Device_Handle (Device_At (Ctx (U), Where & Image (Major_Of (Devnum)) & ":"
+                                    & Image (Minor_Of (Devnum))));
+end Udev_Device_New_From_Devnum;
+
+-- As systemd looks: a bus's devices, a class, the firmware; "subsystem",
+-- "module" and "drivers" are special.
+function Device_By_Name (Udev : Integer; Subsystem, Sysname : Text) return Integer is
+   Name : Text := Sysname;
+   I : Integer;
+   Colon : Natural := 0;
+begin
+   for J in 1 .. Length (Name) loop
+      if Name (J) = '/' then
+         Name := Name (1 .. J - 1) & "!" & Name (J + 1 .. Length (Name));
+      end if;
+   end loop;
+   if Subsystem = "subsystem" then
+      I := Device_At (Udev, "/sys/bus/" & Name);
+      if I = 0 then
+         I := Device_At (Udev, "/sys/class/" & Name);
+      end if;
+      return I;
+   elsif Subsystem = "module" then
+      return Device_At (Udev, "/sys/module/" & Name);
+   elsif Subsystem = "drivers" then
+      for J in 1 .. Length (Name) loop
+         if Name (J) = ':' then
+            Colon := J;
+            exit;
+         end if;
+      end loop;
+      if Colon = 0 then
+         return 0;
+      end if;
+      return Device_At (Udev, "/sys/bus/" & Name (1 .. Colon - 1) & "/drivers/"
+                        & Name (Colon + 1 .. Length (Name)));
+   end if;
+   I := Device_At (Udev, "/sys/bus/" & Subsystem & "/devices/" & Name);
+   if I = 0 then
+      I := Device_At (Udev, "/sys/class/" & Subsystem & "/" & Name);
+   end if;
+   if I = 0 then
+      I := Device_At (Udev, "/sys/firmware/" & Subsystem & "/" & Name);
+   end if;
+   return I;
+end Device_By_Name;
+
+function Udev_Device_New_From_Subsystem_Sysname (U : Address; Subsystem, Sysname : Address) return Address is
+begin
+   if Is_Null (Subsystem) or Is_Null (Sysname) then
+      return Address (0);
+   end if;
+   return Device_Handle (Device_By_Name (Ctx (U), Arg (Subsystem), Arg (Sysname)));
+end Udev_Device_New_From_Subsystem_Sysname;
+
+-- The network device with interface number N.
+function Net_Device (Udev : Integer; N : Integer) return Integer is
+   Names : constant Text := Directory_Names ("/sys/class/net");
+   From : Positive := 1;
+   Name : Text;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Name /= "." and Name /= ".."
+           and then To_Number (Read_Value ("/sys/class/net/" & Name & "/ifindex")) = N
+         then
+            return Device_At (Udev, "/sys/class/net/" & Name);
+         end if;
+      end if;
+   end loop;
+   return 0;
+end Net_Device;
+
+-- "b8:0", "c13:64", "n3" or "+sound:card0" (the names in /run/udev/data).
+function Device_By_Id (Udev : Integer; Id : Text) return Integer is
+   Colon : Natural := 0;
+begin
+   if Length (Id) < 2 then
+      return 0;
+   end if;
+   if Id (1) = 'b' then
+      return Device_At (Udev, "/sys/dev/block/" & Id (2 .. Length (Id)));
+   elsif Id (1) = 'c' then
+      return Device_At (Udev, "/sys/dev/char/" & Id (2 .. Length (Id)));
+   elsif Id (1) = 'n' then
+      return Net_Device (Udev, To_Number (Id (2 .. Length (Id))));
+   elsif Id (1) = '+' then
+      for J in 2 .. Length (Id) loop
+         if Id (J) = ':' then
+            Colon := J;
+            exit;
+         end if;
+      end loop;
+      if Colon = 0 then
+         return 0;
+      end if;
+      return Device_By_Name (Udev, Id (2 .. Colon - 1), Id (Colon + 1 .. Length (Id)));
+   end if;
+   return 0;
+end Device_By_Id;
+
+function Udev_Device_New_From_Device_Id (U : Address; Id : Address) return Address is
+begin
+   return Device_Handle (Device_By_Id (Ctx (U), Arg (Id)));
+end Udev_Device_New_From_Device_Id;
+
+-- Only udev's own helper programs are started with a device in their
+-- environment; nothing here is.
+function Udev_Device_New_From_Environment (U : Address) return Address is
+begin
+   return Address (0);
+end Udev_Device_New_From_Environment;
+
+function Udev_Device_Ref (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   D_Refs (I) := D_Refs (I) + 1;
+   return H;
+end Udev_Device_Ref;
+
+function Udev_Device_Unref (H : Address) return Address is
+begin
+   Drop_Device (Dev (H));
+   return Address (0);
+end Udev_Device_Unref;
+
+function Udev_Device_Get_Udev (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Handle (Kind_Udev, D_Udev (I));
+end Udev_Device_Get_Udev;
+
+-- The nearest directory above with a uevent file: the parent. It lives as
+-- long as the child does (the child holds it).
+function Parent_Of (I : Integer) return Integer is
+   P : Text;
+   J : Integer := 0;
+begin
+   if D_Parent (I) >= 0 then
+      return D_Parent (I);
+   end if;
+   P := Dir_Name (D_Syspath (I));
+   while Starts_With (P, "/sys/devices/") or else P = "/sys/devices" loop
+      exit when P = "/sys/devices";
+      if Is_Regular_File (P & "/uevent") then
+         J := Device_At (D_Udev (I), P);
+         exit;
+      end if;
+      P := Dir_Name (P);
+   end loop;
+   D_Parent (I) := J;
+   return J;
+end Parent_Of;
+
+function Udev_Device_Get_Parent (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Device_Handle (Parent_Of (I));
+end Udev_Device_Get_Parent;
+
+function Udev_Device_Get_Parent_With_Subsystem_Devtype (H : Address; Subsystem, Devtype : Address)
+  return Address is
+   I : Integer := Dev (H);
+   S : constant Text := Arg (Subsystem);
+   T : constant Text := Arg (Devtype);
+begin
+   if I = 0 or else Is_Null (Subsystem) then
+      return Address (0);
+   end if;
+   loop
+      I := Parent_Of (I);
+      exit when I = 0;
+      if Subsystem_Of (I) = S and then (Is_Null (Devtype) or else D_Devtype (I) = T) then
+         return Device_Handle (I);
+      end if;
+   end loop;
+   return Address (0);
+end Udev_Device_Get_Parent_With_Subsystem_Devtype;
+
+-- A text the device has, as C wants it: null when it has none.
+function Or_Null (Cache : in out Address; T : Text) return Address is
+begin
+   if T = "" then
+      return Address (0);
+   end if;
+   return Kept (Cache, T);
+end Or_Null;
+
+function Udev_Device_Get_Devpath (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Devpath (I), D_Devpath (I));
+end Udev_Device_Get_Devpath;
+
+function Udev_Device_Get_Syspath (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Syspath (I), D_Syspath (I));
+end Udev_Device_Get_Syspath;
+
+function Udev_Device_Get_Sysname (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Sysname (I), D_Sysname (I));
+end Udev_Device_Get_Sysname;
+
+function Udev_Device_Get_Sysnum (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Sysnum (I), D_Sysnum (I));
+end Udev_Device_Get_Sysnum;
+
+function Udev_Device_Get_Subsystem (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Subsystem (I), Subsystem_Of (I));
+end Udev_Device_Get_Subsystem;
+
+function Udev_Device_Get_Devtype (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Devtype (I), D_Devtype (I));
+end Udev_Device_Get_Devtype;
+
+function Udev_Device_Get_Devnode (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Devnode (I), D_Devnode (I));
+end Udev_Device_Get_Devnode;
+
+function Udev_Device_Get_Driver (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Driver (I), Driver_Of (I));
+end Udev_Device_Get_Driver;
+
+function Udev_Device_Get_Action (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Or_Null (C_Action (I), D_Action (I));
+end Udev_Device_Get_Action;
+
+function Udev_Device_Get_Devnum (H : Address) return Integer is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return 0;
+   end if;
+   return D_Devnum (I);
+end Udev_Device_Get_Devnum;
+
+function Udev_Device_Get_Seqnum (H : Address) return Integer is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return 0;
+   end if;
+   return D_Seqnum (I);
+end Udev_Device_Get_Seqnum;
+
+function Udev_Device_Get_Is_Initialized (H : Address) return C_Int is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if D_Initialized (I) then
+      return 1;
+   end if;
+   return 0;
+end Udev_Device_Get_Is_Initialized;
+
+-- Microseconds since vesta-dev set it up.
+function Udev_Device_Get_Usec_Since_Initialized (H : Address) return Integer is
+   I : constant Integer := Dev (H);
+   Now : Integer;
+begin
+   if I = 0 or else D_Usec (I) = 0 then
+      return 0;
+   end if;
+   Unchecked_Syscall (228, 1, Net.Cells_At);                -- CLOCK_MONOTONIC
+   Now := Net.Kernel_Cells (0) * 1_000_000 + Net.Kernel_Cells (1) / 1000;
+   if Now < D_Usec (I) then
+      return 0;
+   end if;
+   return Now - D_Usec (I);
+end Udev_Device_Get_Usec_Since_Initialized;
+
+function Udev_Device_Get_Property_Value (H : Address; Key : Address) return Address is
+   I : constant Integer := Dev (H);
+   E : Integer;
+begin
+   if I = 0 or else Is_Null (Key) then
+      return Address (0);
+   end if;
+   E := Find (D_Props (I), Arg (Key));
+   if E = 0 then
+      return Address (0);
+   end if;
+   return Kept (E_C_Value (E), E_Value (E));
+end Udev_Device_Get_Property_Value;
+
+function Udev_Device_Get_Properties_List_Entry (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return First_Of (D_Props (I));
+end Udev_Device_Get_Properties_List_Entry;
+
+function Udev_Device_Get_Devlinks_List_Entry (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return First_Of (D_Links (I));
+end Udev_Device_Get_Devlinks_List_Entry;
+
+function Udev_Device_Get_Tags_List_Entry (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return First_Of (D_Tags (I));
+end Udev_Device_Get_Tags_List_Entry;
+
+function Udev_Device_Get_Current_Tags_List_Entry (H : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return First_Of (D_Current (I));
+end Udev_Device_Get_Current_Tags_List_Entry;
+
+function Udev_Device_Has_Tag (H : Address; Tag : Address) return C_Int is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 or else Is_Null (Tag) or else Find (D_Tags (I), Arg (Tag)) = 0 then
+      return 0;
+   end if;
+   return 1;
+end Udev_Device_Has_Tag;
+
+function Udev_Device_Has_Current_Tag (H : Address; Tag : Address) return C_Int is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 or else Is_Null (Tag) or else Find (D_Current (I), Arg (Tag)) = 0 then
+      return 0;
+   end if;
+   return 1;
+end Udev_Device_Has_Current_Tag;
+
+-- A file in the device's directory (a link: the name of what it points at).
+function Udev_Device_Get_Sysattr_Value (H : Address; Name : Address) return Address is
+   I : constant Integer := Dev (H);
+   N : Text;
+   E : Integer;
+   P, L : Text;
+begin
+   if I = 0 or else Is_Null (Name) then
+      return Address (0);
+   end if;
+   N := Arg (Name);
+   E := Find (D_Attrs (I), N);
+   if E = 0 then
+      P := D_Syspath (I) & "/" & N;
+      L := Read_Link (P);
+      if L /= "" then
+         Set (D_Attrs (I), N, Base_Name (L));
+      elsif Is_Regular_File (P) and then Can_Access (P, 4) then
+         Set (D_Attrs (I), N, Read_Value (P));
+      else
+         return Address (0);
+      end if;
+      E := Find (D_Attrs (I), N);
+   end if;
+   return Kept (E_C_Value (E), E_Value (E));
+end Udev_Device_Get_Sysattr_Value;
+
+function Udev_Device_Set_Sysattr_Value (H : Address; Name, Value : Address) return C_Int is
+   I : constant Integer := Dev (H);
+   P, V : Text;
+   Fd, R : Integer;
+   Data : Text;
+begin
+   if I = 0 or else Is_Null (Name) or else Is_Null (Value) then
+      return EINVAL;
+   end if;
+   P := D_Syspath (I) & "/" & Arg (Name) & Nul;
+   V := Arg (Value);
+   Fd := Unchecked_Syscall (2, Unchecked_Address (P) + 8, 1 + 16#80000#);   -- O_WRONLY | O_CLOEXEC
+   if Fd < 0 then
+      return C_Int (Fd);
+   end if;
+   Data := V;
+   R := Unchecked_Syscall (1, Fd, Unchecked_Address (Data) + 8, Length (Data));
+   Unchecked_Syscall (3, Fd);
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   Set (D_Attrs (I), Arg (Name), V);
+   return 0;
+end Udev_Device_Set_Sysattr_Value;
+
+-- The readable files and links in the device's directory.
+function Udev_Device_Get_Sysattr_List_Entry (H : Address) return Address is
+   I : constant Integer := Dev (H);
+   Names : Text;
+   From : Positive := 1;
+   Name, P : Text;
+   Info : File_Info;
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   if not D_Got_Attr_Names (I) then
+      D_Got_Attr_Names (I) := True;
+      Names := Directory_Names (D_Syspath (I));
+      for K in 1 .. Length (Names) loop
+         if Names (K) = Nul then
+            Name := Names (From .. K - 1);
+            From := K + 1;
+            P := D_Syspath (I) & "/" & Name;
+            if Name /= "." and Name /= ".." and Name /= "uevent"
+              and then Get_File_Info (P, False, Info) = 0
+              and then (Info.Kind = Link_File
+                        or else (Info.Kind = Regular_File and then (Info.Mode and 8#444#) /= 0))
+            then
+               Add_Name (D_Attr_Names (I), Name);
+            end if;
+         end if;
+      end loop;
+   end if;
+   return First_Of (D_Attr_Names (I));
+end Udev_Device_Get_Sysattr_List_Entry;
+
+-- Enumerating devices (struct udev_enumerate) ----------------------------------------------------------
+--
+-- Filters first (subsystems, names, attributes, properties, tags, a
+-- parent, initialized), then a scan of /sys/bus/*/devices and /sys/class/*
+-- (or of a tag's devices in /run/udev/tags, or below the parent), giving
+-- the matching devices' paths in udev's order.
+
+type Enum_Flags is array (1 .. 64) of Boolean;
+type Enum_Ints is array (1 .. 64) of Integer;
+type Enum_Texts is array (1 .. 64) of Text;
+type Enum_Lists is array (1 .. 64) of List;
+N_Used, N_Initialized, N_Has_Parent : Enum_Flags;
+N_Refs, N_Udev : Enum_Ints;
+N_Parent : Enum_Texts;
+N_Subsys, N_Nosubsys, N_Sysname, N_Attr, N_Noattr, N_Prop, N_Tag, N_Result : Enum_Lists;
+
+function Enum (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Enum, 64);
+begin
+   if I > 0 and then N_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Enum;
+
+function Udev_Enumerate_New (U : Address) return Address is
+begin
+   for I in 1 .. 64 loop
+      if not N_Used (I) then
+         N_Used (I) := True;
+         N_Refs (I) := 1;
+         N_Udev (I) := Ctx (U);
+         N_Initialized (I) := False;
+         N_Has_Parent (I) := False;
+         N_Parent (I) := "";
+         return Handle (Kind_Enum, I);
+      end if;
+   end loop;
+   return Address (0);
+end Udev_Enumerate_New;
+
+function Udev_Enumerate_Ref (H : Address) return Address is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   N_Refs (I) := N_Refs (I) + 1;
+   return H;
+end Udev_Enumerate_Ref;
+
+function Udev_Enumerate_Unref (H : Address) return Address is
+   I : constant Integer := Enum (H);
+begin
+   if I > 0 then
+      N_Refs (I) := N_Refs (I) - 1;
+      if N_Refs (I) <= 0 then
+         N_Used (I) := False;
+         Clear (N_Subsys (I));
+         Clear (N_Nosubsys (I));
+         Clear (N_Sysname (I));
+         Clear (N_Attr (I));
+         Clear (N_Noattr (I));
+         Clear (N_Prop (I));
+         Clear (N_Tag (I));
+         Clear (N_Result (I));
+      end if;
+   end if;
+   return Address (0);
+end Udev_Enumerate_Unref;
+
+function Udev_Enumerate_Get_Udev (H : Address) return Address is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Handle (Kind_Udev, N_Udev (I));
+end Udev_Enumerate_Get_Udev;
+
+function Add_To (I : Integer; L : in out List; Name : Address) return C_Int is
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Is_Null (Name) then
+      return 0;
+   end if;
+   Add_Name (L, Arg (Name));
+   return 0;
+end Add_To;
+
+function Udev_Enumerate_Add_Match_Subsystem (H : Address; S : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_To (I, N_Subsys (I), S);
+end Udev_Enumerate_Add_Match_Subsystem;
+
+function Udev_Enumerate_Add_Nomatch_Subsystem (H : Address; S : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_To (I, N_Nosubsys (I), S);
+end Udev_Enumerate_Add_Nomatch_Subsystem;
+
+function Udev_Enumerate_Add_Match_Sysname (H : Address; S : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_To (I, N_Sysname (I), S);
+end Udev_Enumerate_Add_Match_Sysname;
+
+function Udev_Enumerate_Add_Match_Tag (H : Address; S : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_To (I, N_Tag (I), S);
+end Udev_Enumerate_Add_Match_Tag;
+
+-- Name and value (a pattern; null: the attribute only has to be there).
+function Add_Pair (I : Integer; L : in out List; Name, Value : Address) return C_Int is
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Is_Null (Name) then
+      return 0;
+   end if;
+   Append (L, Arg (Name), Arg (Value), not Is_Null (Value));
+   return 0;
+end Add_Pair;
+
+function Udev_Enumerate_Add_Match_Sysattr (H : Address; Name, Value : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_Pair (I, N_Attr (I), Name, Value);
+end Udev_Enumerate_Add_Match_Sysattr;
+
+function Udev_Enumerate_Add_Nomatch_Sysattr (H : Address; Name, Value : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_Pair (I, N_Noattr (I), Name, Value);
+end Udev_Enumerate_Add_Nomatch_Sysattr;
+
+function Udev_Enumerate_Add_Match_Property (H : Address; Name, Value : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return Add_Pair (I, N_Prop (I), Name, Value);
+end Udev_Enumerate_Add_Match_Property;
+
+function Udev_Enumerate_Add_Match_Parent (H : Address; Parent : Address) return C_Int is
+   I : constant Integer := Enum (H);
+   P : constant Integer := Dev (Parent);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if P = 0 then
+      return 0;
+   end if;
+   N_Has_Parent (I) := True;
+   N_Parent (I) := D_Syspath (P);
+   return 0;
+end Udev_Enumerate_Add_Match_Parent;
+
+function Udev_Enumerate_Add_Match_Is_Initialized (H : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   N_Initialized (I) := True;
+   return 0;
+end Udev_Enumerate_Add_Match_Is_Initialized;
+
+function Udev_Enumerate_Add_Syspath (H : Address; Path : Address) return C_Int is
+   I : constant Integer := Enum (H);
+   D : Integer;
+begin
+   if I = 0 or else Is_Null (Path) then
+      return EINVAL;
+   end if;
+   D := Device_At (N_Udev (I), Arg (Path));
+   if D = 0 then
+      return ENOENT;
+   end if;
+   Add_Name (N_Result (I), D_Syspath (D));
+   Drop_Device (D);
+   return 0;
+end Udev_Enumerate_Add_Syspath;
+
+function Udev_Enumerate_Get_List_Entry (H : Address) return Address is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return First_Of (N_Result (I));
+end Udev_Enumerate_Get_List_Entry;
+
+-- Does a subsystem pass the subsystem filters?
+function Subsystem_Wanted (I : Integer; S : Text) return Boolean is
+   E : Integer := N_Nosubsys (I).Head;
+   Any : Boolean := N_Subsys (I).Head = 0;
+begin
+   while E > 0 loop
+      if Matches (E_Name (E), S) then
+         return False;
+      end if;
+      E := E_Next (E);
+   end loop;
+   E := N_Subsys (I).Head;
+   while E > 0 loop
+      if Matches (E_Name (E), S) then
+         Any := True;
+      end if;
+      E := E_Next (E);
+   end loop;
+   return Any;
+end Subsystem_Wanted;
+
+function Sysname_Wanted (I : Integer; Name : Text) return Boolean is
+   E : Integer := N_Sysname (I).Head;
+begin
+   if E = 0 then
+      return True;
+   end if;
+   while E > 0 loop
+      if Matches (E_Name (E), Name) then
+         return True;
+      end if;
+      E := E_Next (E);
+   end loop;
+   return False;
+end Sysname_Wanted;
+
+-- Does device D's attribute match (Name, and the pattern if there is one)?
+function Attr_Matches (D : Integer; E : Integer) return Boolean is
+   V : constant Address := Udev_Device_Get_Sysattr_Value (Device_Handle (D), C_String (E_Name (E)));
+begin
+   if Is_Null (V) then
+      return False;
+   end if;
+   if not E_Has_Value (E) then
+      return True;
+   end if;
+   return Matches (E_Value (E), From_C_String (V));
+end Attr_Matches;
+
+-- Everything else about one device: is it wanted?
+function Device_Wanted (I : Integer; D : Integer) return Boolean is
+   E, P : Integer;
+   Hit : Boolean;
+begin
+   if not Subsystem_Wanted (I, Subsystem_Of (D)) or else not Sysname_Wanted (I, D_Sysname (D)) then
+      return False;
+   end if;
+   if N_Has_Parent (I) and then D_Syspath (D) /= N_Parent (I)
+     and then not Starts_With (D_Syspath (D), N_Parent (I) & "/")
+   then
+      return False;
+   end if;
+   -- initialized, or never to be (no node and no network interface)
+   if N_Initialized (I) and then not D_Initialized (D)
+     and then (D_Devnum (D) /= 0 or else D_Ifindex (D) > 0)
+   then
+      return False;
+   end if;
+   E := N_Tag (I).Head;                            -- every tag
+   while E > 0 loop
+      if Find (D_Tags (D), E_Name (E)) = 0 then
+         return False;
+      end if;
+      E := E_Next (E);
+   end loop;
+   E := N_Attr (I).Head;                           -- every attribute
+   while E > 0 loop
+      if not Attr_Matches (D, E) then
+         return False;
+      end if;
+      E := E_Next (E);
+   end loop;
+   E := N_Noattr (I).Head;                         -- none of these
+   while E > 0 loop
+      if Attr_Matches (D, E) then
+         return False;
+      end if;
+      E := E_Next (E);
+   end loop;
+   E := N_Prop (I).Head;                           -- any property
+   if E > 0 then
+      Hit := False;
+      while E > 0 and not Hit loop
+         P := D_Props (D).Head;
+         while P > 0 loop
+            if Matches (E_Name (E), E_Name (P))
+              and then (not E_Has_Value (E) or else Matches (E_Value (E), E_Value (P)))
+            then
+               Hit := True;
+               exit;
+            end if;
+            P := E_Next (P);
+         end loop;
+         E := E_Next (E);
+      end loop;
+      if not Hit then
+         return False;
+      end if;
+   end if;
+   return True;
+end Device_Wanted;
+
+-- Found paths, to sort before they become the list.
+type Path_Table is array (1 .. 16384) of Text;
+Found : Path_Table;
+Found_Count : Natural := 0;
+
+-- Look at the device at Path; keep it if it is wanted. Quick is True when
+-- the subsystem and name are known to pass and nothing else is asked.
+procedure Consider (I : Integer; Path : Text) is
+   D : Integer;
+begin
+   if Found_Count >= 16384 then
+      return;
+   end if;
+   D := Device_At (N_Udev (I), Path);
+   if D = 0 then
+      return;
+   end if;
+   if Device_Wanted (I, D) then
+      Found_Count := Found_Count + 1;
+      Found (Found_Count) := D_Syspath (D);
+   end if;
+   Drop_Device (D);
+end Consider;
+
+-- Only the subsystem and the name asked about: no need to read the device.
+function Only_Names (I : Integer) return Boolean is
+begin
+   return N_Attr (I).Head = 0 and N_Noattr (I).Head = 0 and N_Prop (I).Head = 0
+     and N_Tag (I).Head = 0 and not N_Has_Parent (I) and not N_Initialized (I);
+end Only_Names;
+
+-- Every device in one directory of links (/sys/bus/usb/devices,
+-- /sys/class/sound), all of subsystem S.
+procedure Scan_Dir (I : Integer; Dir, S : Text) is
+   Names : constant Text := Directory_Names (Dir);
+   From : Positive := 1;
+   Name, L, P : Text;
+begin
+   if not Subsystem_Wanted (I, S) then
+      return;
+   end if;
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Name /= "." and Name /= ".." and then Sysname_Wanted (I, Name) then
+            L := Read_Link (Dir & "/" & Name);
+            if L = "" then
+               P := Dir & "/" & Name;
+            else
+               P := Follow (Dir, L);
+            end if;
+            if Only_Names (I) then
+               if Found_Count < 16384 and then Is_Regular_File (P & "/uevent") then
+                  Found_Count := Found_Count + 1;
+                  Found (Found_Count) := P;
+               end if;
+            else
+               Consider (I, P);
+            end if;
+         end if;
+      end if;
+   end loop;
+end Scan_Dir;
+
+-- Each subdirectory of Top (/sys/bus or /sys/class): Sub is where its
+-- devices are ("/devices" for a bus, "" for a class).
+procedure Scan_Top (I : Integer; Top, Sub : Text) is
+   Names : constant Text := Directory_Names (Top);
+   From : Positive := 1;
+   Name : Text;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Name /= "." and Name /= ".." then
+            Scan_Dir (I, Top & "/" & Name & Sub, Name);
+         end if;
+      end if;
+   end loop;
+end Scan_Top;
+
+-- Every device below Path (and Path itself).
+procedure Scan_Below (I : Integer; Path : Text; Depth : Natural) is
+   Names : constant Text := Directory_Names (Path);
+   From : Positive := 1;
+   Name, P : Text;
+begin
+   if Depth > 30 then
+      return;
+   end if;
+   if Is_Regular_File (Path & "/uevent") then
+      Consider (I, Path);
+   end if;
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         P := Path & "/" & Name;
+         if Name /= "." and Name /= ".." and Name /= "subsystem" and then not Is_Link (P)
+           and then Is_Directory (P)
+         then
+            Scan_Below (I, P, Depth + 1);
+         end if;
+      end if;
+   end loop;
+end Scan_Below;
+
+-- The devices with the first tag asked for (vesta-dev lists them in
+-- /run/udev/tags/TAG/ by their database names).
+procedure Scan_Tag (I : Integer; Tag : Text) is
+   Names : constant Text := Directory_Names ("/run/udev/tags/" & Tag);
+   From : Positive := 1;
+   Name : Text;
+   D : Integer;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Name /= "." and Name /= ".." and Found_Count < 16384 then
+            D := Device_By_Id (N_Udev (I), Name);
+            if D > 0 then
+               if Device_Wanted (I, D) then
+                  Found_Count := Found_Count + 1;
+                  Found (Found_Count) := D_Syspath (D);
+               end if;
+               Drop_Device (D);
+            end if;
+         end if;
+      end if;
+   end loop;
+end Scan_Tag;
+
+-- The order udev gives: by path, but device-mapper and RAID devices
+-- (built on the others) after everything else.
+function Sort_Key (P : Text) return Text is
+begin
+   if Matches ("*/block/md*", P) or else Matches ("*/block/dm-*", P) then
+      return Character (127) & P;
+   end if;
+   return P;
+end Sort_Key;
+
+procedure Sort_Found is
+   Gap : Natural := Found_Count / 2;
+   T : Text;
+   J : Natural;
+begin
+   -- Shell sort
+   while Gap > 0 loop
+      for K in Gap + 1 .. Found_Count loop
+         T := Found (K);
+         J := K;
+         while J > Gap and then Sort_Key (Found (J - Gap)) > Sort_Key (T) loop
+            Found (J) := Found (J - Gap);
+            J := J - Gap;
+         end loop;
+         Found (J) := T;
+      end loop;
+      Gap := Gap / 2;
+   end loop;
+end Sort_Found;
+
+function Udev_Enumerate_Scan_Devices (H : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   Found_Count := 0;
+   if N_Tag (I).Head > 0 then
+      Scan_Tag (I, E_Name (N_Tag (I).Head));
+   elsif N_Has_Parent (I) then
+      Scan_Below (I, N_Parent (I), 0);
+   else
+      Scan_Top (I, "/sys/bus", "/devices");
+      Scan_Top (I, "/sys/class", "");
+   end if;
+   Sort_Found;
+   for K in 1 .. Found_Count loop
+      if K = 1 or else Found (K) /= Found (K - 1) then
+         Add_Name (N_Result (I), Found (K));
+      end if;
+   end loop;
+   return 0;
+end Udev_Enumerate_Scan_Devices;
+
+-- The subsystems themselves: /sys/bus/X, /sys/class/X, /sys/module/X.
+function Udev_Enumerate_Scan_Subsystems (H : Address) return C_Int is
+   I : constant Integer := Enum (H);
+   Tops : constant Text := "/sys/module" & Nul & "/sys/bus" & Nul & "/sys/class" & Nul;
+   Start, From : Positive := 1;
+   Top, Names, Name : Text;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   Found_Count := 0;
+   for T in 1 .. Length (Tops) loop
+      if Tops (T) = Nul then
+         Top := Tops (Start .. T - 1);
+         Start := T + 1;
+         Names := Directory_Names (Top);
+         From := 1;
+         for K in 1 .. Length (Names) loop
+            if Names (K) = Nul then
+               Name := Names (From .. K - 1);
+               From := K + 1;
+               if Name /= "." and Name /= ".." and Found_Count < 16384
+                 and then Sysname_Wanted (I, Name)
+               then
+                  Found_Count := Found_Count + 1;
+                  Found (Found_Count) := Top & "/" & Name;
+               end if;
+            end if;
+         end loop;
+      end if;
+   end loop;
+   Sort_Found;
+   for K in 1 .. Found_Count loop
+      Add_Name (N_Result (I), Found (K));
+   end loop;
+   return 0;
+end Udev_Enumerate_Scan_Subsystems;
+
+-- Hearing of devices (struct udev_monitor) -----------------------------------------------------------
+--
+-- A netlink socket: group 2 hears vesta-dev ("udev": devices it has set
+-- up, in libudev's message format), group 1 the kernel ("kernel": raw
+-- uevents). Only messages from root (vesta-dev) or the kernel itself are
+-- believed. Filters keep the devices a program asked for.
+
+type Mon_Flags is array (1 .. 64) of Boolean;
+type Mon_Ints is array (1 .. 64) of Integer;
+type Mon_Lists is array (1 .. 64) of List;
+M_Used, M_Bound : Mon_Flags;
+M_Refs, M_Udev, M_Fd, M_Group : Mon_Ints;
+M_Subsys, M_Tags : Mon_Lists;
+
+function Mon (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Mon, 64);
+begin
+   if I > 0 and then M_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Mon;
+
+type Cells_16 is array (0 .. 15) of Integer;
+Sock_Cells : Cells_16;
+
+function Udev_Monitor_New_From_Netlink (U : Address; Name : Address) return Address is
+   Group : Integer := 2;
+   Fd, R : Integer;
+   N : constant Text := Arg (Name);
+begin
+   if N = "kernel" then
+      Group := 1;
+   elsif not Is_Null (Name) and then N /= "udev" then
+      return Address (0);
+   end if;
+   -- AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT
+   Fd := Unchecked_Syscall (41, 16, 3 + 16#80000# + 16#800#, 15);
+   if Fd < 0 then
+      return Address (0);
+   end if;
+   Sock_Cells (0) := 1;
+   R := Unchecked_Syscall (54, Fd, 1, 16, Unchecked_Address (Sock_Cells), 4);  -- SO_PASSCRED
+   for I in 1 .. 64 loop
+      if not M_Used (I) then
+         M_Used (I) := True;
+         M_Refs (I) := 1;
+         M_Udev (I) := Ctx (U);
+         M_Fd (I) := Fd;
+         M_Group (I) := Group;
+         M_Bound (I) := False;
+         return Handle (Kind_Mon, I);
+      end if;
+   end loop;
+   Unchecked_Syscall (3, Fd);
+   return Address (0);
+end Udev_Monitor_New_From_Netlink;
+
+function Udev_Monitor_Ref (H : Address) return Address is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   M_Refs (I) := M_Refs (I) + 1;
+   return H;
+end Udev_Monitor_Ref;
+
+function Udev_Monitor_Unref (H : Address) return Address is
+   I : constant Integer := Mon (H);
+begin
+   if I > 0 then
+      M_Refs (I) := M_Refs (I) - 1;
+      if M_Refs (I) <= 0 then
+         M_Used (I) := False;
+         Unchecked_Syscall (3, M_Fd (I));
+         Clear (M_Subsys (I));
+         Clear (M_Tags (I));
+      end if;
+   end if;
+   return Address (0);
+end Udev_Monitor_Unref;
+
+function Udev_Monitor_Get_Udev (H : Address) return Address is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Handle (Kind_Udev, M_Udev (I));
+end Udev_Monitor_Get_Udev;
+
+function Udev_Monitor_Get_Fd (H : Address) return C_Int is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return C_Int (M_Fd (I));
+end Udev_Monitor_Get_Fd;
+
+function Udev_Monitor_Enable_Receiving (H : Address) return C_Int is
+   I : constant Integer := Mon (H);
+   R : Integer;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if M_Bound (I) then
+      return 0;
+   end if;
+   -- struct sockaddr_nl: family 16, pid 0 (the kernel picks), groups
+   Sock_Cells (0) := 16;
+   Sock_Cells (1) := M_Group (I);
+   R := Unchecked_Syscall (49, M_Fd (I), Unchecked_Address (Sock_Cells), 12);
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   M_Bound (I) := True;
+   return 0;
+end Udev_Monitor_Enable_Receiving;
+
+function Udev_Monitor_Set_Receive_Buffer_Size (H : Address; Size : C_Int) return C_Int is
+   I : constant Integer := Mon (H);
+   R : Integer;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   Sock_Cells (0) := Integer (Size);
+   R := Unchecked_Syscall (54, M_Fd (I), 1, 33, Unchecked_Address (Sock_Cells), 4);   -- SO_RCVBUFFORCE
+   if R < 0 then
+      R := Unchecked_Syscall (54, M_Fd (I), 1, 8, Unchecked_Address (Sock_Cells), 4);  -- SO_RCVBUF
+   end if;
+   return C_Int (R);
+end Udev_Monitor_Set_Receive_Buffer_Size;
+
+function Udev_Monitor_Filter_Add_Match_Subsystem_Devtype (H : Address; Subsystem, Devtype : Address)
+  return C_Int is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 or else Is_Null (Subsystem) then
+      return EINVAL;
+   end if;
+   Append (M_Subsys (I), Arg (Subsystem), Arg (Devtype), not Is_Null (Devtype));
+   return 0;
+end Udev_Monitor_Filter_Add_Match_Subsystem_Devtype;
+
+function Udev_Monitor_Filter_Add_Match_Tag (H : Address; Tag : Address) return C_Int is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 or else Is_Null (Tag) then
+      return EINVAL;
+   end if;
+   Add_Name (M_Tags (I), Arg (Tag));
+   return 0;
+end Udev_Monitor_Filter_Add_Match_Tag;
+
+-- The filters work here, in the library, as each message is read.
+function Udev_Monitor_Filter_Update (H : Address) return C_Int is
+begin
+   if Mon (H) = 0 then
+      return EINVAL;
+   end if;
+   return 0;
+end Udev_Monitor_Filter_Update;
+
+function Udev_Monitor_Filter_Remove (H : Address) return C_Int is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   Clear (M_Subsys (I));
+   Clear (M_Tags (I));
+   return 0;
+end Udev_Monitor_Filter_Remove;
+
+-- Room for one message, where it came from, and its credentials.
+type Message_Buffer is array (0 .. 16383) of U8;
+Message : Message_Buffer;
+type Small_Cells is array (0 .. 7) of Integer;
+From_Cells, Control_Cells, Iov_Cells, Header_Cells : Small_Cells;
+
+function Byte_At (I : Integer) return Integer is
+begin
+   return Integer (Message (I));
+end Byte_At;
+
+-- Does device D pass monitor M's filters?
+function Passes (M, D : Integer) return Boolean is
+   E : Integer := M_Subsys (M).Head;
+   Hit : Boolean := E = 0;
+begin
+   while E > 0 loop
+      if E_Name (E) = D_Subsystem (D)
+        and then (not E_Has_Value (E) or else E_Value (E) = D_Devtype (D))
+      then
+         Hit := True;
+         exit;
+      end if;
+      E := E_Next (E);
+   end loop;
+   if not Hit then
+      return False;
+   end if;
+   E := M_Tags (M).Head;
+   if E = 0 then
+      return True;
+   end if;
+   while E > 0 loop
+      if Find (D_Tags (D), E_Name (E)) > 0 then
+         return True;
+      end if;
+      E := E_Next (E);
+   end loop;
+   return False;
+end Passes;
+
+-- The text in the message from Start up to its 0 (or End_At).
+function Message_Text (Start, End_At : Integer) return Text is
+   T : Text := "";
+   I : Integer := Start;
+begin
+   while I < End_At and then Message (I) /= 0 loop
+      T := T & Character (Message (I));
+      I := I + 1;
+   end loop;
+   return T;
+end Message_Text;
+
+-- A device from the KEY=VALUE texts in the message, from Start to End_At.
+function Device_From_Message (M : Integer; Start, End_At : Integer) return Integer is
+   D : constant Integer := New_Device (M_Udev (M));
+   I : Integer := Start;
+   KV, Key, Value, Word : Text;
+   Eq : Natural;
+   From : Positive;
+begin
+   if D = 0 then
+      return 0;
+   end if;
+   D_Got_Subsystem (D) := True;
+   D_Got_Driver (D) := True;
+   while I < End_At loop
+      KV := Message_Text (I, End_At);
+      I := I + Length (KV) + 1;
+      Eq := 0;
+      for J in 1 .. Length (KV) loop
+         if KV (J) = '=' then
+            Eq := J;
+            exit;
+         end if;
+      end loop;
+      if Eq > 1 then
+         Key := KV (1 .. Eq - 1);
+         Value := KV (Eq + 1 .. Length (KV));
+         if Key = "DEVPATH" then
+            D_Devpath (D) := Value;
+            D_Syspath (D) := "/sys" & Value;
+            Set_Names (D);
+            Set (D_Props (D), "DEVPATH", Value);
+         elsif Key = "DEVLINKS" or Key = "TAGS" or Key = "CURRENT_TAGS" then
+            Set (D_Props (D), Key, Value);
+            From := 1;
+            for J in 1 .. Length (Value) + 1 loop
+               if J > Length (Value) or else Value (J) = ' ' or else Value (J) = ':' then
+                  Word := Value (From .. J - 1);
+                  From := J + 1;
+                  if Word /= "" then
+                     if Key = "DEVLINKS" then
+                        Add_Name (D_Links (D), Word);
+                     elsif Key = "TAGS" then
+                        Add_Name (D_Tags (D), Word);
+                     else
+                        Add_Name (D_Current (D), Word);
+                     end if;
+                  end if;
+               end if;
+            end loop;
+         else
+            Take_Property (D, Key, Value);
+         end if;
+      end if;
+   end loop;
+   if D_Devpath (D) = "" or else D_Action (D) = "" then
+      Drop_Device (D);
+      return 0;
+   end if;
+   D_Initialized (D) := M_Group (M) = 2;
+   return D;
+end Device_From_Message;
+
+-- The next device the monitor hears that passes its filters, or null when
+-- nothing (more) is waiting.
+function Udev_Monitor_Receive_Device (H : Address) return Address is
+   I : constant Integer := Mon (H);
+   Got, Sender_Pid, Uid, Start, Size, D : Integer;
+   Lead : Text;
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   loop
+      -- struct msghdr: name, namelen, iov, iovlen, control, controllen, flags
+      Iov_Cells (0) := Integer (Unchecked_Address (Message));
+      Iov_Cells (1) := 16384;
+      Header_Cells (0) := Integer (Unchecked_Address (From_Cells));
+      Header_Cells (1) := 12;
+      Header_Cells (2) := Integer (Unchecked_Address (Iov_Cells));
+      Header_Cells (3) := 1;
+      Header_Cells (4) := Integer (Unchecked_Address (Control_Cells));
+      Header_Cells (5) := 64;
+      Header_Cells (6) := 0;
+      for K in 0 .. 7 loop
+         Control_Cells (K) := 0;
+         From_Cells (K) := 0;
+      end loop;
+      Got := Unchecked_Syscall (47, M_Fd (I), Unchecked_Address (Header_Cells), 16#40#);  -- MSG_DONTWAIT
+      if Got <= 0 then
+         return Address (0);
+      end if;
+      -- who sent it (sockaddr_nl's pid), and as whom (SCM_CREDENTIALS)
+      Sender_Pid := Shift_Right (From_Cells (0), 32) and 16#FFFF_FFFF#;
+      Uid := -1;
+      if (Shift_Right (Control_Cells (1), 32) and 16#FFFF_FFFF#) = 2           -- SCM_CREDENTIALS
+        and then (Control_Cells (1) and 16#FFFF_FFFF#) = 1                     -- SOL_SOCKET
+      then
+         Uid := Shift_Right (Control_Cells (2), 32) and 16#FFFF_FFFF#;
+      end if;
+      D := 0;
+      if M_Group (I) = 2 then
+         -- from vesta-dev: "libudev", 0xfeedcafe, then where the properties are
+         if Got >= 40 and then Sender_Pid /= 0 and then Uid = 0
+           and then Message_Text (0, 8) = "libudev"
+           and then Byte_At (8) = 16#FE# and then Byte_At (9) = 16#ED#
+           and then Byte_At (10) = 16#CA# and then Byte_At (11) = 16#FE#
+         then
+            Start := Byte_At (16) + Byte_At (17) * 256;
+            Size := Byte_At (20) + Byte_At (21) * 256;
+            if Start >= 40 and then Start + Size <= Got then
+               D := Device_From_Message (I, Start, Start + Size);
+            end if;
+         end if;
+      else
+         -- from the kernel: "ACTION@DEVPATH", then the properties
+         if Sender_Pid = 0 then
+            Lead := Message_Text (0, Got);
+            if Length (Lead) > 0 and then Lead /= "libudev" then
+               D := Device_From_Message (I, Length (Lead) + 1, Got);
+            end if;
+         end if;
+      end if;
+      if D > 0 then
+         if Passes (I, D) then
+            return Device_Handle (D);
+         end if;
+         Drop_Device (D);
+      end if;
+   end loop;
+end Udev_Monitor_Receive_Device;
+
+-- The event queue (struct udev_queue) -----------------------------------------------------------------
+--
+-- vesta-dev handles each event as it comes, so there is never a queue to
+-- wait for. "Is udev active" means what it meant: /run/udev/control is
+-- there. (vesta-dev leaves it out on purpose: libdevmapper then makes its
+-- own nodes rather than waiting for udev rules that aren't run.)
+
+type Queue_Flags is array (1 .. 16) of Boolean;
+type Queue_Ints is array (1 .. 16) of Integer;
+Q_Used : Queue_Flags;
+Q_Refs, Q_Udev, Q_Fd : Queue_Ints;
+
+function Queue (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Queue, 16);
+begin
+   if I > 0 and then Q_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Queue;
+
+function Udev_Queue_New (U : Address) return Address is
+begin
+   for I in 1 .. 16 loop
+      if not Q_Used (I) then
+         Q_Used (I) := True;
+         Q_Refs (I) := 1;
+         Q_Udev (I) := Ctx (U);
+         Q_Fd (I) := -1;
+         return Handle (Kind_Queue, I);
+      end if;
+   end loop;
+   return Address (0);
+end Udev_Queue_New;
+
+function Udev_Queue_Ref (H : Address) return Address is
+   I : constant Integer := Queue (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   Q_Refs (I) := Q_Refs (I) + 1;
+   return H;
+end Udev_Queue_Ref;
+
+function Udev_Queue_Unref (H : Address) return Address is
+   I : constant Integer := Queue (H);
+begin
+   if I > 0 then
+      Q_Refs (I) := Q_Refs (I) - 1;
+      if Q_Refs (I) <= 0 then
+         Q_Used (I) := False;
+         if Q_Fd (I) >= 0 then
+            Unchecked_Syscall (3, Q_Fd (I));
+         end if;
+      end if;
+   end if;
+   return Address (0);
+end Udev_Queue_Unref;
+
+function Udev_Queue_Get_Udev (H : Address) return Address is
+   I : constant Integer := Queue (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   return Handle (Kind_Udev, Q_Udev (I));
+end Udev_Queue_Get_Udev;
+
+function Udev_Queue_Get_Kernel_Seqnum (H : Address) return Integer is
+begin
+   return To_Number (Read_Value ("/sys/kernel/uevent_seqnum"));
+end Udev_Queue_Get_Kernel_Seqnum;
+
+function Udev_Queue_Get_Udev_Seqnum (H : Address) return Integer is
+begin
+   return 0;
+end Udev_Queue_Get_Udev_Seqnum;
+
+function Udev_Queue_Get_Udev_Is_Active (H : Address) return C_Int is
+begin
+   if Exists ("/run/udev/control") then
+      return 1;
+   end if;
+   return 0;
+end Udev_Queue_Get_Udev_Is_Active;
+
+function Udev_Queue_Get_Queue_Is_Empty (H : Address) return C_Int is
+begin
+   if Exists ("/run/udev/queue") then
+      return 0;
+   end if;
+   return 1;
+end Udev_Queue_Get_Queue_Is_Empty;
+
+function Udev_Queue_Get_Seqnum_Is_Finished (H : Address; Seqnum : Integer) return C_Int is
+begin
+   return Udev_Queue_Get_Queue_Is_Empty (H);
+end Udev_Queue_Get_Seqnum_Is_Finished;
+
+function Udev_Queue_Get_Seqnum_Sequence_Is_Finished (H : Address; Start, Finish : Integer) return C_Int is
+begin
+   return Udev_Queue_Get_Queue_Is_Empty (H);
+end Udev_Queue_Get_Seqnum_Sequence_Is_Finished;
+
+function Udev_Queue_Get_Queued_List_Entry (H : Address) return Address is
+begin
+   return Address (0);
+end Udev_Queue_Get_Queued_List_Entry;
+
+-- A file descriptor that becomes readable when /run/udev changes.
+function Udev_Queue_Get_Fd (H : Address) return C_Int is
+   I : constant Integer := Queue (H);
+   R : Integer;
+   P : constant Text := "/run/udev" & Nul;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Q_Fd (I) < 0 then
+      Q_Fd (I) := Unchecked_Syscall (294, 16#80000# + 16#800#);       -- inotify_init1
+      if Q_Fd (I) < 0 then
+         R := Q_Fd (I);
+         Q_Fd (I) := -1;
+         return C_Int (R);
+      end if;
+      R := Unchecked_Syscall (254, Q_Fd (I), Unchecked_Address (P) + 8, 16#200#);   -- IN_DELETE
+   end if;
+   return C_Int (Q_Fd (I));
+end Udev_Queue_Get_Fd;
+
+function Udev_Queue_Flush (H : Address) return C_Int is
+   I : constant Integer := Queue (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Q_Fd (I) >= 0 then
+      loop
+         exit when Unchecked_Syscall (0, Q_Fd (I), Unchecked_Address (Message), 16384) <= 0;
+      end loop;
+   end if;
+   return 0;
+end Udev_Queue_Flush;
+
+-- The hardware database (struct udev_hwdb) --------------------------------------------------------------
+--
+-- hwdb.bin, made by udevadm hwdb --update (systemd's format, read as it is
+-- mapped into memory): a trie of patterns like "usb:v1D6Bp0002*", each
+-- with properties like ID_VENDOR_FROM_DATABASE. A lookup gives the
+-- properties of every pattern the text matches.
+
+type Hwdb_Flags is array (1 .. 8) of Boolean;
+type Hwdb_Ints is array (1 .. 8) of Integer;
+type Hwdb_Addrs is array (1 .. 8) of Address;
+type Hwdb_Lists is array (1 .. 8) of List;
+H_Used : Hwdb_Flags;
+H_Refs, H_Size : Hwdb_Ints;
+H_Map : Hwdb_Addrs;
+H_Results : Hwdb_Lists;
+
+-- the file's header
+H_Node_Size, H_Child_Size, H_Value_Size, H_Root : Integer := 0;
+Map : Address;
+
+function Hwdb (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Hwdb, 8);
+begin
+   if I > 0 and then H_Used (I) then
+      return I;
+   end if;
+   return 0;
+end Hwdb;
+
+function Udev_Hwdb_New (U : Address) return Address is
+   Places : constant Text := "/etc/systemd/hwdb/hwdb.bin" & Nul & "/etc/udev/hwdb.bin" & Nul
+     & "/usr/lib/systemd/hwdb/hwdb.bin" & Nul & "/usr/lib/udev/hwdb.bin" & Nul;
+   Start : Positive := 1;
+   P : Text;
+   Fd, Size, M : Integer;
+begin
+   for K in 1 .. Length (Places) loop
+      if Places (K) = Nul then
+         P := Places (Start .. K);                       -- with its 0
+         Start := K + 1;
+         Fd := Unchecked_Syscall (2, Unchecked_Address (P) + 8, 16#80000#);   -- O_RDONLY | O_CLOEXEC
+         if Fd >= 0 then
+            Size := File_Size (P (1 .. Length (P) - 1));
+            M := -1;
+            if Size > 80 then
+               M := Unchecked_Syscall (9, 0, Size, 1, 2, Fd, 0);   -- mmap, read only, private
+            end if;
+            Unchecked_Syscall (3, Fd);
+            if M > 0 and then From_C_String (Address (M)) (1 .. 8) = "KSLPHHRH" then
+               for I in 1 .. 8 loop
+                  if not H_Used (I) then
+                     H_Used (I) := True;
+                     H_Refs (I) := 1;
+                     H_Map (I) := Address (M);
+                     H_Size (I) := Size;
+                     return Handle (Kind_Hwdb, I);
+                  end if;
+               end loop;
+            end if;
+            if M > 0 then
+               Unchecked_Syscall (11, M, Size);                  -- munmap
+            end if;
+         end if;
+      end if;
+   end loop;
+   return Address (0);
+end Udev_Hwdb_New;
+
+function Udev_Hwdb_Ref (H : Address) return Address is
+   I : constant Integer := Hwdb (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   H_Refs (I) := H_Refs (I) + 1;
+   return H;
+end Udev_Hwdb_Ref;
+
+function Udev_Hwdb_Unref (H : Address) return Address is
+   I : constant Integer := Hwdb (H);
+begin
+   if I > 0 then
+      H_Refs (I) := H_Refs (I) - 1;
+      if H_Refs (I) <= 0 then
+         H_Used (I) := False;
+         Clear (H_Results (I));
+         Unchecked_Syscall (11, Integer (H_Map (I)), H_Size (I));
+      end if;
+   end if;
+   return Address (0);
+end Udev_Hwdb_Unref;
+
+function Peek_64 (Off : Integer) return Integer is
+begin
+   return Unchecked_Peek_64 (Map + Off);
+end Peek_64;
+
+function Trie_Text (Off : Integer) return Text is
+begin
+   return From_C_String (Map + Off);
+end Trie_Text;
+
+Current_Hwdb : Integer := 0;
+
+-- Keep one value entry's property (keys start with a space in the file).
+-- With two for the same key, the one from the later file or line wins.
+procedure Add_Value (V : Integer) is
+   Key : constant Text := Trie_Text (Peek_64 (V));
+   Prio : Integer := 0;
+   E : Integer;
+begin
+   if Length (Key) < 2 or else Key (1) /= ' ' then
+      return;
+   end if;
+   if H_Value_Size >= 32 then
+      -- line number (32 bits), then the file's priority (16): priority first
+      Prio := Shift_Left (Shift_Right (Unchecked_Peek_64 (Map + V + 24), 32) and 16#FFFF#, 32)
+        + (Unchecked_Peek_64 (Map + V + 24) and 16#FFFF_FFFF#);
+   end if;
+   E := Find (H_Results (Current_Hwdb), Key (2 .. Length (Key)));
+   if E > 0 then
+      if Prio < E_Aux (E) then
+         return;
+      end if;
+      E_Value (E) := Trie_Text (Peek_64 (V + 8));
+      E_C_Value (E) := Address (0);
+      E_Aux (E) := Prio;
+   else
+      Append (H_Results (Current_Hwdb), Key (2 .. Length (Key)), Trie_Text (Peek_64 (V + 8)), True);
+      E_Aux (H_Results (Current_Hwdb).Tail) := Prio;
+   end if;
+end Add_Value;
+
+function Children (Node : Integer) return Integer is
+begin
+   return Unchecked_Peek_8 (Map + Node + 8);
+end Children;
+
+function Values_Count (Node : Integer) return Integer is
+begin
+   return Peek_64 (Node + 16);
+end Values_Count;
+
+procedure Add_Values (Node : Integer) is
+   V : constant Integer := Node + H_Node_Size + Children (Node) * H_Child_Size;
+begin
+   for K in 0 .. Values_Count (Node) - 1 loop
+      Add_Value (V + K * H_Value_Size);
+   end loop;
+end Add_Values;
+
+-- The child of Node reached by character C, or 0.
+function Child (Node : Integer; C : Integer) return Integer is
+   E : Integer;
+begin
+   for K in 0 .. Children (Node) - 1 loop
+      E := Node + H_Node_Size + K * H_Child_Size;
+      if Unchecked_Peek_8 (Map + E) = C then
+         return Peek_64 (E + 8);
+      end if;
+   end loop;
+   return 0;
+end Child;
+
+-- Below Node (from position P of its prefix) every pattern, spelled out
+-- in Line, is matched against Search as a whole.
+procedure Match_All (Node : Integer; P : Natural; Line : Text; Search : Text) is
+   Prefix : constant Text := Trie_Text (Peek_64 (Node));
+   L : constant Text := Line & Prefix (P + 1 .. Length (Prefix));
+   E : Integer;
+begin
+   for K in 0 .. Children (Node) - 1 loop
+      E := Node + H_Node_Size + K * H_Child_Size;
+      Match_All (Peek_64 (E + 8), 0, L & Character (Unchecked_Peek_8 (Map + E)), Search);
+   end loop;
+   if Values_Count (Node) > 0 and then Matches (L, Search) then
+      Add_Values (Node);
+   end if;
+end Match_All;
+
+-- systemd's trie search: follow Search down the trie character by
+-- character; where a pattern character (* ? [) comes, match the rest of
+-- the pattern (from there) against the rest of Search the slow way.
+procedure Search_Trie (Search : Text) is
+   Node : Integer := H_Root;
+   I : Natural := 0;                      -- characters of Search used
+   Prefix : Text;
+   G : Integer;
+   Globs : constant Text := "*?[";
+begin
+   while Node > 0 loop
+      Prefix := Trie_Text (Peek_64 (Node));
+      for P in 1 .. Length (Prefix) loop
+         if Prefix (P) = '*' or Prefix (P) = '?' or Prefix (P) = '[' then
+            Match_All (Node, P - 1, "", Search (I + P .. Length (Search)));
+            return;
+         end if;
+         if I + P > Length (Search) or else Prefix (P) /= Search (I + P) then
+            return;
+         end if;
+      end loop;
+      I := I + Length (Prefix);
+      for K in 1 .. 3 loop
+         G := Child (Node, Integer (Globs (K)));
+         if G > 0 then
+            Match_All (G, 0, "" & Globs (K), Search (I + 1 .. Length (Search)));
+         end if;
+      end loop;
+      if I >= Length (Search) then
+         Add_Values (Node);
+         return;
+      end if;
+      Node := Child (Node, Integer (Search (I + 1)));
+      I := I + 1;
+   end loop;
+end Search_Trie;
+
+function Udev_Hwdb_Get_Properties_List_Entry (H : Address; Modalias : Address; Flags : C_Int)
+  return Address is
+   I : constant Integer := Hwdb (H);
+begin
+   if I = 0 or else Is_Null (Modalias) then
+      return Address (0);
+   end if;
+   Clear (H_Results (I));
+   Current_Hwdb := I;
+   Map := H_Map (I);
+   H_Node_Size := Peek_64 (32);
+   H_Child_Size := Peek_64 (40);
+   H_Value_Size := Peek_64 (48);
+   H_Root := Peek_64 (56);
+   Search_Trie (Arg (Modalias));
+   return First_Of (H_Results (I));
+end Udev_Hwdb_Get_Properties_List_Entry;
+
+-- Encoding names (udev_util_encode_string) ----------------------------------------------------------------
+--
+-- Characters that may not stand in a device link's name become \xNN.
+
+function Udev_Util_Encode_String (Str : Address; Out_Buf : Address; Size : Integer) return C_Int is
+   S : constant Text := Arg (Str);
+   Allowed : constant Text := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#+-.:=@_";
+   Hex : constant Text := "0123456789abcdef";
+   T : Text := "";
+   C : Character;
+   Ok : Boolean;
+begin
+   if Is_Null (Str) or else Is_Null (Out_Buf) then
+      return EINVAL;
+   end if;
+   for I in 1 .. Length (S) loop
+      C := S (I);
+      Ok := Integer (C) >= 128;              -- UTF-8 is kept as it is
+      for K in 1 .. Length (Allowed) loop
+         if Allowed (K) = C then
+            Ok := True;
+            exit;
+         end if;
+      end loop;
+      if Ok then
+         T := T & C;
+      else
+         T := T & "\x" & Hex (Integer (C) / 16 + 1) & Hex (Integer (C) mod 16 + 1);
+      end if;
+   end loop;
+   if Length (T) + 1 > Size then
+      return EINVAL;
+   end if;
+   for I in 1 .. Length (T) loop
+      Unchecked_Poke_8 (Out_Buf + (I - 1), Integer (T (I)));
+   end loop;
+   Unchecked_Poke_8 (Out_Buf + Length (T), 0);
+   return 0;
+end Udev_Util_Encode_String;

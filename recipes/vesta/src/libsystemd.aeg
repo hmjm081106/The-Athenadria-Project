@@ -1,0 +1,1578 @@
+-- libsystemd: Athenadria's own, in place of systemd's libsystemd.so.0.
+--
+-- Programs built for systemd link it to talk to systemd's parts: telling
+-- the service manager they are ready (sd_notify), taking the sockets it
+-- opened for them (sd_listen_fds), writing to the journal, asking logind
+-- about sessions, reading devices (sd_device, sd_hwdb). Athenadria runs
+-- none of those systemd parts, so this library answers as systemd's own
+-- does when they aren't running: no sessions, no journal, not booted with
+-- systemd. The device questions are answered for real, by the same code
+-- as Athenadria's libudev (udev_core.aeg).
+--
+-- sd-bus (D-Bus: gamemoded serves its objects with it) is in bus.aeg;
+-- sd-event, as far as zramctl uses it, is here. Still only names that
+-- fail ("not supported"): sd-bus's asynchronous calls and signal matches
+-- (only libseat's logind support uses them, and there is no logind) and
+-- sd_json (only dracut-install, which vesta-initramfs replaces).
+--
+-- Built with:  aegis build --library libsystemd.so.0 libsystemd.aeg
+with Udev_Core;
+with Bus;
+
+type C_Unsigned is range 0 .. 4_294_967_295;
+ENOSYS      : constant C_Int := -38;
+ENODATA     : constant C_Int := -61;
+ENXIO       : constant C_Int := -6;
+ENODEV      : constant C_Int := -19;
+EADDRNOTAVAIL : constant C_Int := -99;
+EBADF       : constant C_Int := -9;
+
+-- Writing through a C pointer.
+procedure Put_Address (Where : Address; Value : Address) is
+begin
+   if not Is_Null (Where) then
+      Unchecked_Poke_64 (Where, Integer (Value));
+   end if;
+end Put_Address;
+
+procedure Put_64 (Where : Address; Value : Integer) is
+begin
+   if not Is_Null (Where) then
+      Unchecked_Poke_64 (Where, Value);
+   end if;
+end Put_64;
+
+procedure Put_32 (Where : Address; Value : Integer) is
+begin
+   if not Is_Null (Where) then
+      for K in 0 .. 3 loop
+         Unchecked_Poke_8 (Where + K, Shift_Right (Value, 8 * K) and 255);
+      end loop;
+   end if;
+end Put_32;
+
+-- Talking to the service manager (sd-daemon) ---------------------------------------------------------
+
+-- Started by systemd? Not here.
+function Sd_Booted return C_Int is
+begin
+   if Is_Directory ("/run/systemd/system") then
+      return 1;
+   end if;
+   return 0;
+end Sd_Booted;
+
+type Socket_Cells is array (0 .. 15) of Integer;
+Sun : Socket_Cells;                                -- struct sockaddr_un
+
+-- Send State to the service manager's socket ($NOTIFY_SOCKET), if it
+-- gave one: 1 when sent, 0 when there is nobody to tell.
+function Sd_Notify (Unset_Environment : C_Int; State : Address) return C_Int is
+   Where : constant Text := Environment ("NOTIFY_SOCKET");
+   S : constant Text := Arg (State);
+   Fd, R : Integer;
+   P : Address;
+begin
+   if Where = "" then
+      return 0;
+   end if;
+   if Is_Null (State) or else Length (Where) > 107
+     or else (Where (1) /= '/' and Where (1) /= '@')
+   then
+      return EINVAL;
+   end if;
+   for K in 0 .. 15 loop
+      Sun (K) := 0;
+   end loop;
+   P := Unchecked_Address (Sun);
+   Unchecked_Poke_8 (P, 1);                        -- AF_UNIX
+   for K in 1 .. Length (Where) loop
+      Unchecked_Poke_8 (P + 1 + K, Integer (Where (K)));
+   end loop;
+   if Where (1) = '@' then
+      Unchecked_Poke_8 (P + 2, 0);                 -- an abstract name
+   end if;
+   Fd := Unchecked_Syscall (41, 1, 2 + 16#80000#, 0);     -- AF_UNIX, SOCK_DGRAM | CLOEXEC
+   if Fd < 0 then
+      return C_Int (Fd);
+   end if;
+   R := Unchecked_Syscall (44, Fd, State, Length (S), 16#4000#, Unchecked_Address (Sun),
+                           2 + Length (Where));    -- MSG_NOSIGNAL
+   Unchecked_Syscall (3, Fd);
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   return 1;
+end Sd_Notify;
+
+-- The same with printf-style formatting. Nobody gives Athenadria's
+-- programs a notify socket; when one does, a plain text is sent as it is.
+-- (formatted as printf would, from the values after Format)
+function Sd_Notifyf (Unset_Environment : C_Int; Format : Address) return C_Int is
+begin
+   if Environment ("NOTIFY_SOCKET") = "" then
+      return 0;
+   end if;
+   return Sd_Notify (Unset_Environment, C_String (Format_Va (Arg (Format))));
+end Sd_Notifyf;
+
+-- The sockets the service manager opened for this program (from fd 3),
+-- if $LISTEN_PID names it.
+function Sd_Listen_Fds (Unset_Environment : C_Int) return C_Int is
+   Pid : constant Text := Environment ("LISTEN_PID");
+   N : Integer;
+   R : Integer;
+begin
+   if Pid = "" or else To_Number (Pid) /= Process_Id then
+      return 0;
+   end if;
+   N := To_Number (Environment ("LISTEN_FDS"));
+   for Fd in 3 .. 2 + N loop
+      R := Unchecked_Syscall (72, Fd, 2, 1);       -- fcntl F_SETFD FD_CLOEXEC
+      if R < 0 then
+         return C_Int (R);
+      end if;
+   end loop;
+   return C_Int (N);
+end Sd_Listen_Fds;
+
+Opt : Socket_Cells;
+
+function Socket_Option (Fd : C_Int; Name : Integer) return Integer is
+   R : Integer;
+begin
+   Opt (0) := 0;
+   Opt (1) := 4;                                   -- the length
+   R := Unchecked_Syscall (55, Integer (Fd), 1, Name, Unchecked_Address (Opt),
+                           Unchecked_Address (Opt) + 8);
+   if R < 0 then
+      return R;
+   end if;
+   return Opt (0) and 16#FFFF_FFFF#;
+end Socket_Option;
+
+-- Is Fd a socket of Family (0: any), Type (0: any), listening or not
+-- (-1: either)? 1, 0, or an error.
+function Sd_Is_Socket (Fd, Family, Kind, Listening : C_Int) return C_Int is
+   Info : File_Info;
+   R : Integer;
+begin
+   if Fd < 0 then
+      return EBADF;
+   end if;
+   R := Get_Open_File_Info (Integer (Fd), Info);
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   if Info.Kind /= Socket_File then
+      return 0;
+   end if;
+   if Family > 0 and then Socket_Option (Fd, 39) /= Integer (Family) then    -- SO_DOMAIN
+      return 0;
+   end if;
+   if Kind > 0 and then Socket_Option (Fd, 3) /= Integer (Kind) then         -- SO_TYPE
+      return 0;
+   end if;
+   if Listening >= 0 then
+      R := Socket_Option (Fd, 30);                                           -- SO_ACCEPTCONN
+      if (R > 0) /= (Listening > 0) then
+         return 0;
+      end if;
+   end if;
+   return 1;
+end Sd_Is_Socket;
+
+Name_Cells : Socket_Cells;
+
+-- Where socket Fd is bound (getsockname): its bytes in Name_Cells, how many.
+function Socket_Name (Fd : C_Int) return Integer is
+   R : Integer;
+begin
+   for K in 0 .. 15 loop
+      Name_Cells (K) := 0;
+   end loop;
+   Opt (0) := 128;
+   R := Unchecked_Syscall (51, Integer (Fd), Unchecked_Address (Name_Cells), Unchecked_Address (Opt));
+   if R < 0 then
+      return R;
+   end if;
+   return Opt (0) and 16#FFFF_FFFF#;
+end Socket_Name;
+
+function Sd_Is_Socket_Unix (Fd, Kind, Listening : C_Int; Path : Address; Size : Integer) return C_Int is
+   R : constant C_Int := Sd_Is_Socket (Fd, 1, Kind, Listening);
+   Got, N : Integer;
+   P : constant Address := Unchecked_Address (Name_Cells);
+begin
+   if R <= 0 or else Is_Null (Path) then
+      return R;
+   end if;
+   Got := Socket_Name (Fd);
+   if Got < 0 then
+      return C_Int (Got);
+   end if;
+   N := Size;
+   if N = 0 then
+      N := Length (Arg (Path));
+   end if;
+   -- the path in the name (after the 2-byte family), up to its 0
+   if Got - 2 < N then
+      return 0;
+   end if;
+   for K in 0 .. N - 1 loop
+      if Unchecked_Peek_8 (P + 2 + K) /= Unchecked_Peek_8 (Path + K) then
+         return 0;
+      end if;
+   end loop;
+   return 1;
+end Sd_Is_Socket_Unix;
+
+function Sd_Is_Socket_Inet (Fd, Family, Kind, Listening : C_Int; Port : Integer) return C_Int is
+   R : C_Int;
+   Got, Fam, P : Integer;
+begin
+   if Family /= 0 and Family /= 2 and Family /= 10 then
+      return EINVAL;
+   end if;
+   R := Sd_Is_Socket (Fd, 0, Kind, Listening);
+   if R <= 0 then
+      return R;
+   end if;
+   Fam := Socket_Option (Fd, 39);
+   if (Fam /= 2 and Fam /= 10) or else (Family /= 0 and Fam /= Integer (Family)) then
+      return 0;
+   end if;
+   if Port > 0 then
+      Got := Socket_Name (Fd);
+      if Got < 0 then
+         return C_Int (Got);
+      end if;
+      P := Shift_Left (Shift_Right (Name_Cells (0), 16) and 255, 8) + (Shift_Right (Name_Cells (0), 24) and 255);
+      if P /= Port then
+         return 0;
+      end if;
+   end if;
+   return 1;
+end Sd_Is_Socket_Inet;
+
+-- The journal: writing -------------------------------------------------------------------------------------
+--
+-- Athenadria has no journal (systemd-journald): every message is refused
+-- as systemd's library refuses them when journald isn't running, and
+-- programs log elsewhere. (When /run/systemd/journal/socket is there, a
+-- message given as fields - sd_journal_sendv - is sent for real.)
+
+Journal_Socket : constant Text := "/run/systemd/journal/socket";
+
+function No_Journal return Boolean is
+begin
+   return not Exists (Journal_Socket);
+end No_Journal;
+
+-- Send one datagram of Text to the journal.
+function Send_To_Journal (Message : Text) return C_Int is
+   Fd, R : Integer;
+   P : constant Address := Unchecked_Address (Sun);
+   M : constant Text := Message;
+begin
+   for K in 0 .. 15 loop
+      Sun (K) := 0;
+   end loop;
+   Unchecked_Poke_8 (P, 1);
+   for K in 1 .. Length (Journal_Socket) loop
+      Unchecked_Poke_8 (P + 1 + K, Integer (Journal_Socket (K)));
+   end loop;
+   Fd := Unchecked_Syscall (41, 1, 2 + 16#80000#, 0);
+   if Fd < 0 then
+      return C_Int (Fd);
+   end if;
+   R := Unchecked_Syscall (44, Fd, Unchecked_Address (M) + 8, Length (M), 16#4000#, P,
+                           2 + Length (Journal_Socket) + 1);
+   Unchecked_Syscall (3, Fd);
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   return 0;
+end Send_To_Journal;
+
+-- A field as journald reads it: NAME=value, or with a newline in the
+-- value NAME, a newline, its length (64 bits, little-endian), the value.
+function Field (Item : Text) return Text is
+   Eq : Natural := 0;
+   Has_Newline : Boolean := False;
+   N : Integer;
+   L : Text := "";
+begin
+   for K in 1 .. Length (Item) loop
+      if Item (K) = '=' and Eq = 0 then
+         Eq := K;
+      elsif Item (K) = Lf then
+         Has_Newline := True;
+      end if;
+   end loop;
+   if not Has_Newline or Eq = 0 then
+      return Item & Lf;
+   end if;
+   N := Length (Item) - Eq;
+   for K in 0 .. 7 loop
+      L := L & Character (Shift_Right (N, 8 * K) and 255);
+   end loop;
+   return Item (1 .. Eq - 1) & Lf & L & Item (Eq + 1 .. Length (Item)) & Lf;
+end Field;
+
+-- struct iovec { void *base; size_t len; } x N
+function Sd_Journal_Sendv (Iov : Address; N : C_Int) return C_Int is
+   M : Text := "";
+   Base : Address;
+   Size : Integer;
+   Item : Text;
+begin
+   if Is_Null (Iov) or else N <= 0 then
+      return EINVAL;
+   end if;
+   if No_Journal then
+      return ENOENT;
+   end if;
+   for K in 0 .. Integer (N) - 1 loop
+      Base := Address (Unchecked_Peek_64 (Iov + 16 * K));
+      Size := Unchecked_Peek_64 (Iov + 16 * K + 8);
+      Item := "";
+      for J in 0 .. Size - 1 loop
+         Item := Item & Character (Unchecked_Peek_8 (Base + J));
+      end loop;
+      M := M & Field (Item);
+   end loop;
+   return Send_To_Journal (M);
+end Sd_Journal_Sendv;
+
+-- printf-style: with no journal, nothing to format.
+function Sd_Journal_Print (Priority : C_Int; Format : Address) return C_Int is
+begin
+   if No_Journal then
+      return ENOENT;
+   end if;
+   return Send_To_Journal ("PRIORITY=" & Image (Integer (Priority)) & Lf & Field ("MESSAGE=" & Format_Va (Arg (Format))));
+end Sd_Journal_Print;
+
+function Sd_Journal_Printv (Priority : C_Int; Format : Address; Args : Address) return C_Int is
+begin
+   return Sd_Journal_Print (Priority, Format);
+end Sd_Journal_Printv;
+
+function Sd_Journal_Print_With_Location (Priority : C_Int; File, Line, Func, Format : Address) return C_Int is
+begin
+   return Sd_Journal_Print (Priority, Format);
+end Sd_Journal_Print_With_Location;
+
+function Sd_Journal_Printv_With_Location (Priority : C_Int; File, Line, Func, Format, Args : Address)
+  return C_Int is
+begin
+   return Sd_Journal_Print (Priority, Format);
+end Sd_Journal_Printv_With_Location;
+
+-- Fields as printf formats, ending with a null: only the first is read.
+function Sd_Journal_Send (Format : Address) return C_Int is
+begin
+   if No_Journal then
+      return ENOENT;
+   end if;
+   return Send_To_Journal (Field (Arg (Format)));
+end Sd_Journal_Send;
+
+function Sd_Journal_Send_With_Location (File, Line, Func, Format : Address) return C_Int is
+begin
+   return Sd_Journal_Send (Format);
+end Sd_Journal_Send_With_Location;
+
+-- A stream whose lines become journal entries (journald's stdout socket).
+function Sd_Journal_Stream_Fd (Identifier : Address; Priority, Level_Prefix : C_Int) return C_Int is
+   Path : constant Text := "/run/systemd/journal/stdout";
+   P : constant Address := Unchecked_Address (Sun);
+   Fd, R : Integer;
+   Header : Text;
+begin
+   if not Exists (Path) then
+      return ENOENT;
+   end if;
+   for K in 0 .. 15 loop
+      Sun (K) := 0;
+   end loop;
+   Unchecked_Poke_8 (P, 1);
+   for K in 1 .. Length (Path) loop
+      Unchecked_Poke_8 (P + 1 + K, Integer (Path (K)));
+   end loop;
+   Fd := Unchecked_Syscall (41, 1, 1 + 16#80000#, 0);         -- SOCK_STREAM
+   if Fd < 0 then
+      return C_Int (Fd);
+   end if;
+   R := Unchecked_Syscall (42, Fd, P, 2 + Length (Path) + 1);
+   if R < 0 then
+      Unchecked_Syscall (3, Fd);
+      return C_Int (R);
+   end if;
+   Header := Arg (Identifier) & Lf & Lf & Image (Integer (Priority)) & Lf
+     & Image (Integer (Level_Prefix) mod 2) & Lf & "0" & Lf & "0" & Lf & "0" & Lf;
+   R := Unchecked_Syscall (1, Fd, Unchecked_Address (Header) + 8, Length (Header));
+   R := Unchecked_Syscall (48, Fd, 0);                          -- shutdown SHUT_RD
+   return C_Int (Fd);
+end Sd_Journal_Stream_Fd;
+
+-- The journal: reading -------------------------------------------------------------------------------------
+--
+-- Opens, and has no entries.
+
+Kind_Journal : constant Integer := 8;
+Journals_Open : Integer := 0;
+
+function Sd_Journal_Open (Ret : Address; Flags : C_Int) return C_Int is
+begin
+   if Is_Null (Ret) then
+      return EINVAL;
+   end if;
+   Journals_Open := Journals_Open + 1;
+   Put_Address (Ret, Handle (Kind_Journal, 1));
+   return 0;
+end Sd_Journal_Open;
+
+function Sd_Journal_Open_Directory (Ret : Address; Path : Address; Flags : C_Int) return C_Int is
+begin
+   return Sd_Journal_Open (Ret, Flags);
+end Sd_Journal_Open_Directory;
+
+procedure Sd_Journal_Close (J : Address) is
+begin
+   null;
+end Sd_Journal_Close;
+
+function Sd_Journal_Next (J : Address) return C_Int is
+begin
+   return 0;
+end Sd_Journal_Next;
+
+function Sd_Journal_Previous (J : Address) return C_Int is
+begin
+   return 0;
+end Sd_Journal_Previous;
+
+function Sd_Journal_Previous_Skip (J : Address; Skip : Integer) return C_Int is
+begin
+   return 0;
+end Sd_Journal_Previous_Skip;
+
+function Sd_Journal_Seek_Head (J : Address) return C_Int is
+begin
+   return 0;
+end Sd_Journal_Seek_Head;
+
+function Sd_Journal_Seek_Tail (J : Address) return C_Int is
+begin
+   return 0;
+end Sd_Journal_Seek_Tail;
+
+function Sd_Journal_Get_Data (J : Address; Name : Address; Data : Address; Size : Address) return C_Int is
+begin
+   return EADDRNOTAVAIL;
+end Sd_Journal_Get_Data;
+
+function Sd_Journal_Get_Realtime_Usec (J : Address; Ret : Address) return C_Int is
+begin
+   return EADDRNOTAVAIL;
+end Sd_Journal_Get_Realtime_Usec;
+
+function Sd_Journal_Add_Match (J : Address; Data : Address; Size : Integer) return C_Int is
+begin
+   return 0;
+end Sd_Journal_Add_Match;
+
+procedure Sd_Journal_Flush_Matches (J : Address) is
+begin
+   null;
+end Sd_Journal_Flush_Matches;
+
+-- Sessions and seats (sd-login) ------------------------------------------------------------------------------
+--
+-- logind keeps them in /run/systemd/sessions, users and seats, and puts
+-- each session's processes in a cgroup named after it. Athenadria has no
+-- logind: no sessions, no seats, no process in a session - the answers
+-- systemd's library gives when logind isn't running.
+
+-- A list of names given back through a char ***: none (null).
+function No_Names (Ret : Address) return C_Int is
+begin
+   Put_Address (Ret, Address (0));
+   return 0;
+end No_Names;
+
+function Sd_Get_Sessions (Sessions : Address) return C_Int is
+begin
+   return No_Names (Sessions);
+end Sd_Get_Sessions;
+
+function Sd_Uid_Get_Sessions (Uid : C_Unsigned; Require_Active : C_Int; Sessions : Address) return C_Int is
+begin
+   return No_Names (Sessions);
+end Sd_Uid_Get_Sessions;
+
+function Sd_Uid_Get_Seats (Uid : C_Unsigned; Require_Active : C_Int; Seats : Address) return C_Int is
+begin
+   return No_Names (Seats);
+end Sd_Uid_Get_Seats;
+
+-- (systemd says "offline" here, in memory the caller frees; this library
+-- has no way to make such memory, so it says there is nothing to know.)
+function Sd_Uid_Get_State (Uid : C_Unsigned; State : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Uid_Get_State;
+
+function Sd_Uid_Get_Display (Uid : C_Unsigned; Session : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Uid_Get_Display;
+
+function Sd_Uid_Get_Login_Time (Uid : C_Unsigned; Usec : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Uid_Get_Login_Time;
+
+-- A session by its name: there are none.
+function Sd_Session_Is_Active (Session : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Is_Active;
+
+function Sd_Session_Get_Uid (Session : Address; Uid : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Uid;
+
+function Sd_Session_Get_Class (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Class;
+
+function Sd_Session_Get_Username (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Username;
+
+function Sd_Session_Get_Tty (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Tty;
+
+function Sd_Session_Get_Seat (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Seat;
+
+function Sd_Session_Get_Remote_Host (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Remote_Host;
+
+function Sd_Session_Get_Leader (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Leader;
+
+function Sd_Session_Get_Start_Time (Session : Address; Ret : Address) return C_Int is
+begin
+   return ENXIO;
+end Sd_Session_Get_Start_Time;
+
+-- A process's session, unit, slice, owner: none of them (its cgroup isn't
+-- one of logind's or systemd's).
+function Sd_Pid_Get_Session (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_Session;
+
+function Sd_Pid_Get_Unit (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_Unit;
+
+function Sd_Pid_Get_User_Unit (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_User_Unit;
+
+function Sd_Pid_Get_Slice (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_Slice;
+
+function Sd_Pid_Get_User_Slice (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_User_Slice;
+
+function Sd_Pid_Get_Machine_Name (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_Machine_Name;
+
+function Sd_Pid_Get_Owner_Uid (Pid : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pid_Get_Owner_Uid;
+
+function Sd_Pidfd_Get_Session (Pidfd : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pidfd_Get_Session;
+
+function Sd_Pidfd_Get_Owner_Uid (Pidfd : C_Int; Ret : Address) return C_Int is
+begin
+   return ENODATA;
+end Sd_Pidfd_Get_Owner_Uid;
+
+-- Watching for sessions coming and going: a file descriptor that never
+-- becomes readable (nothing comes or goes).
+Kind_Login_Monitor : constant Integer := 9;
+type Watch_Fds is array (1 .. 64) of Integer;
+Login_Fd : Watch_Fds;
+
+function Sd_Login_Monitor_New (Category : Address; Ret : Address) return C_Int is
+   Fd : Integer;
+begin
+   if Is_Null (Ret) then
+      return EINVAL;
+   end if;
+   for I in 1 .. 64 loop
+      if Login_Fd (I) = 0 then
+         Fd := Unchecked_Syscall (294, 16#80000# + 16#800#);      -- inotify_init1, nothing watched
+         if Fd < 0 then
+            return C_Int (Fd);
+         end if;
+         Login_Fd (I) := Fd + 1;
+         Put_Address (Ret, Handle (Kind_Login_Monitor, I));
+         return 0;
+      end if;
+   end loop;
+   return ENOMEM;
+end Sd_Login_Monitor_New;
+
+function Login_Monitor (H : Address) return Integer is
+   I : constant Integer := Slot (H, Kind_Login_Monitor, 64);
+begin
+   if I > 0 and then Login_Fd (I) > 0 then
+      return I;
+   end if;
+   return 0;
+end Login_Monitor;
+
+function Sd_Login_Monitor_Unref (H : Address) return Address is
+   I : constant Integer := Login_Monitor (H);
+begin
+   if I > 0 then
+      Unchecked_Syscall (3, Login_Fd (I) - 1);
+      Login_Fd (I) := 0;
+   end if;
+   return Address (0);
+end Sd_Login_Monitor_Unref;
+
+function Sd_Login_Monitor_Get_Fd (H : Address) return C_Int is
+   I : constant Integer := Login_Monitor (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   return C_Int (Login_Fd (I) - 1);
+end Sd_Login_Monitor_Get_Fd;
+
+function Sd_Login_Monitor_Flush (H : Address) return C_Int is
+begin
+   if Login_Monitor (H) = 0 then
+      return EINVAL;
+   end if;
+   return 0;
+end Sd_Login_Monitor_Flush;
+
+function Sd_Login_Monitor_Get_Events (H : Address) return C_Int is
+begin
+   if Login_Monitor (H) = 0 then
+      return EINVAL;
+   end if;
+   return 1;                                       -- POLLIN
+end Sd_Login_Monitor_Get_Events;
+
+function Sd_Login_Monitor_Get_Timeout (H : Address; Ret : Address) return C_Int is
+begin
+   if Login_Monitor (H) = 0 then
+      return EINVAL;
+   end if;
+   Put_64 (Ret, -1);                               -- UINT64_MAX: no time-out
+   return 0;
+end Sd_Login_Monitor_Get_Timeout;
+
+-- The machine's ID, made specific to one program (sd-id128) ---------------------------------------------------
+--
+-- HMAC-SHA256 of the program's ID, keyed with /etc/machine-id, made a
+-- version 4 UUID: the same answer systemd gives, so LVM's system ID stays.
+
+type Bytes_128 is array (0 .. 127) of U8;
+type Words_64 is array (0 .. 63) of Integer;
+K_256 : Words_64;
+W : Words_64;
+type Hash_State is array (0 .. 7) of Integer;
+Hs : Hash_State;
+Have_K : Boolean := False;
+
+function Hex_Digit (C : Character) return Integer is
+begin
+   if C in '0' .. '9' then
+      return Integer (C) - 48;
+   elsif C in 'a' .. 'f' then
+      return Integer (C) - 87;
+   elsif C in 'A' .. 'F' then
+      return Integer (C) - 55;
+   end if;
+   return -1;
+end Hex_Digit;
+
+function Mask (V : Integer) return Integer is
+begin
+   return V and 16#FFFF_FFFF#;
+end Mask;
+
+function Rotr (V : Integer; N : Natural) return Integer is
+begin
+   return Mask (Shift_Right (V, N) + Shift_Left (V, 32 - N));
+end Rotr;
+
+procedure Set_K is
+   Hex : constant Text :=
+     "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5"
+     & "d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174"
+     & "e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da"
+     & "983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca635114292967"
+     & "27b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85"
+     & "a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa070"
+     & "19a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3"
+     & "748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2";
+   V : Integer;
+begin
+   for I in 0 .. 63 loop
+      V := 0;
+      for J in 1 .. 8 loop
+         V := V * 16 + Hex_Digit (Hex (8 * I + J));
+      end loop;
+      K_256 (I) := V;
+   end loop;
+   Have_K := True;
+end Set_K;
+
+-- One 64-byte block of B (from From) into the state.
+procedure Sha_Block (B : Bytes_128; From : Natural) is
+   A, Bb, C, D, E, F, G, H, T1, T2, S0, S1 : Integer;
+begin
+   for I in 0 .. 15 loop
+      W (I) := Shift_Left (Integer (B (From + 4 * I)), 24) + Shift_Left (Integer (B (From + 4 * I + 1)), 16)
+        + Shift_Left (Integer (B (From + 4 * I + 2)), 8) + Integer (B (From + 4 * I + 3));
+   end loop;
+   for I in 16 .. 63 loop
+      S0 := Rotr (W (I - 15), 7) xor Rotr (W (I - 15), 18) xor Shift_Right (W (I - 15), 3);
+      S1 := Rotr (W (I - 2), 17) xor Rotr (W (I - 2), 19) xor Shift_Right (W (I - 2), 10);
+      W (I) := Mask (W (I - 16) + S0 + W (I - 7) + S1);
+   end loop;
+   A := Hs (0); Bb := Hs (1); C := Hs (2); D := Hs (3);
+   E := Hs (4); F := Hs (5); G := Hs (6); H := Hs (7);
+   for I in 0 .. 63 loop
+      S1 := Rotr (E, 6) xor Rotr (E, 11) xor Rotr (E, 25);
+      T1 := Mask (H + S1 + ((E and F) xor ((E xor 16#FFFF_FFFF#) and G)) + K_256 (I) + W (I));
+      S0 := Rotr (A, 2) xor Rotr (A, 13) xor Rotr (A, 22);
+      T2 := Mask (S0 + ((A and Bb) xor (A and C) xor (Bb and C)));
+      H := G; G := F; F := E;
+      E := Mask (D + T1);
+      D := C; C := Bb; Bb := A;
+      A := Mask (T1 + T2);
+   end loop;
+   Hs (0) := Mask (Hs (0) + A); Hs (1) := Mask (Hs (1) + Bb);
+   Hs (2) := Mask (Hs (2) + C); Hs (3) := Mask (Hs (3) + D);
+   Hs (4) := Mask (Hs (4) + E); Hs (5) := Mask (Hs (5) + F);
+   Hs (6) := Mask (Hs (6) + G); Hs (7) := Mask (Hs (7) + H);
+end Sha_Block;
+
+-- SHA-256 of the first N bytes of M (N at most 119), into Digest.
+type Bytes_32 is array (0 .. 31) of U8;
+
+procedure Sha_256 (M : Bytes_128; N : Natural; Digest : in out Bytes_32) is
+   B : Bytes_128;
+   Blocks : Natural := 1;
+   Bits : constant Integer := N * 8;
+begin
+   if not Have_K then
+      Set_K;
+   end if;
+   Hs (0) := 16#6a09e667#; Hs (1) := 16#bb67ae85#; Hs (2) := 16#3c6ef372#; Hs (3) := 16#a54ff53a#;
+   Hs (4) := 16#510e527f#; Hs (5) := 16#9b05688c#; Hs (6) := 16#1f83d9ab#; Hs (7) := 16#5be0cd19#;
+   for I in 0 .. 127 loop
+      B (I) := 0;
+   end loop;
+   for I in 0 .. N - 1 loop
+      B (I) := M (I);
+   end loop;
+   B (N) := 16#80#;
+   if N + 9 > 64 then
+      Blocks := 2;
+   end if;
+   for K in 0 .. 7 loop
+      B (64 * Blocks - 1 - K) := U8 (Shift_Right (Bits, 8 * K) and 255);
+   end loop;
+   for K in 0 .. Blocks - 1 loop
+      Sha_Block (B, 64 * K);
+   end loop;
+   for I in 0 .. 7 loop
+      for K in 0 .. 3 loop
+         Digest (4 * I + K) := U8 (Shift_Right (Hs (I), 24 - 8 * K) and 255);
+      end loop;
+   end loop;
+end Sha_256;
+
+-- HMAC-SHA256 with a 16-byte key of a 16-byte message.
+procedure Hmac (Key, Message : Bytes_32; Digest : in out Bytes_32) is
+   M : Bytes_128;
+   Inner : Bytes_32;
+begin
+   for I in 0 .. 63 loop
+      M (I) := 16#36#;
+      if I < 16 then
+         M (I) := Key (I) xor 16#36#;
+      end if;
+   end loop;
+   for I in 0 .. 15 loop
+      M (64 + I) := Message (I);
+   end loop;
+   Sha_256 (M, 80, Inner);
+   for I in 0 .. 63 loop
+      M (I) := 16#5C#;
+      if I < 16 then
+         M (I) := Key (I) xor 16#5C#;
+      end if;
+   end loop;
+   for I in 0 .. 31 loop
+      M (64 + I) := Inner (I);
+   end loop;
+   Sha_256 (M, 96, Digest);
+end Hmac;
+
+-- sd_id128_t is passed as its 16 bytes in two registers.
+function Sd_Id128_Get_Machine_App_Specific (App_Low, App_High : Integer; Ret : Address) return C_Int is
+   Id : constant Text := Read_Value ("/etc/machine-id");
+   Key, App, Digest : Bytes_32;
+   D : Integer;
+begin
+   if Is_Null (Ret) then
+      return EINVAL;
+   end if;
+   if Length (Id) /= 32 then
+      return ENOENT;
+   end if;
+   for I in 0 .. 15 loop
+      D := Hex_Digit (Id (2 * I + 1));
+      if D < 0 or else Hex_Digit (Id (2 * I + 2)) < 0 then
+         return ENOENT;
+      end if;
+      Key (I) := U8 (D * 16 + Hex_Digit (Id (2 * I + 2)));
+   end loop;
+   for I in 0 .. 7 loop
+      App (I) := U8 (Shift_Right (App_Low, 8 * I) and 255);
+      App (8 + I) := U8 (Shift_Right (App_High, 8 * I) and 255);
+   end loop;
+   Hmac (Key, App, Digest);
+   Digest (6) := (Digest (6) and 16#0F#) or 16#40#;      -- version 4
+   Digest (8) := (Digest (8) and 16#3F#) or 16#80#;      -- variant 1
+   for I in 0 .. 15 loop
+      Unchecked_Poke_8 (Ret + I, Integer (Digest (I)));
+   end loop;
+   return 0;
+end Sd_Id128_Get_Machine_App_Specific;
+
+-- An ID as 32 hex digits and a 0, into S (33 bytes); gives back S.
+function Sd_Id128_To_String (Low, High : Integer; S : Address) return Address is
+   Hex : constant Text := "0123456789abcdef";
+   B : Integer;
+begin
+   if Is_Null (S) then
+      return S;
+   end if;
+   for I in 0 .. 15 loop
+      if I < 8 then
+         B := Shift_Right (Low, 8 * I) and 255;
+      else
+         B := Shift_Right (High, 8 * (I - 8)) and 255;
+      end if;
+      Unchecked_Poke_8 (S + 2 * I, Integer (Hex (B / 16 + 1)));
+      Unchecked_Poke_8 (S + 2 * I + 1, Integer (Hex (B mod 16 + 1)));
+   end loop;
+   Unchecked_Poke_8 (S + 32, 0);
+   return S;
+end Sd_Id128_To_String;
+
+-- Devices (sd-device), the same as libudev's ------------------------------------------------------------------
+
+function Give_Device (D : Integer; Ret : Address) return C_Int is
+begin
+   if D = 0 then
+      return ENODEV;
+   end if;
+   Put_Address (Ret, Device_Handle (D));
+   return 0;
+end Give_Device;
+
+function Sd_Device_New_From_Syspath (Ret : Address; Syspath : Address) return C_Int is
+begin
+   if Is_Null (Ret) or else Is_Null (Syspath) then
+      return EINVAL;
+   end if;
+   return Give_Device (Device_At (0, Arg (Syspath)), Ret);
+end Sd_Device_New_From_Syspath;
+
+-- From its node in /dev ("/dev/sda1", or just "sda1").
+function Sd_Device_New_From_Devname (Ret : Address; Devname : Address) return C_Int is
+   N : Text := Arg (Devname);
+   Info : File_Info;
+   R : Integer;
+   Where : Text := "/sys/dev/char/";
+begin
+   if Is_Null (Ret) or else N = "" then
+      return EINVAL;
+   end if;
+   if N (1) /= '/' then
+      N := "/dev/" & N;
+   end if;
+   R := Get_File_Info (N, True, Info);
+   if R < 0 then
+      return C_Int (R);
+   end if;
+   if Info.Kind = Block_Device then
+      Where := "/sys/dev/block/";
+   elsif Info.Kind /= Character_Device then
+      return ENODEV;
+   end if;
+   return Give_Device (Device_At (0, Where & Image (Major_Of (Info.Special)) & ":"
+                                  & Image (Minor_Of (Info.Special))), Ret);
+end Sd_Device_New_From_Devname;
+
+function Sd_Device_Ref (H : Address) return Address is
+begin
+   return Udev_Device_Ref (H);
+end Sd_Device_Ref;
+
+function Sd_Device_Unref (H : Address) return Address is
+begin
+   return Udev_Device_Unref (H);
+end Sd_Device_Unref;
+
+function Sd_Device_Get_Devname (H : Address; Ret : Address) return C_Int is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if D_Devnode (I) = "" then
+      return ENOENT;
+   end if;
+   Put_Address (Ret, Kept (C_Devnode (I), D_Devnode (I)));
+   return 0;
+end Sd_Device_Get_Devname;
+
+function Sd_Device_Get_Property_Value (H : Address; Key : Address; Value : Address) return C_Int is
+   I : constant Integer := Dev (H);
+   E : Integer;
+begin
+   if I = 0 or else Is_Null (Key) then
+      return EINVAL;
+   end if;
+   E := Find (D_Props (I), Arg (Key));
+   if E = 0 then
+      return ENOENT;
+   end if;
+   Put_Address (Value, Kept (E_C_Value (E), E_Value (E)));
+   return 0;
+end Sd_Device_Get_Property_Value;
+
+-- Going through the properties: each call gives a name (and its value).
+type Dev_Positions is array (1 .. 4096) of Integer;
+Property_At : Dev_Positions;
+
+function Property_Here (I : Integer; Value : Address) return Address is
+   E : constant Integer := Property_At (I);
+begin
+   if E = 0 then
+      return Address (0);
+   end if;
+   Put_Address (Value, Kept (E_C_Value (E), E_Value (E)));
+   return Kept (E_C_Name (E), E_Name (E));
+end Property_Here;
+
+function Sd_Device_Get_Property_First (H : Address; Value : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   Property_At (I) := D_Props (I).Head;
+   return Property_Here (I, Value);
+end Sd_Device_Get_Property_First;
+
+function Sd_Device_Get_Property_Next (H : Address; Value : Address) return Address is
+   I : constant Integer := Dev (H);
+begin
+   if I = 0 or else Property_At (I) = 0 then
+      return Address (0);
+   end if;
+   Property_At (I) := E_Next (Property_At (I));
+   return Property_Here (I, Value);
+end Sd_Device_Get_Property_Next;
+
+function Sd_Device_Get_Is_Initialized (H : Address) return C_Int is
+begin
+   return Udev_Device_Get_Is_Initialized (H);
+end Sd_Device_Get_Is_Initialized;
+
+-- What a message said happened: add, remove, change, move, online,
+-- offline, bind, unbind (0 .. 7).
+function Sd_Device_Get_Action (H : Address; Ret : Address) return C_Int is
+   I : constant Integer := Dev (H);
+   Names : constant Text := "add remove change move online offline bind unbind ";
+   N : Integer := 0;
+   From : Positive := 1;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   for K in 1 .. Length (Names) loop
+      if Names (K) = ' ' then
+         if Names (From .. K - 1) = D_Action (I) then
+            Put_32 (Ret, N);
+            return 0;
+         end if;
+         N := N + 1;
+         From := K + 1;
+      end if;
+   end loop;
+   return ENOENT;
+end Sd_Device_Get_Action;
+
+function Sd_Device_Open (H : Address; Flags : C_Int) return C_Int is
+   I : constant Integer := Dev (H);
+   P : Text;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if D_Devnode (I) = "" then
+      return ENOENT;
+   end if;
+   P := D_Devnode (I) & Nul;
+   return C_Int (Unchecked_Syscall (2, Unchecked_Address (P) + 8,
+                                    Integer (Flags) or 16#80000# or 16#100#));   -- O_CLOEXEC, O_NOCTTY
+end Sd_Device_Open;
+
+-- Enumerators: by default only devices vesta-dev has set up.
+type Enum_Devices is array (1 .. 64) of Integer;
+Enum_Current : Enum_Devices;
+
+function Sd_Device_Enumerator_New (Ret : Address) return C_Int is
+   H : constant Address := Udev_Enumerate_New (Address (0));
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return ENOMEM;
+   end if;
+   N_Initialized (I) := True;
+   Enum_Current (I) := 0;
+   Put_Address (Ret, H);
+   return 0;
+end Sd_Device_Enumerator_New;
+
+function Sd_Device_Enumerator_Unref (H : Address) return Address is
+   I : constant Integer := Enum (H);
+begin
+   if I > 0 and then N_Refs (I) = 1 and then Enum_Current (I) > 0 then
+      Drop_Device (Enum_Current (I));
+      Enum_Current (I) := 0;
+   end if;
+   return Udev_Enumerate_Unref (H);
+end Sd_Device_Enumerator_Unref;
+
+function Sd_Device_Enumerator_Allow_Uninitialized (H : Address) return C_Int is
+   I : constant Integer := Enum (H);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   N_Initialized (I) := False;
+   return 0;
+end Sd_Device_Enumerator_Allow_Uninitialized;
+
+function Sd_Device_Enumerator_Add_Match_Property (H : Address; Name, Value : Address) return C_Int is
+begin
+   return Udev_Enumerate_Add_Match_Property (H, Name, Value);
+end Sd_Device_Enumerator_Add_Match_Property;
+
+-- The first device found (the enumerator keeps it).
+function Sd_Device_Enumerator_Get_Device_First (H : Address) return Address is
+   I : constant Integer := Enum (H);
+   E : Integer;
+begin
+   if I = 0 then
+      return Address (0);
+   end if;
+   Clear (N_Result (I));
+   if Udev_Enumerate_Scan_Devices (H) < 0 then
+      return Address (0);
+   end if;
+   if Enum_Current (I) > 0 then
+      Drop_Device (Enum_Current (I));
+      Enum_Current (I) := 0;
+   end if;
+   E := N_Result (I).Head;
+   if E = 0 then
+      return Address (0);
+   end if;
+   Enum_Current (I) := Device_At (0, E_Name (E));
+   return Device_Handle (Enum_Current (I));
+end Sd_Device_Enumerator_Get_Device_First;
+
+-- Monitors: made and filtered as libudev's; starting one needs an event
+-- loop that calls back into the program, which this library can't do.
+function Sd_Device_Monitor_New (Ret : Address) return C_Int is
+   H : constant Address := Udev_Monitor_New_From_Netlink (Address (0), Address (0));
+begin
+   if Is_Null (H) then
+      return ENOMEM;
+   end if;
+   Put_Address (Ret, H);
+   return 0;
+end Sd_Device_Monitor_New;
+
+function Sd_Device_Monitor_Unref (H : Address) return Address is
+begin
+   return Udev_Monitor_Unref (H);
+end Sd_Device_Monitor_Unref;
+
+function Sd_Device_Monitor_Filter_Add_Match_Subsystem_Devtype (H : Address; Subsystem, Devtype : Address)
+  return C_Int is
+begin
+   -- (1: added, as sd-device's says)
+   if Udev_Monitor_Filter_Add_Match_Subsystem_Devtype (H, Subsystem, Devtype) < 0 then
+      return EINVAL;
+   end if;
+   return 1;
+end Sd_Device_Monitor_Filter_Add_Match_Subsystem_Devtype;
+
+-- The event loop (sd-event), as much as programs here use: a device
+-- monitor's events (zramctl waits for its new device), timers, exit.
+-- Each started monitor has its own loop; the program's functions are
+-- called back with Unchecked_C_Call.
+
+Kind_Event  : constant Integer := 10;
+ESTALE      : constant C_Int := -116;
+Kind_Source : constant Integer := 11;
+Max_Events  : constant Integer := 64;
+type Event_Flags is array (1 .. 64) of Boolean;
+type Event_Values is array (1 .. 64) of Integer;
+Ev_Started  : Event_Flags;     -- (one per monitor slot)
+Ev_Exiting  : Event_Flags;
+Ev_Finished : Event_Flags;     -- its loop has ended: it can't run again
+Ev_Code     : Event_Values;
+Ev_Callback : Event_Values;    -- the monitor's: (monitor, device, userdata)
+Ev_Data     : Event_Values;
+Max_Sources : constant Integer := 256;
+type Source_Flags is array (1 .. 256) of Boolean;
+type Source_Values is array (1 .. 256) of Integer;
+Src_On       : Source_Flags;
+Src_Event    : Source_Values;
+Src_Deadline : Source_Values;   -- CLOCK_MONOTONIC, microseconds
+Src_Callback : Source_Values;   -- (source, usec, userdata)
+Src_Data     : Source_Values;
+Clock_Cells  : Socket_Cells;
+
+function Now_Usec return Integer is
+begin
+   Unchecked_Syscall (228, 1, Unchecked_Address (Clock_Cells));      -- CLOCK_MONOTONIC
+   return Clock_Cells (0) * 1_000_000 + Clock_Cells (1) / 1000;
+end Now_Usec;
+
+function Sd_Device_Monitor_Start (H : Address; Callback, Userdata : Address) return C_Int is
+   I : constant Integer := Mon (H);
+   R : C_Int;
+begin
+   if I = 0 or I > Max_Events then
+      return EINVAL;
+   end if;
+   R := Udev_Monitor_Enable_Receiving (H);
+   if R < 0 then
+      return R;
+   end if;
+   Ev_Started (I) := True;
+   Ev_Exiting (I) := False;
+   Ev_Finished (I) := False;
+   Ev_Callback (I) := Integer (Callback);
+   Ev_Data (I) := Integer (Userdata);
+   return 0;
+end Sd_Device_Monitor_Start;
+
+function Sd_Device_Monitor_Get_Event (H : Address) return Address is
+   I : constant Integer := Mon (H);
+begin
+   if I = 0 or I > Max_Events then
+      return Address (0);
+   end if;
+   if not Ev_Started (I) then
+      return Address (0);
+   end if;
+   return Handle (Kind_Event, I);
+end Sd_Device_Monitor_Get_Event;
+
+-- sd_event_add_time_relative (e, &source, clock, usec, accuracy, callback,
+-- userdata): seven values, the last on the stack (read as a variadic one).
+-- A null callback ends the loop with userdata as its code, as sd-event's.
+function Sd_Event_Add_Time_Relative (E, Ret : Address; Clock : C_Int; Usec, Accuracy : Integer;
+                                     Callback : Address) return C_Int is
+   I    : constant Integer := Slot (E, Kind_Event, Max_Events);
+   Data : constant Integer := C_Next_Argument;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Ev_Finished (I) then
+      return ESTALE;
+   end if;
+   for K in 1 .. Max_Sources loop
+      if not Src_On (K) then
+         Src_On (K) := True;
+         Src_Event (K) := I;
+         if Usec < 0 or Usec > 4_000_000_000_000_000 then
+            Src_Deadline (K) := -1;              -- never
+         else
+            Src_Deadline (K) := Now_Usec + Usec;
+         end if;
+         Src_Callback (K) := Integer (Callback);
+         Src_Data (K) := Data;
+         Put_Address (Ret, Handle (Kind_Source, K));
+         return 0;
+      end if;
+   end loop;
+   return ENOMEM;
+end Sd_Event_Add_Time_Relative;
+
+function Sd_Event_Exit (E : Address; Code : C_Int) return C_Int is
+   I : constant Integer := Slot (E, Kind_Event, Max_Events);
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Ev_Finished (I) then
+      return ESTALE;
+   end if;
+   Ev_Exiting (I) := True;
+   Ev_Code (I) := Integer (Code);
+   return 0;
+end Sd_Event_Exit;
+
+Poll_Cells : Socket_Cells;
+
+-- Wait for the next thing to happen in loop I, and call back for it.
+function Event_Run_Once (I : Integer) return C_Int is
+   Next, Now, Wait, Got, R : Integer;
+   Monitor : constant Address := Handle (Kind_Mon, I);
+   D : Address;
+begin
+   Next := -1;
+   for K in 1 .. Max_Sources loop
+      if Src_On (K) and then Src_Event (K) = I and then Src_Deadline (K) >= 0 then
+         if Next < 0 or else Src_Deadline (K) < Next then
+            Next := Src_Deadline (K);
+         end if;
+      end if;
+   end loop;
+   Now := Now_Usec;
+   if Next < 0 then
+      Wait := -1;
+   elsif Next <= Now then
+      Wait := 0;
+   else
+      Wait := (Next - Now + 999) / 1000;
+   end if;
+   -- struct pollfd: fd, events (POLLIN), revents
+   Poll_Cells (0) := M_Fd (I) + 16#1_0000_0000#;
+   Got := Unchecked_Syscall (7, Unchecked_Address (Poll_Cells), 1, Wait);
+   if Got < 0 and Got /= -4 then                          -- (EINTR: go round)
+      return C_Int (Got);
+   end if;
+   -- Timers that are due (each once)
+   Now := Now_Usec;
+   for K in 1 .. Max_Sources loop
+      if Src_On (K) and then Src_Event (K) = I and then Src_Deadline (K) >= 0
+        and then Src_Deadline (K) <= Now and then not Ev_Exiting (I)
+      then
+         Src_On (K) := False;
+         if Src_Callback (K) = 0 then
+            Ev_Exiting (I) := True;
+            Ev_Code (I) := From_C_Int (Src_Data (K));
+         else
+            R := Unchecked_C_Call (Address (Src_Callback (K)), Integer (Handle (Kind_Source, K)), Now,
+                                   Src_Data (K));
+         end if;
+      end if;
+   end loop;
+   -- Devices the monitor heard of
+   if Got > 0 then
+      loop
+         exit when Ev_Exiting (I);
+         D := Udev_Monitor_Receive_Device (Monitor);
+         exit when Is_Null (D);
+         if Ev_Callback (I) /= 0 then
+            R := Unchecked_C_Call (Address (Ev_Callback (I)), Integer (Monitor), Integer (D), Ev_Data (I));
+         end if;
+         D := Udev_Device_Unref (D);
+      end loop;
+   end if;
+   return 0;
+end Event_Run_Once;
+
+function Sd_Event_Loop (E : Address) return C_Int is
+   I : constant Integer := Slot (E, Kind_Event, Max_Events);
+   R : C_Int;
+begin
+   if I = 0 then
+      return EINVAL;
+   end if;
+   if Ev_Finished (I) then
+      return EBUSY;
+   end if;
+   while not Ev_Exiting (I) loop
+      R := Event_Run_Once (I);
+      if R < 0 then
+         return R;
+      end if;
+   end loop;
+   -- Done, for good (as sd-event: a finished loop doesn't run again)
+   Ev_Finished (I) := True;
+   for K in 1 .. Max_Sources loop
+      if Src_Event (K) = I then
+         Src_On (K) := False;
+      end if;
+   end loop;
+   return C_Int (Ev_Code (I));
+end Sd_Event_Loop;
+
+-- The hardware database (sd-hwdb), the same as libudev's.
+function Sd_Hwdb_New (Ret : Address) return C_Int is
+   H : constant Address := Udev_Hwdb_New (Address (0));
+begin
+   if Is_Null (H) then
+      return ENOENT;
+   end if;
+   Put_Address (Ret, H);
+   return 0;
+end Sd_Hwdb_New;
+
+function Sd_Hwdb_Unref (H : Address) return Address is
+begin
+   return Udev_Hwdb_Unref (H);
+end Sd_Hwdb_Unref;
+
+function Sd_Hwdb_Get (H : Address; Modalias, Key, Value : Address) return C_Int is
+   E : Integer;
+   K : constant Text := Arg (Key);
+begin
+   if Hwdb (H) = 0 or else Is_Null (Modalias) or else Is_Null (Key) then
+      return EINVAL;
+   end if;
+   E := Entry_Of (Udev_Hwdb_Get_Properties_List_Entry (H, Modalias, 0));
+   while E > 0 loop
+      if E_Name (E) = K then
+         Put_Address (Value, Kept (E_C_Value (E), E_Value (E)));
+         return 0;
+      end if;
+      E := E_Next (E);
+   end loop;
+   return ENOENT;
+end Sd_Hwdb_Get;
+
+-- Not here yet: D-Bus (sd-bus), event loops (sd-event), JSON (sd-json) --------------------------------------
+--
+-- Each says "not supported" (ENOSYS), gives back nothing, or does nothing.
+
+function Not_Supported return C_Int is
+begin
+   return ENOSYS;
+end Not_Supported;
+
+function Nothing return Address is
+begin
+   return Address (0);
+end Nothing;
+
+function False_Value return C_Int is
+begin
+   return 0;
+end False_Value;
+
+procedure Do_Nothing is
+begin
+   null;
+end Do_Nothing;
+
+-- sd_bus_error_free: an error with no name or message (all 24 bytes 0).
+procedure Sd_Bus_Error_Free (E : Address) is
+begin
+   Put_64 (E, 0);
+   if not Is_Null (E) then
+      Put_64 (E + 8, 0);
+      Put_64 (E + 16, 0);
+   end if;
+end Sd_Bus_Error_Free;
+
+-- What C programs see ---------------------------------------------------------------------------------------
+
+export Sd_Booted as "sd_booted" version "LIBSYSTEMD_209";
+export Sd_Notify as "sd_notify" version "LIBSYSTEMD_209";
+export Sd_Notifyf as "sd_notifyf" variadic version "LIBSYSTEMD_209";
+export Sd_Listen_Fds as "sd_listen_fds" version "LIBSYSTEMD_209";
+export Sd_Is_Socket as "sd_is_socket" version "LIBSYSTEMD_209";
+export Sd_Is_Socket_Unix as "sd_is_socket_unix" version "LIBSYSTEMD_209";
+export Sd_Is_Socket_Inet as "sd_is_socket_inet" version "LIBSYSTEMD_209";
+
+export Sd_Journal_Send as "sd_journal_send" version "LIBSYSTEMD_209";
+export Sd_Journal_Send_With_Location as "sd_journal_send_with_location" version "LIBSYSTEMD_209";
+export Sd_Journal_Sendv as "sd_journal_sendv" version "LIBSYSTEMD_209";
+export Sd_Journal_Print as "sd_journal_print" variadic version "LIBSYSTEMD_209";
+export Sd_Journal_Printv as "sd_journal_printv" version "LIBSYSTEMD_209";
+export Sd_Journal_Print_With_Location as "sd_journal_print_with_location" version "LIBSYSTEMD_209";
+export Sd_Journal_Printv_With_Location as "sd_journal_printv_with_location" version "LIBSYSTEMD_209";
+export Sd_Journal_Stream_Fd as "sd_journal_stream_fd" version "LIBSYSTEMD_209";
+export Sd_Journal_Open as "sd_journal_open" version "LIBSYSTEMD_209";
+export Sd_Journal_Open_Directory as "sd_journal_open_directory" version "LIBSYSTEMD_209";
+export Sd_Journal_Close as "sd_journal_close" version "LIBSYSTEMD_209";
+export Sd_Journal_Next as "sd_journal_next" version "LIBSYSTEMD_209";
+export Sd_Journal_Previous as "sd_journal_previous" version "LIBSYSTEMD_209";
+export Sd_Journal_Previous_Skip as "sd_journal_previous_skip" version "LIBSYSTEMD_209";
+export Sd_Journal_Seek_Head as "sd_journal_seek_head" version "LIBSYSTEMD_209";
+export Sd_Journal_Seek_Tail as "sd_journal_seek_tail" version "LIBSYSTEMD_209";
+export Sd_Journal_Get_Data as "sd_journal_get_data" version "LIBSYSTEMD_209";
+export Sd_Journal_Get_Realtime_Usec as "sd_journal_get_realtime_usec" version "LIBSYSTEMD_209";
+export Sd_Journal_Add_Match as "sd_journal_add_match" version "LIBSYSTEMD_209";
+export Sd_Journal_Flush_Matches as "sd_journal_flush_matches" version "LIBSYSTEMD_209";
+
+export Sd_Get_Sessions as "sd_get_sessions" version "LIBSYSTEMD_209";
+export Sd_Uid_Get_Sessions as "sd_uid_get_sessions" version "LIBSYSTEMD_209";
+export Sd_Uid_Get_Seats as "sd_uid_get_seats" version "LIBSYSTEMD_209";
+export Sd_Uid_Get_State as "sd_uid_get_state" version "LIBSYSTEMD_209";
+export Sd_Uid_Get_Display as "sd_uid_get_display" version "LIBSYSTEMD_213";
+export Sd_Uid_Get_Login_Time as "sd_uid_get_login_time" version "LIBSYSTEMD_254";
+export Sd_Session_Is_Active as "sd_session_is_active" version "LIBSYSTEMD_209";
+export Sd_Session_Get_Uid as "sd_session_get_uid" version "LIBSYSTEMD_209";
+export Sd_Session_Get_Class as "sd_session_get_class" version "LIBSYSTEMD_209";
+export Sd_Session_Get_Username as "sd_session_get_username" version "LIBSYSTEMD_254";
+export Sd_Session_Get_Tty as "sd_session_get_tty" version "LIBSYSTEMD_209";
+export Sd_Session_Get_Seat as "sd_session_get_seat" version "LIBSYSTEMD_209";
+export Sd_Session_Get_Remote_Host as "sd_session_get_remote_host" version "LIBSYSTEMD_209";
+export Sd_Session_Get_Leader as "sd_session_get_leader" version "LIBSYSTEMD_254";
+export Sd_Session_Get_Start_Time as "sd_session_get_start_time" version "LIBSYSTEMD_254";
+export Sd_Pid_Get_Session as "sd_pid_get_session" version "LIBSYSTEMD_209";
+export Sd_Pid_Get_Unit as "sd_pid_get_unit" version "LIBSYSTEMD_209";
+export Sd_Pid_Get_User_Unit as "sd_pid_get_user_unit" version "LIBSYSTEMD_209";
+export Sd_Pid_Get_Slice as "sd_pid_get_slice" version "LIBSYSTEMD_209";
+export Sd_Pid_Get_User_Slice as "sd_pid_get_user_slice" version "LIBSYSTEMD_220";
+export Sd_Pid_Get_Machine_Name as "sd_pid_get_machine_name" version "LIBSYSTEMD_209";
+export Sd_Pid_Get_Owner_Uid as "sd_pid_get_owner_uid" version "LIBSYSTEMD_209";
+export Sd_Pidfd_Get_Session as "sd_pidfd_get_session" version "LIBSYSTEMD_253";
+export Sd_Pidfd_Get_Owner_Uid as "sd_pidfd_get_owner_uid" version "LIBSYSTEMD_253";
+export Sd_Login_Monitor_New as "sd_login_monitor_new" version "LIBSYSTEMD_209";
+export Sd_Login_Monitor_Unref as "sd_login_monitor_unref" version "LIBSYSTEMD_209";
+export Sd_Login_Monitor_Get_Fd as "sd_login_monitor_get_fd" version "LIBSYSTEMD_209";
+export Sd_Login_Monitor_Flush as "sd_login_monitor_flush" version "LIBSYSTEMD_209";
+export Sd_Login_Monitor_Get_Events as "sd_login_monitor_get_events" version "LIBSYSTEMD_209";
+export Sd_Login_Monitor_Get_Timeout as "sd_login_monitor_get_timeout" version "LIBSYSTEMD_209";
+
+export Sd_Id128_To_String as "sd_id128_to_string" version "LIBSYSTEMD_209";
+export Sd_Id128_Get_Machine_App_Specific as "sd_id128_get_machine_app_specific" version "LIBSYSTEMD_233";
+
+export Sd_Device_New_From_Syspath as "sd_device_new_from_syspath" version "LIBSYSTEMD_240";
+export Sd_Device_New_From_Devname as "sd_device_new_from_devname" version "LIBSYSTEMD_251";
+export Sd_Device_Ref as "sd_device_ref" version "LIBSYSTEMD_240";
+export Sd_Device_Unref as "sd_device_unref" version "LIBSYSTEMD_240";
+export Sd_Device_Get_Devname as "sd_device_get_devname" version "LIBSYSTEMD_240";
+export Sd_Device_Get_Property_Value as "sd_device_get_property_value" version "LIBSYSTEMD_240";
+export Sd_Device_Get_Property_First as "sd_device_get_property_first" version "LIBSYSTEMD_240";
+export Sd_Device_Get_Property_Next as "sd_device_get_property_next" version "LIBSYSTEMD_240";
+export Sd_Device_Get_Is_Initialized as "sd_device_get_is_initialized" version "LIBSYSTEMD_240";
+export Sd_Device_Get_Action as "sd_device_get_action" version "LIBSYSTEMD_248";
+export Sd_Device_Open as "sd_device_open" version "LIBSYSTEMD_251";
+export Sd_Device_Enumerator_New as "sd_device_enumerator_new" version "LIBSYSTEMD_240";
+export Sd_Device_Enumerator_Unref as "sd_device_enumerator_unref" version "LIBSYSTEMD_240";
+export Sd_Device_Enumerator_Allow_Uninitialized as "sd_device_enumerator_allow_uninitialized" version "LIBSYSTEMD_240";
+export Sd_Device_Enumerator_Add_Match_Property as "sd_device_enumerator_add_match_property" version "LIBSYSTEMD_240";
+export Sd_Device_Enumerator_Get_Device_First as "sd_device_enumerator_get_device_first" version "LIBSYSTEMD_240";
+export Sd_Device_Monitor_New as "sd_device_monitor_new" version "LIBSYSTEMD_240";
+export Sd_Device_Monitor_Unref as "sd_device_monitor_unref" version "LIBSYSTEMD_240";
+export Sd_Device_Monitor_Filter_Add_Match_Subsystem_Devtype as "sd_device_monitor_filter_add_match_subsystem_devtype" version "LIBSYSTEMD_240";
+export Sd_Device_Monitor_Start as "sd_device_monitor_start" version "LIBSYSTEMD_240";
+export Sd_Device_Monitor_Get_Event as "sd_device_monitor_get_event" version "LIBSYSTEMD_240";
+export Sd_Hwdb_New as "sd_hwdb_new" version "LIBSYSTEMD_240";
+export Sd_Hwdb_Unref as "sd_hwdb_unref" version "LIBSYSTEMD_240";
+export Sd_Hwdb_Get as "sd_hwdb_get" version "LIBSYSTEMD_240";
+
+export Sd_Event_Loop as "sd_event_loop" version "LIBSYSTEMD_221";
+export Sd_Event_Exit as "sd_event_exit" version "LIBSYSTEMD_221";
+export Sd_Event_Add_Time_Relative as "sd_event_add_time_relative" variadic version "LIBSYSTEMD_247";
+
+export Not_Supported as "sd_json_parse" version "LIBSYSTEMD_257";
+export Nothing as "sd_json_variant_unref" version "LIBSYSTEMD_257";
+export Nothing as "sd_json_variant_string" version "LIBSYSTEMD_257";
+export False_Value as "sd_json_variant_is_string" version "LIBSYSTEMD_257";
+export False_Value as "sd_json_variant_is_array" version "LIBSYSTEMD_257";
+export False_Value as "sd_json_variant_elements" version "LIBSYSTEMD_257";
+export Nothing as "sd_json_variant_by_key" version "LIBSYSTEMD_257";
+export Nothing as "sd_json_variant_by_index" version "LIBSYSTEMD_257";
+
+export Sd_Bus_Default_System as "sd_bus_default_system" version "LIBSYSTEMD_221";
+export Sd_Bus_Default_User as "sd_bus_default_user" version "LIBSYSTEMD_221";
+export Sd_Bus_Open_System as "sd_bus_open_system" version "LIBSYSTEMD_221";
+export Sd_Bus_Ref as "sd_bus_ref" version "LIBSYSTEMD_221";
+export Sd_Bus_Open_User as "sd_bus_open_user" version "LIBSYSTEMD_221";
+export Sd_Bus_Unref as "sd_bus_unref" version "LIBSYSTEMD_221";
+export Sd_Bus_Close as "sd_bus_close" version "LIBSYSTEMD_221";
+export Sd_Bus_Flush as "sd_bus_flush" version "LIBSYSTEMD_221";
+export Sd_Bus_Process as "sd_bus_process" version "LIBSYSTEMD_221";
+export Sd_Bus_Wait as "sd_bus_wait" unlocked version "LIBSYSTEMD_221";
+export Sd_Bus_Get_Fd as "sd_bus_get_fd" version "LIBSYSTEMD_221";
+export Sd_Bus_Get_N_Queued_Read as "sd_bus_get_n_queued_read" version "LIBSYSTEMD_238";
+export Sd_Bus_Get_N_Queued_Write as "sd_bus_get_n_queued_write" version "LIBSYSTEMD_238";
+export Sd_Bus_Send as "sd_bus_send" version "LIBSYSTEMD_221";
+export Sd_Bus_Call_Method as "sd_bus_call_method" variadic version "LIBSYSTEMD_221";
+export Not_Supported as "sd_bus_call_method_async" version "LIBSYSTEMD_221";
+export Not_Supported as "sd_bus_get_property_trivial" version "LIBSYSTEMD_221";
+export Sd_Bus_Request_Name as "sd_bus_request_name" version "LIBSYSTEMD_221";
+export Not_Supported as "sd_bus_match_signal" version "LIBSYSTEMD_237";
+export Sd_Bus_Emit_Signal as "sd_bus_emit_signal" variadic version "LIBSYSTEMD_221";
+export Sd_Bus_Emit_Properties_Changed as "sd_bus_emit_properties_changed" variadic version "LIBSYSTEMD_221";
+export Sd_Bus_Add_Object_Vtable as "sd_bus_add_object_vtable" version "LIBSYSTEMD_221";
+export Sd_Bus_Add_Fallback_Vtable as "sd_bus_add_fallback_vtable" variadic version "LIBSYSTEMD_221";
+export Sd_Bus_Add_Node_Enumerator as "sd_bus_add_node_enumerator" version "LIBSYSTEMD_221";
+export Sd_Bus_Slot_Unref as "sd_bus_slot_unref" version "LIBSYSTEMD_221";
+export Sd_Bus_Reply_Method_Return as "sd_bus_reply_method_return" variadic version "LIBSYSTEMD_221";
+export Sd_Bus_Message_New_Method_Return as "sd_bus_message_new_method_return" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Unref as "sd_bus_message_unref" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Ref as "sd_bus_message_ref" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Read as "sd_bus_message_read" variadic version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Read_Basic as "sd_bus_message_read_basic" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Skip as "sd_bus_message_skip" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Append as "sd_bus_message_append" variadic version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Append_Basic as "sd_bus_message_append_basic" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Open_Container as "sd_bus_message_open_container" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Close_Container as "sd_bus_message_close_container" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Enter_Container as "sd_bus_message_enter_container" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Exit_Container as "sd_bus_message_exit_container" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Is_Method_Error as "sd_bus_message_is_method_error" version "LIBSYSTEMD_221";
+export Sd_Bus_Message_Get_Error as "sd_bus_message_get_error" version "LIBSYSTEMD_221";
+export Sd_Bus_Error_Setf as "sd_bus_error_setf" variadic version "LIBSYSTEMD_221";
+export 242 as "sd_bus_object_vtable_format" version "LIBSYSTEMD_243";
+export Sd_Bus_Error_Free as "sd_bus_error_free" version "LIBSYSTEMD_221";

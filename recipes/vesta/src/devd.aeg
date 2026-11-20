@@ -1,0 +1,2066 @@
+-- vesta-dev: Athenadria's device manager, in place of systemd-udevd.
+--
+-- The kernel announces every device it finds or loses (a "uevent"). For
+-- each one vesta-dev
+--
+--    * loads the driver it asks for (its MODALIAS, through modprobe);
+--    * gives its /dev node the group and mode /etc/vesta/devices.conf says;
+--    * names network devices the way udev did (eno1, wlp6s0, enp5s0f1u2);
+--    * works out what programs ask udev about it: what kind of input
+--      device it is (keyboard, mouse, touchpad, joystick), where it is
+--      plugged in (ID_PATH), its USB maker and model, a sound card being
+--      ready (SOUND_INITIALIZED), what a camera can do, a disk's file
+--      system (through blkid) and the links to it (/dev/disk/by-uuid,
+--      by-label, by-partuuid, /dev/mapper, /dev/VG/LV);
+--    * writes all that where udev's library reads it (/run/udev/data), so
+--      Xorg, libinput, PipeWire, lsblk and the rest find what they expect;
+--    * tells programs that listen for devices coming and going (the same
+--      messages udevd sent), so plugging in a mouse or headset works;
+--    * runs the commands devices.conf asks for (tlp when the power
+--      changes, say).
+--
+-- At start-up it asks the kernel to announce every device again
+-- ("coldplug"), loads all the drivers they want in one go, and when all
+-- is quiet writes /run/vesta/devices-settled.
+--
+--    vesta-dev [CONF]          run for ever (as a Vesta service)
+--    vesta-dev --settle [SECONDS]
+--                              wait until it has set up the devices there
+--                              were at start-up (30 s at most)
+with Net;
+
+Version : constant Text := "0.1";
+Settled_Path : constant Text := "/run/vesta/devices-settled";
+Data_Dir : constant Text := "/run/udev/data";
+Tags_Dir : constant Text := "/run/udev/tags";
+
+Nul : constant Character := Character (0);
+Dry : Boolean := False;               -- --describe: work it out, change nothing
+Lf  : constant Character := Character (10);
+
+procedure Say (Message : Text) is
+begin
+   Print ("vesta-dev: " & Message);
+   Flush;
+end Say;
+
+-- Small helpers --------------------------------------------------------------------
+
+function Trimmed (T : Text) return Text is
+   N : Natural := Length (T);
+begin
+   while N > 0 and then (T (N) = Lf or T (N) = ' ') loop
+      N := N - 1;
+   end loop;
+   if N = 0 then
+      return "";
+   end if;
+   return T (1 .. N);
+end Trimmed;
+
+function Attr (Path : Text) return Text is
+begin
+   return Trimmed (Net.Read_All (Path));
+end Attr;
+
+-- The part after the last '/'.
+function Base_Name (Path : Text) return Text is
+begin
+   for I in reverse 1 .. Length (Path) loop
+      if Path (I) = '/' then
+         return Path (I + 1 .. Length (Path));
+      end if;
+   end loop;
+   return Path;
+end Base_Name;
+
+-- Everything before the last '/'.
+function Dir_Name (Path : Text) return Text is
+begin
+   for I in reverse 1 .. Length (Path) loop
+      if Path (I) = '/' then
+         if I = 1 then
+            return "/";
+         end if;
+         return Path (1 .. I - 1);
+      end if;
+   end loop;
+   return ".";
+end Dir_Name;
+
+function Contains (T : Text; C : Character) return Boolean is
+begin
+   for I in 1 .. Length (T) loop
+      if T (I) = C then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Contains;
+
+function Starts_With (T, Prefix : Text) return Boolean is
+begin
+   return Length (T) >= Length (Prefix) and then T (1 .. Length (Prefix)) = Prefix;
+end Starts_With;
+
+function Number (T : Text) return Integer is
+   V : Integer := 0;
+begin
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '9';
+      V := V * 10 + Integer (T (I)) - 48;
+      exit when V > 1_000_000_000;
+   end loop;
+   return V;
+end Number;
+
+function Hex_Digit (C : Character) return Integer is
+begin
+   if C in '0' .. '9' then
+      return Integer (C) - 48;
+   elsif C in 'a' .. 'f' then
+      return Integer (C) - 87;
+   elsif C in 'A' .. 'F' then
+      return Integer (C) - 55;
+   end if;
+   return -1;
+end Hex_Digit;
+
+function Hex_Number (T : Text) return Integer is
+   V : Integer := 0;
+   D : Integer;
+begin
+   for I in 1 .. Length (T) loop
+      D := Hex_Digit (T (I));
+      exit when D < 0 or V > 16#FFF_FFFF#;
+      V := V * 16 + D;
+   end loop;
+   return V;
+end Hex_Number;
+
+-- Spaces and odd characters as '_', the way udev writes ID_MODEL.
+function Safe (T : Text) return Text is
+   R : Text := "";
+   C : Character;
+begin
+   for I in 1 .. Length (Trimmed (T)) loop
+      C := T (I);
+      if C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' then
+         R := R & C;
+      else
+         R := R & '_';
+      end if;
+   end loop;
+   return R;
+end Safe;
+
+-- For a link name: '/', ' ' and other bytes as \x2f, the way udev's
+-- *_ENC values are written.
+function Encoded (T : Text) return Text is
+   R : Text := "";
+   C : Character;
+   H : constant Text := "0123456789abcdef";
+begin
+   for I in 1 .. Length (T) loop
+      C := T (I);
+      if C in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' | '.' | '_' | '#' | '+' | ':' | '@' | '=' then
+         R := R & C;
+      else
+         R := R & "\x" & H (Integer (C) / 16 + 1) & H (Integer (C) mod 16 + 1);
+      end if;
+   end loop;
+   return R;
+end Encoded;
+
+-- Patterns like udev's: * any run, ? any one, [a-z0-9] one of these.
+-- A pattern starting with ! matches what the rest does not.
+function Glob (P : Text; Pi : Positive; S : Text; Si : Positive) return Boolean is
+   I : Positive := Pi;
+   J : Positive := Si;
+   K : Positive;
+   Hit, Negate : Boolean;
+   C : Character;
+begin
+   loop
+      if I > Length (P) then
+         return J > Length (S);
+      end if;
+      if P (I) = '*' then
+         for Rest in J .. Length (S) + 1 loop
+            if Glob (P, I + 1, S, Rest) then
+               return True;
+            end if;
+         end loop;
+         return False;
+      end if;
+      if J > Length (S) then
+         return False;
+      end if;
+      if P (I) = '?' then
+         I := I + 1;
+         J := J + 1;
+      elsif P (I) = '[' then
+         K := I + 1;
+         Hit := False;
+         Negate := K <= Length (P) and then P (K) = '!';
+         if Negate then
+            K := K + 1;
+         end if;
+         C := S (J);
+         while K <= Length (P) and then P (K) /= ']' loop
+            if K + 2 <= Length (P) and then P (K + 1) = '-' and then P (K + 2) /= ']' then
+               if C >= P (K) and C <= P (K + 2) then
+                  Hit := True;
+               end if;
+               K := K + 3;
+            else
+               if C = P (K) then
+                  Hit := True;
+               end if;
+               K := K + 1;
+            end if;
+         end loop;
+         if Hit = Negate then
+            return False;
+         end if;
+         I := K + 1;
+         J := J + 1;
+      else
+         if P (I) /= S (J) then
+            return False;
+         end if;
+         I := I + 1;
+         J := J + 1;
+      end if;
+   end loop;
+end Glob;
+
+function Matches (Pattern, Name : Text) return Boolean is
+begin
+   if Pattern = "*" then
+      return True;
+   end if;
+   if Length (Pattern) > 1 and then Pattern (1) = '!' then
+      return not Glob (Pattern, 2, Name, 1);
+   end if;
+   return Glob (Pattern, 1, Name, 1);
+end Matches;
+
+-- Running programs ----------------------------------------------------------------
+
+function Item (S : Text) return Text is
+begin
+   return S & Nul;
+end Item;
+
+Environment_List : constant Text := Item ("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+
+-- Run Path with Arguments (a list: each followed by Nul); wait; its exit
+-- code (or -1). With Capture, what it printed is kept in Captured.
+Captured : Text := "";
+
+type Pipe_Ends is array (0 .. 0) of Integer;
+Pipe_Cells : Pipe_Ends;
+type Out_Buffer is array (1 .. 4096) of U8;
+Out_Data : Out_Buffer;
+
+function Run (Path, Arguments : Text; Capture : Boolean) return Integer is
+   Pid, Got, Status, R : Integer;
+   Read_End, Write_End : Integer := -1;
+begin
+   Captured := "";
+   if Capture then
+      Pipe_Cells (0) := 0;
+      R := Unchecked_Syscall (293, Unchecked_Address (Pipe_Cells), Net.Close_On_Exec);   -- pipe2
+      if R < 0 then
+         return -1;
+      end if;
+      Read_End := Pipe_Cells (0) and 16#FFFF_FFFF#;
+      Write_End := Shift_Right (Pipe_Cells (0), 32) and 16#FFFF_FFFF#;
+   end if;
+   Pid := Fork;
+   if Pid = 0 then
+      if Capture then
+         R := Unchecked_Syscall (33, Write_End, 1);              -- dup2: its output
+      end if;
+      R := Execute (Path, Arguments, Environment_List);
+      Stop (127);
+   end if;
+   if Capture then
+      Net.Close (Write_End);
+      if Pid > 0 then
+         loop
+            Got := Read_Bytes (Read_End, Out_Data);
+            exit when Got <= 0;
+            for I in 1 .. Got loop
+               Captured := Captured & Character (Out_Data (I));
+            end loop;
+            exit when Length (Captured) > 100_000;
+         end loop;
+      end if;
+      Net.Close (Read_End);
+   end if;
+   if Pid < 0 then
+      return -1;
+   end if;
+   Net.Kernel_Cells (0) := 0;
+   loop
+      Got := Unchecked_Syscall (61, Pid, Net.Cells_At, 0, 0);    -- wait4 for it
+      exit when Got /= -4;
+   end loop;
+   Status := Net.Kernel_Cells (0) and 16#FFFF#;
+   if (Status and 127) /= 0 then
+      return -1;
+   end if;
+   return Shift_Right (Status, 8) and 255;
+end Run;
+
+function First_Of (A, B, C : Text) return Text is
+begin
+   if Is_Regular_File (A) then
+      return A;
+   elsif Is_Regular_File (B) then
+      return B;
+   end if;
+   return C;
+end First_Of;
+
+Modprobe : Text := "/sbin/modprobe";
+Blkid    : Text := "/sbin/blkid";
+
+-- The configuration -------------------------------------------------------------------
+
+type Rule is record
+   Kind    : Text;     -- node, attr, own, run
+   Subsystem : Text;
+   Pattern : Text;     -- the kernel's name for it (node: its /dev name)
+   Action  : Text;
+   Name    : Text;     -- attr/own: the attribute
+   Value   : Text;     -- attr: what to write; run: the command
+   Group   : Integer;  -- -1: leave it
+   Mode    : Integer;  -- -1: leave it
+end record;
+
+type Rule_List is array (1 .. 256) of Rule;
+Rules : Rule_List;
+Rule_Count : Natural := 0;
+
+-- The group database, read once.
+Groups_Text : Text := "";
+
+function Group_Id (Name : Text) return Integer is
+   L : Text;
+   Start : Positive := 1;
+begin
+   if Name = "-" or Name = "" then
+      return -1;
+   end if;
+   if Name (1) in '0' .. '9' then
+      return Number (Name);
+   end if;
+   for I in 1 .. Length (Groups_Text) loop
+      if Groups_Text (I) = Lf then
+         L := Groups_Text (Start .. I - 1);
+         Start := I + 1;
+         if Starts_With (L, Name & ":") then
+            -- name:x:GID:members
+            for K in Length (Name) + 2 .. Length (L) loop
+               if L (K) = ':' then
+                  return Number (L (K + 1 .. Length (L)));
+               end if;
+            end loop;
+         end if;
+      end if;
+   end loop;
+   Say ("no group called " & Name);
+   return -1;
+end Group_Id;
+
+function Octal (T : Text) return Integer is
+   V : Integer := 0;
+begin
+   if T = "-" or T = "" then
+      return -1;
+   end if;
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '7';
+      V := V * 8 + Integer (T (I)) - 48;
+   end loop;
+   return V;
+end Octal;
+
+-- Everything from word N to the end of the line.
+function Rest_From (L : Text; N : Positive) return Text is
+   K     : Natural := 0;
+   In_Word : Boolean := False;
+begin
+   for I in 1 .. Length (L) loop
+      if L (I) = ' ' or L (I) = Character (9) then
+         In_Word := False;
+      elsif not In_Word then
+         In_Word := True;
+         K := K + 1;
+         if K = N then
+            return L (I .. Length (L));
+         end if;
+      end if;
+   end loop;
+   return "";
+end Rest_From;
+
+procedure Read_Config (Path : Text) is
+   T : constant Text := Net.Read_All (Path);
+   L, K : Text;
+   R : Rule;
+begin
+   Groups_Text := Net.Read_All ("/etc/group");
+   if T = "" then
+      Say ("no " & Path & ": /dev nodes keep the kernel's modes");
+   end if;
+   for N in 1 .. Net.Lines_In (T) loop
+      L := Net.Line_Of (T, N);
+      K := Net.Word (L, 1);
+      R.Kind := K;
+      R.Subsystem := "";
+      R.Pattern := "";
+      R.Action := "";
+      R.Name := "";
+      R.Value := "";
+      R.Group := -1;
+      R.Mode := -1;
+      if K = "" or else K (1) = '#' then
+         null;
+      elsif Rule_Count = 256 then
+         Say (Path & ": more than 256 lines; the rest are left out");
+      elsif K = "node" and Net.Word (L, 4) /= "" then
+         -- node NAME GROUP MODE
+         R.Pattern := Net.Word (L, 2);
+         R.Group := Group_Id (Net.Word (L, 3));
+         R.Mode := Octal (Net.Word (L, 4));
+         Rule_Count := Rule_Count + 1;
+         Rules (Rule_Count) := R;
+      elsif K = "attr" and Net.Word (L, 5) /= "" then
+         -- attr SUBSYSTEM NAME ATTRIBUTE VALUE
+         R.Subsystem := Net.Word (L, 2);
+         R.Pattern := Net.Word (L, 3);
+         R.Name := Net.Word (L, 4);
+         R.Value := Rest_From (L, 5);
+         Rule_Count := Rule_Count + 1;
+         Rules (Rule_Count) := R;
+      elsif K = "own" and Net.Word (L, 6) /= "" then
+         -- own SUBSYSTEM NAME ATTRIBUTE GROUP MODE
+         R.Subsystem := Net.Word (L, 2);
+         R.Pattern := Net.Word (L, 3);
+         R.Name := Net.Word (L, 4);
+         R.Group := Group_Id (Net.Word (L, 5));
+         R.Mode := Octal (Net.Word (L, 6));
+         Rule_Count := Rule_Count + 1;
+         Rules (Rule_Count) := R;
+      elsif K = "run" and Net.Word (L, 5) /= "" then
+         -- run SUBSYSTEM ACTION NAME COMMAND
+         R.Subsystem := Net.Word (L, 2);
+         R.Action := Net.Word (L, 3);
+         R.Pattern := Net.Word (L, 4);
+         R.Value := Rest_From (L, 5);
+         Rule_Count := Rule_Count + 1;
+         Rules (Rule_Count) := R;
+      else
+         Say (Path & " line " & Image (N) & ": not understood: " & L);
+      end if;
+   end loop;
+end Read_Config;
+
+-- One event -------------------------------------------------------------------------
+
+type Text_List is array (1 .. 160) of Text;
+type Flag_List is array (1 .. 160) of Boolean;
+Keys, Values : Text_List;
+Mine : Flag_List;               -- worked out here (not from the kernel)
+Prop_Count : Natural := 0;
+
+type Link_List is array (1 .. 32) of Text;
+Links : Link_List;               -- under /dev
+Link_Count : Natural := 0;
+Tags : Link_List;
+Tag_Count : Natural := 0;
+
+function Get (Key : Text) return Text is
+begin
+   for I in 1 .. Prop_Count loop
+      if Keys (I) = Key then
+         return Values (I);
+      end if;
+   end loop;
+   return "";
+end Get;
+
+procedure Put_Prop (Key, Value : Text; Own : Boolean) is
+begin
+   for I in 1 .. Prop_Count loop
+      if Keys (I) = Key then
+         Values (I) := Value;
+         Mine (I) := Mine (I) or Own;
+         return;
+      end if;
+   end loop;
+   if Prop_Count < 160 then
+      Prop_Count := Prop_Count + 1;
+      Keys (Prop_Count) := Key;
+      Values (Prop_Count) := Value;
+      Mine (Prop_Count) := Own;
+   end if;
+end Put_Prop;
+
+procedure Set (Key, Value : Text) is
+begin
+   if Value /= "" then
+      Put_Prop (Key, Value, True);
+   end if;
+end Set;
+
+procedure Add_Link (L : Text) is
+begin
+   for I in 1 .. Link_Count loop
+      if Links (I) = L then
+         return;
+      end if;
+   end loop;
+   if Link_Count < 32 then
+      Link_Count := Link_Count + 1;
+      Links (Link_Count) := L;
+   end if;
+end Add_Link;
+
+procedure Add_Tag (T : Text) is
+begin
+   for I in 1 .. Tag_Count loop
+      if Tags (I) = T then
+         return;
+      end if;
+   end loop;
+   if Tag_Count < 32 then
+      Tag_Count := Tag_Count + 1;
+      Tags (Tag_Count) := T;
+   end if;
+end Add_Tag;
+
+-- The event's subject.
+Action, Dev_Path, Subsystem, Kernel_Name, Sys_Path : Text := "";
+
+-- What a sysfs directory is: the name of its subsystem ("pci", "usb", ...).
+function Subsystem_Of (Dir : Text) return Text is
+begin
+   return Base_Name (Read_Link (Dir & "/subsystem"));
+end Subsystem_Of;
+
+-- Where it is plugged in ----------------------------------------------------------------
+
+Bus_Found : Text := "";          -- usb, pci, platform, i8042 (nearest first)
+Usb_Device_Dir : Text := "";     -- the USB device (not interface) above it
+Usb_Interface_Dir : Text := "";
+Pci_Dir : Text := "";
+
+-- ID_PATH as udev's path_id builds it, for the common buses: the PCI
+-- device it hangs off (pci-0000:0a:00.3), the USB port and interface
+-- (usb-0:4:1.0), serio, platform and ACPI devices.
+function Path_Id (Start : Text) return Text is
+   Dir : Text := Start;
+   Name, Sub, Part : Text;
+   Path : Text := "";
+   Seen_Usb : Boolean := False;
+begin
+   Bus_Found := "";
+   Usb_Device_Dir := "";
+   Usb_Interface_Dir := "";
+   Pci_Dir := "";
+   while Length (Dir) > Length ("/sys/devices") loop
+      Name := Base_Name (Dir);
+      Sub := Subsystem_Of (Dir);
+      Part := "";
+      if Sub = "pci" then
+         Pci_Dir := Dir;
+         if Bus_Found = "" then
+            Bus_Found := "pci";
+         end if;
+         Part := "pci-" & Name;
+      elsif Sub = "usb" then
+         if Bus_Found = "" then
+            Bus_Found := "usb";
+         end if;
+         if Contains (Name, ':') then
+            if Usb_Interface_Dir = "" then
+               Usb_Interface_Dir := Dir;
+            end if;
+            if not Seen_Usb then
+               for I in 1 .. Length (Name) loop
+                  if Name (I) = '-' then
+                     Part := "usb-0:" & Name (I + 1 .. Length (Name));
+                     exit;
+                  end if;
+               end loop;
+               Seen_Usb := True;
+            end if;
+         elsif Usb_Device_Dir = "" then
+            Usb_Device_Dir := Dir;
+         end if;
+      elsif Sub = "serio" then
+         if Bus_Found = "" then
+            Bus_Found := "i8042";
+         end if;
+         Part := "serio-" & Image (Number (Name (6 .. Length (Name))));
+      elsif Sub = "platform" or Sub = "acpi" then
+         if Bus_Found = "" then
+            Bus_Found := "platform";
+         end if;
+         if Pci_Dir = "" then
+            Part := "platform-" & Name;
+         end if;
+      end if;
+      if Part /= "" then
+         if Path = "" then
+            Path := Part;
+         else
+            Path := Part & "-" & Path;
+         end if;
+      end if;
+      exit when Sub = "pci" or (Part /= "" and (Sub = "platform" or Sub = "acpi"));
+      Dir := Dir_Name (Dir);
+   end loop;
+   return Path;
+end Path_Id;
+
+function Path_Tag (P : Text) return Text is
+   R : Text := "";
+begin
+   for I in 1 .. Length (P) loop
+      if P (I) in 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-' then
+         R := R & P (I);
+      else
+         R := R & '_';
+      end if;
+   end loop;
+   return R;
+end Path_Tag;
+
+procedure Set_Path is
+   P : constant Text := Path_Id (Sys_Path);
+begin
+   if P /= "" then
+      Set ("ID_PATH", P);
+      Set ("ID_PATH_TAG", Path_Tag (P));
+   end if;
+end Set_Path;
+
+-- Every interface's class, subclass and protocol: ":030101:030000:".
+type Name_List is array (1 .. 32) of Text;
+
+function Interface_Classes (D : Text) return Text is
+   Names : constant Text := Directory_Names (D);
+   Start : Positive := 1;
+   N, T  : Text;
+   List  : Name_List;
+   Count : Natural := 0;
+   R     : Text := ":";
+   J     : Natural;
+begin
+   for I in 1 .. Length (Names) loop
+      if Names (I) = Nul then
+         N := Names (Start .. I - 1);
+         Start := I + 1;
+         if Contains (N, ':') and Count < 32 and Is_Regular_File (D & "/" & N & "/bInterfaceClass") then
+            -- kept in order of name (interface 1.0 before 1.1)
+            Count := Count + 1;
+            J := Count;
+            while J > 1 and then List (J - 1) > N loop
+               List (J) := List (J - 1);
+               J := J - 1;
+            end loop;
+            List (J) := N;
+         end if;
+      end if;
+   end loop;
+   for I in 1 .. Count loop
+      T := D & "/" & List (I);
+      R := R & Attr (T & "/bInterfaceClass") & Attr (T & "/bInterfaceSubClass")
+        & Attr (T & "/bInterfaceProtocol") & ":";
+   end loop;
+   if R = ":" then
+      return "";
+   end if;
+   return R;
+end Interface_Classes;
+
+-- ID_VENDOR, ID_MODEL, ID_SERIAL ... from the USB device above (after
+-- Path_Id has found it), as udev's usb_id gives them.
+procedure Set_Usb_Ids is
+   D : constant Text := Usb_Device_Dir;
+   Vendor, Model, Serial, Num : Text;
+begin
+   if D = "" then
+      return;
+   end if;
+   Vendor := Safe (Attr (D & "/manufacturer"));
+   Model := Safe (Attr (D & "/product"));
+   if Vendor = "" then
+      Vendor := Attr (D & "/idVendor");
+   end if;
+   if Model = "" then
+      Model := Attr (D & "/idProduct");
+   end if;
+   Set ("ID_BUS", "usb");
+   Set ("ID_VENDOR", Vendor);
+   Set ("ID_VENDOR_ENC", Encoded (Trimmed (Attr (D & "/manufacturer"))));
+   Set ("ID_VENDOR_ID", Attr (D & "/idVendor"));
+   Set ("ID_MODEL", Model);
+   Set ("ID_MODEL_ENC", Encoded (Trimmed (Attr (D & "/product"))));
+   Set ("ID_MODEL_ID", Attr (D & "/idProduct"));
+   Set ("ID_REVISION", Attr (D & "/bcdDevice"));
+   Serial := Safe (Attr (D & "/serial"));
+   if Serial /= "" then
+      Set ("ID_SERIAL", Vendor & "_" & Model & "_" & Serial);
+      Set ("ID_SERIAL_SHORT", Serial);
+   else
+      Set ("ID_SERIAL", Vendor & "_" & Model);
+   end if;
+   if Usb_Interface_Dir /= "" then
+      Num := Attr (Usb_Interface_Dir & "/bInterfaceNumber");
+      Set ("ID_USB_INTERFACE_NUM", Num);
+      Set ("ID_USB_DRIVER", Base_Name (Read_Link (Usb_Interface_Dir & "/driver")));
+   end if;
+   Set ("ID_USB_INTERFACES", Interface_Classes (D));
+end Set_Usb_Ids;
+
+-- Input devices ---------------------------------------------------------------------------
+--
+-- What kind of device it is, from the event types, keys, axes and
+-- properties it says it has (the bitmaps in .../inputN/capabilities):
+-- the same tests as udev's input_id.
+
+Bits : Text := "";     -- one capabilities file
+
+-- Is bit N set in a bitmap like "1000000 0 3803078f800d001 feffffdfffefffff"?
+-- (64-bit words, the last word holds bits 0..63.)
+function Has_Bit (Map : Text; N : Natural) return Boolean is
+   Word_Index : constant Natural := N / 64;     -- counted from the right
+   Bit : constant Natural := N mod 64;
+   K : Natural := 0;
+   Stop_At, Start_At : Natural;
+   W : Text;
+   Digit, Spot : Integer;
+begin
+   Stop_At := Length (Map);
+   loop
+      exit when Stop_At = 0;
+      Start_At := Stop_At;
+      while Start_At > 1 and then Map (Start_At - 1) /= ' ' loop
+         Start_At := Start_At - 1;
+      end loop;
+      if K = Word_Index then
+         W := Map (Start_At .. Stop_At);
+         -- bit B lives in hex digit B/4 counted from the right
+         Spot := Length (W) - Bit / 4;
+         if Spot < 1 then
+            return False;
+         end if;
+         Digit := Hex_Digit (W (Spot));
+         return Digit >= 0 and then (Shift_Right (Digit, Bit mod 4) and 1) = 1;
+      end if;
+      K := K + 1;
+      if Start_At <= 2 then
+         return False;
+      end if;
+      Stop_At := Start_At - 2;
+   end loop;
+   return False;
+end Has_Bit;
+
+function Any_Bit (Map : Text; First, Last : Natural) return Boolean is
+begin
+   for B in First .. Last loop
+      if Has_Bit (Map, B) then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Any_Bit;
+
+Is_Keyboard, Is_Mouse, Is_Joystick, Is_Touchpad : Boolean := False;
+
+procedure Classify_Input (Input_Dir : Text) is
+   Ev   : constant Text := Attr (Input_Dir & "/capabilities/ev");
+   Key  : constant Text := Attr (Input_Dir & "/capabilities/key");
+   Rel  : constant Text := Attr (Input_Dir & "/capabilities/rel");
+   Abs_Axes : constant Text := Attr (Input_Dir & "/capabilities/abs");
+   Prop : constant Text := Attr (Input_Dir & "/properties");
+   Has_Keys, Has_Rel, Has_Abs : Boolean;
+   Has_Xy_Abs, Has_Xy_Rel : Boolean;
+   Finger, Pen, Stylus, Touch, Mouse_Button, Joystick_Buttons : Boolean;
+   Direct, Pointer : Boolean;
+   Full_Keyboard : Boolean := True;
+begin
+   Is_Keyboard := False;
+   Is_Mouse := False;
+   Is_Joystick := False;
+   Is_Touchpad := False;
+   Has_Keys := Has_Bit (Ev, 1);
+   Has_Rel := Has_Bit (Ev, 2);
+   Has_Abs := Has_Bit (Ev, 3);
+   Set ("ID_INPUT", "1");
+   Has_Xy_Abs := Has_Abs and then Has_Bit (Abs_Axes, 0) and then Has_Bit (Abs_Axes, 1);
+   Has_Xy_Rel := Has_Rel and then Has_Bit (Rel, 0) and then Has_Bit (Rel, 1);
+   Finger := Has_Bit (Key, 16#145#);                   -- BTN_TOOL_FINGER
+   Pen := Has_Bit (Key, 16#140#);                      -- BTN_TOOL_PEN
+   Stylus := Has_Bit (Key, 16#14B#);                   -- BTN_STYLUS
+   Touch := Has_Bit (Key, 16#14A#);                    -- BTN_TOUCH
+   Mouse_Button := Has_Bit (Key, 16#110#);             -- BTN_MOUSE (left)
+   Joystick_Buttons := Any_Bit (Key, 16#120#, 16#13F#) or Any_Bit (Key, 16#2C0#, 16#2E7#);
+   Pointer := Has_Bit (Prop, 0);                       -- INPUT_PROP_POINTER
+   Direct := Has_Bit (Prop, 1);                        -- INPUT_PROP_DIRECT
+   if Has_Bit (Prop, 6) then                           -- INPUT_PROP_ACCELEROMETER
+      Set ("ID_INPUT_ACCELEROMETER", "1");
+      return;
+   end if;
+   if Has_Bit (Prop, 5) then
+      Set ("ID_INPUT_POINTINGSTICK", "1");
+   end if;
+   if Has_Xy_Abs then
+      if Stylus or Pen then
+         Set ("ID_INPUT_TABLET", "1");
+      elsif Finger and not Direct then
+         Set ("ID_INPUT_TOUCHPAD", "1");
+         Is_Touchpad := True;
+      elsif Mouse_Button then
+         Set ("ID_INPUT_MOUSE", "1");             -- (virtual machines' pointers)
+         Is_Mouse := True;
+      elsif Touch or Direct then
+         Set ("ID_INPUT_TOUCHSCREEN", "1");
+      elsif Joystick_Buttons or Has_Bit (Abs_Axes, 6) or Has_Bit (Abs_Axes, 7) then
+         Set ("ID_INPUT_JOYSTICK", "1");
+         Is_Joystick := True;
+      end if;
+   end if;
+   if Has_Xy_Rel and Mouse_Button then
+      Set ("ID_INPUT_MOUSE", "1");
+      Is_Mouse := True;
+   end if;
+   if not Has_Xy_Abs and Joystick_Buttons and not Is_Mouse then
+      Set ("ID_INPUT_JOYSTICK", "1");
+      Is_Joystick := True;
+   end if;
+   if Has_Keys then
+      -- Any key below BTN_MISC (or the KEY_OK.. range): it has keys. The
+      -- first 31 keys (Esc .. S) all there: a keyboard.
+      if Any_Bit (Key, 1, 16#FF#) or Any_Bit (Key, 16#160#, 16#2BF#) then
+         Set ("ID_INPUT_KEY", "1");
+      end if;
+      for B in 1 .. 31 loop
+         if not Has_Bit (Key, B) then
+            Full_Keyboard := False;
+            exit;
+         end if;
+      end loop;
+      if Full_Keyboard then
+         Set ("ID_INPUT_KEYBOARD", "1");
+         Is_Keyboard := True;
+      end if;
+   end if;
+   if Has_Bit (Ev, 5) then
+      Set ("ID_INPUT_SWITCH", "1");
+   end if;
+   if Pointer then
+      null;
+   end if;
+end Classify_Input;
+
+procedure Input_Device is
+   Input_Dir : Text := Sys_Path;
+   Kind, Suffix, Usb_Num : Text := "";
+   Is_Node : constant Boolean := Get ("DEVNAME") /= "";
+begin
+   if Is_Node then
+      Input_Dir := Dir_Name (Sys_Path);        -- event3's input device
+   end if;
+   if not Is_Regular_File (Input_Dir & "/capabilities/ev") then
+      return;
+   end if;
+   Classify_Input (Input_Dir);
+   Set_Path;
+   Set_Usb_Ids;
+   if Get ("ID_BUS") = "" then
+      Set ("ID_BUS", Bus_Found);
+   end if;
+   if Bus_Found = "usb" or Bus_Found = "" then
+      Set ("ID_INTEGRATION", "external");
+   else
+      Set ("ID_INTEGRATION", "internal");
+   end if;
+   -- 71-seat.rules: the input device itself belongs to the seat; of its
+   -- nodes only a joystick's is the logged-in user's (70-uaccess.rules)
+   if not Is_Node then
+      Add_Tag ("seat");
+      return;
+   end if;
+   if Get ("ID_INPUT_JOYSTICK") = "1" then
+      Add_Tag ("uaccess");
+      Add_Tag ("seat");
+   end if;
+   -- Keys or switches: vesta-power (as logind did) watches it for the
+   -- power key and the lid (70-power-switch.rules)
+   if Starts_With (Kernel_Name, "event")
+     and then (Get ("ID_INPUT_KEY") = "1" or Get ("ID_INPUT_SWITCH") = "1")
+   then
+      Add_Tag ("power-switch");
+   end if;
+   -- The links udev made: input/by-path/... and input/by-id/...
+   if Starts_With (Kernel_Name, "event") then
+      Kind := "event";
+   elsif Starts_With (Kernel_Name, "mouse") then
+      Kind := "mouse";
+   elsif Starts_With (Kernel_Name, "js") then
+      Kind := "joystick";
+   else
+      return;
+   end if;
+   if Kind = "event" then
+      if Is_Keyboard then
+         Suffix := "-kbd";
+      elsif Is_Mouse or Is_Touchpad then
+         Suffix := "-mouse";
+      elsif Is_Joystick then
+         Suffix := "-joystick";
+      end if;
+   end if;
+   if Get ("ID_PATH") /= "" then
+      Add_Link ("input/by-path/" & Get ("ID_PATH") & "-" & Kind & Suffix);
+   end if;
+   if Get ("ID_BUS") = "usb" and Get ("ID_SERIAL") /= "" then
+      Usb_Num := Get ("ID_USB_INTERFACE_NUM");
+      if Usb_Num /= "" and Usb_Num /= "00" then
+         Add_Link ("input/by-id/usb-" & Get ("ID_SERIAL") & "-" & Kind & "-if" & Usb_Num);
+      else
+         Add_Link ("input/by-id/usb-" & Get ("ID_SERIAL") & "-" & Kind & Suffix);
+      end if;
+   end if;
+end Input_Device;
+
+-- Sound, graphics, cameras -------------------------------------------------------------------
+
+-- "Tell the kernel to announce this device again, as changed."
+procedure Announce_Change (Dir : Text) is
+   Fd : constant Integer := Unchecked_Syscall (2, Unchecked_Address (Dir & "/uevent" & Nul) + 8, 1);
+   W  : constant Text := "change";
+begin
+   if Fd >= 0 and not Dry then
+      Unchecked_Syscall (1, Fd, Unchecked_Address (W) + 8, 6);
+      Net.Close (Fd);
+   end if;
+end Announce_Change;
+
+procedure Sound_Device is
+   P : constant Text := Path_Id (Sys_Path);
+begin
+   if Starts_With (Kernel_Name, "controlC") or Starts_With (Kernel_Name, "card") then
+      Set_Path;
+   end if;
+   if Starts_With (Kernel_Name, "controlC") then
+      Set ("ALSA_CARD_NUMBER", Kernel_Name (9 .. Length (Kernel_Name)));
+      if Get ("ID_PATH") /= "" then
+         Add_Link ("snd/by-path/" & Get ("ID_PATH"));
+      end if;
+      -- Its card is ready now: the card is announced again, and that
+      -- change carries SOUND_INITIALIZED (what PipeWire waits for).
+      if Action = "add" then
+         Announce_Change (Dir_Name (Sys_Path));
+      end if;
+   elsif Starts_With (Kernel_Name, "card") and Get ("DEVNAME") = "" then
+      if Action = "change" or Get ("SOUND_INITIALIZED") /= "" then
+         Set ("SOUND_INITIALIZED", "1");
+      end if;
+      if Usb_Device_Dir /= "" then
+         Set_Usb_Ids;
+         if Get ("ID_SERIAL") /= "" then
+            Set ("ID_ID", "usb-" & Get ("ID_SERIAL") & "-" & Get ("ID_USB_INTERFACE_NUM"));
+         end if;
+      elsif Pci_Dir /= "" then
+         Set ("ID_BUS", "pci");
+         Set ("ID_VENDOR_ID", Attr (Pci_Dir & "/vendor"));
+         Set ("ID_MODEL_ID", Attr (Pci_Dir & "/device"));
+      elsif Bus_Found = "platform" then
+         Set ("SOUND_FORM_FACTOR", "internal");
+      end if;
+      if Get ("ID_PATH") /= "" then
+         Set ("ID_FOR_SEAT", "sound-" & Get ("ID_PATH_TAG"));
+      end if;
+      Add_Tag ("seat");
+   end if;
+   if Get ("DEVNAME") /= "" then
+      Add_Tag ("uaccess");
+   end if;
+end Sound_Device;
+
+procedure Graphics_Device is
+begin
+   Set_Path;
+   if Get ("ID_PATH") /= "" and Get ("DEVNAME") /= "" then
+      if Starts_With (Kernel_Name, "card") then
+         Add_Link ("dri/by-path/" & Get ("ID_PATH") & "-card");
+         Set ("ID_FOR_SEAT", "drm-" & Get ("ID_PATH_TAG"));
+         Add_Tag ("seat");
+         Add_Tag ("uaccess");
+         Add_Tag ("master-of-seat");
+      elsif Starts_With (Kernel_Name, "renderD") then
+         Add_Link ("dri/by-path/" & Get ("ID_PATH") & "-render");
+      end if;
+   elsif Get ("ID_PATH") /= "" and Starts_With (Kernel_Name, "card") then
+      -- A connector (card1-DP-1): 71-seat.rules tags it too
+      Set ("ID_FOR_SEAT", "drm-" & Get ("ID_PATH_TAG"));
+      Add_Tag ("seat");
+      Add_Tag ("master-of-seat");
+   end if;
+end Graphics_Device;
+
+type Capability_Buffer is array (0 .. 15) of Integer;     -- struct v4l2_capability (104 bytes)
+Capability : Capability_Buffer;
+
+-- A camera: what it can do (VIDIOC_QUERYCAP), as v4l_id says it. PipeWire
+-- only offers cameras whose ID_V4L_CAPABILITIES says :capture:.
+procedure Video_Device is
+   Name : constant Text := "/dev/" & Get ("DEVNAME") & Nul;
+   Fd   : Integer;
+   R, Caps : Integer;
+   Card : Text := "";
+   B    : Integer;
+   Says : Text := ":";
+begin
+   Set_Path;
+   Set_Usb_Ids;
+   if Get ("DEVNAME") = "" then
+      return;
+   end if;
+   Fd := Unchecked_Syscall (2, Unchecked_Address (Name) + 8, 0 + 2048 + Net.Close_On_Exec);   -- O_NONBLOCK
+   if Fd < 0 then
+      return;
+   end if;
+   R := Unchecked_Syscall (16, Fd, 16#8068_5600#, Unchecked_Address (Capability));
+   Net.Close (Fd);
+   if R < 0 then
+      return;
+   end if;
+   for I in 16 .. 47 loop                               -- the card's name
+      B := Unchecked_Peek_8 (Unchecked_Address (Capability) + I);
+      exit when B = 0;
+      Card := Card & Character (B);
+   end loop;
+   Caps := Unchecked_Peek_8 (Unchecked_Address (Capability) + 84)
+     + Unchecked_Peek_8 (Unchecked_Address (Capability) + 85) * 256
+     + Unchecked_Peek_8 (Unchecked_Address (Capability) + 86) * 65_536
+     + Unchecked_Peek_8 (Unchecked_Address (Capability) + 87) * 16_777_216;
+   if (Caps and 16#8000_0000#) /= 0 then                -- V4L2_CAP_DEVICE_CAPS: use those
+      Caps := Unchecked_Peek_8 (Unchecked_Address (Capability) + 88)
+        + Unchecked_Peek_8 (Unchecked_Address (Capability) + 89) * 256
+        + Unchecked_Peek_8 (Unchecked_Address (Capability) + 90) * 65_536
+        + Unchecked_Peek_8 (Unchecked_Address (Capability) + 91) * 16_777_216;
+   end if;
+   Set ("ID_V4L_VERSION", "2");
+   Set ("ID_V4L_PRODUCT", Card);
+   if (Caps and (16#1# + 16#1000#)) /= 0 then
+      Says := Says & "capture:";
+   end if;
+   if (Caps and (16#2# + 16#2000#)) /= 0 then
+      Says := Says & "video_output:";
+   end if;
+   if (Caps and 16#4#) /= 0 then
+      Says := Says & "video_overlay:";
+   end if;
+   if (Caps and 16#10_0000#) /= 0 then
+      Says := Says & "audio:";
+   end if;
+   if (Caps and 16#1_0000#) /= 0 then
+      Says := Says & "tuner:";
+   end if;
+   if (Caps and 16#2_0000#) /= 0 then
+      Says := Says & "radio:";
+   end if;
+   Set ("ID_V4L_CAPABILITIES", Says);
+   if Get ("ID_PATH") /= "" then
+      Add_Link ("v4l/by-path/" & Get ("ID_PATH") & "-video-index" & Attr (Sys_Path & "/index"));
+   end if;
+   if Get ("ID_SERIAL") /= "" then
+      Add_Link ("v4l/by-id/usb-" & Get ("ID_SERIAL") & "-video-index" & Attr (Sys_Path & "/index"));
+   end if;
+   Add_Tag ("uaccess");
+end Video_Device;
+
+-- Disks -------------------------------------------------------------------------------------
+
+-- "athenadria-root" is volume group athenadria, volume root ("--" is a
+-- "-" in a name).
+function Lvm_Part (Name : Text; Want_Group : Boolean) return Text is
+   I : Positive := 1;
+   G : Text := "";
+   Second : Boolean := False;
+begin
+   while I <= Length (Name) loop
+      if Name (I) = '-' and I < Length (Name) and then Name (I + 1) = '-' then
+         G := G & '-';
+         I := I + 2;
+      elsif Name (I) = '-' and not Second then
+         if Want_Group then
+            return G;
+         end if;
+         G := "";
+         Second := True;
+         I := I + 1;
+      else
+         G := G & Name (I);
+         I := I + 1;
+      end if;
+   end loop;
+   if Second then
+      return G;
+   end if;
+   return "";
+end Lvm_Part;
+
+procedure Disk_Device is
+   Dev  : constant Text := "/dev/" & Get ("DEVNAME");
+   Line, Key, Value : Text;
+   Eq   : Natural;
+   Dm_Name, Dm_Uuid : Text;
+begin
+   if Get ("DEVNAME") = "" then
+      return;
+   end if;
+   Set_Path;
+   -- NVMe disks: which namespace too (pci-0000:09:00.0-nvme-1).
+   if Get ("ID_PATH") /= "" and Starts_With (Kernel_Name, "nvme") then
+      if Get ("DEVTYPE") = "partition" then
+         Set ("ID_PATH", Get ("ID_PATH") & "-nvme-" & Attr (Dir_Name (Sys_Path) & "/nsid"));
+      else
+         Set ("ID_PATH", Get ("ID_PATH") & "-nvme-" & Attr (Sys_Path & "/nsid"));
+      end if;
+      Set ("ID_PATH_TAG", Path_Tag (Get ("ID_PATH")));
+   end if;
+   if Starts_With (Kernel_Name, "dm-") then
+      Dm_Name := Attr (Sys_Path & "/dm/name");
+      Dm_Uuid := Attr (Sys_Path & "/dm/uuid");
+      Set ("DM_NAME", Dm_Name);
+      Set ("DM_UUID", Dm_Uuid);
+      if Dm_Name /= "" then
+         Add_Link ("mapper/" & Dm_Name);
+         Add_Link ("disk/by-id/dm-name-" & Dm_Name);
+      end if;
+      if Dm_Uuid /= "" then
+         Add_Link ("disk/by-id/dm-uuid-" & Dm_Uuid);
+      end if;
+      if Starts_With (Dm_Uuid, "LVM-") and Lvm_Part (Dm_Name, True) /= "" then
+         Set ("DM_VG_NAME", Lvm_Part (Dm_Name, True));
+         Set ("DM_LV_NAME", Lvm_Part (Dm_Name, False));
+         Add_Link (Lvm_Part (Dm_Name, True) & "/" & Lvm_Part (Dm_Name, False));
+      end if;
+   end if;
+   -- Empty loop devices and drives with nothing in them have nothing to read.
+   if Attr (Sys_Path & "/size") = "0" then
+      return;
+   end if;
+   if Run (Blkid, Item ("blkid") & Item ("-p") & Item ("-o") & Item ("udev") & Item (Dev), True) /= 0
+     and Captured = ""
+   then
+      return;
+   end if;
+   for N in 1 .. Net.Lines_In (Captured) loop
+      Line := Net.Line_Of (Captured, N);
+      Eq := 0;
+      for I in 1 .. Length (Line) loop
+         if Line (I) = '=' then
+            Eq := I;
+            exit;
+         end if;
+      end loop;
+      if Eq > 1 and Starts_With (Line, "ID_") then
+         Key := Line (1 .. Eq - 1);
+         Value := Line (Eq + 1 .. Length (Line));
+         Set (Key, Value);
+      end if;
+   end loop;
+   if Get ("ID_FS_UUID_ENC") /= "" then
+      Add_Link ("disk/by-uuid/" & Get ("ID_FS_UUID_ENC"));
+   end if;
+   if Get ("ID_FS_LABEL_ENC") /= "" then
+      Add_Link ("disk/by-label/" & Get ("ID_FS_LABEL_ENC"));
+   end if;
+   if Get ("ID_PART_ENTRY_UUID") /= "" then
+      Add_Link ("disk/by-partuuid/" & Get ("ID_PART_ENTRY_UUID"));
+   end if;
+   if Get ("ID_PART_ENTRY_NAME") /= "" then
+      Add_Link ("disk/by-partlabel/" & Encoded (Get ("ID_PART_ENTRY_NAME")));
+   end if;
+   if Get ("ID_PATH") /= "" then
+      if Get ("DEVTYPE") = "partition" then
+         Add_Link ("disk/by-path/" & Get ("ID_PATH") & "-part" & Get ("PARTN"));
+      else
+         Add_Link ("disk/by-path/" & Get ("ID_PATH"));
+      end if;
+   end if;
+end Disk_Device;
+
+-- Network devices: their names -------------------------------------------------------------
+--
+-- The kernel calls them eth0, wlan0; udev renamed them by where they are:
+-- onboard devices by the number the firmware gives them (eno1), others by
+-- PCI bus and slot (wlp6s0, enp5s0f1), USB ones by port too (enp0s20f0u2).
+
+type Link_Message is array (0 .. 63) of U8;
+
+function Rename_Link (Index : Integer; New_Name : Text) return Integer is
+   M : Net.Packet;
+   N : constant Natural := 32 + 4 + ((Length (New_Name) + 1 + 3) / 4) * 4;
+   Fd : constant Integer := Unchecked_Syscall (41, 16, 3 + Net.Close_On_Exec, 0);
+   Got : Integer;
+begin
+   if Fd < 0 then
+      return Fd;
+   end if;
+   Net.Clear (M);
+   M (0) := U8 (N);
+   M (4) := 16;                                -- RTM_NEWLINK
+   M (6) := 5;                                 -- NLM_F_REQUEST + NLM_F_ACK
+   M (8) := 1;
+   M (20) := U8 (Index and 255);
+   M (21) := U8 (Shift_Right (Index, 8) and 255);
+   M (32) := U8 (4 + Length (New_Name) + 1);   -- IFLA_IFNAME
+   M (34) := 3;
+   for I in 1 .. Length (New_Name) loop
+      M (35 + I) := U8 (Integer (New_Name (I)));
+   end loop;
+   Got := Unchecked_Syscall (44, Fd, Unchecked_Address (M), N, 0, 0, 0);
+   if Got < 0 then
+      Net.Close (Fd);
+      return Got;
+   end if;
+   if Net.Wait_Readable (Fd, 2000) then
+      Got := Unchecked_Syscall (45, Fd, Unchecked_Address (M), 2048, 0, 0, 0);
+      Net.Close (Fd);
+      if Got >= 20 and M (4) = 2 then
+         Got := Integer (M (16)) + Integer (M (17)) * 256 + Integer (M (18)) * 65_536
+           + Integer (M (19)) * 16_777_216;
+         if Got >= 16#8000_0000# then
+            Got := Got - 16#1_0000_0000#;
+         end if;
+         return Got;
+      end if;
+      return -5;
+   end if;
+   Net.Close (Fd);
+   return -110;
+end Rename_Link;
+
+function Dec_Of_Hex (T : Text) return Text is
+begin
+   return Image (Hex_Number (T));
+end Dec_Of_Hex;
+
+procedure Net_Device is
+   Iface    : constant Text := Get ("INTERFACE");
+   Prefix   : Text := "en";
+   Kind     : constant Text := Attr (Sys_Path & "/type");
+   Onboard, Path_Name, Name, Pci, Usb, Ports : Text := "";
+   Index_N, Port_N : Integer;
+   Functions : Natural := 0;
+   Names    : Text;
+   Start    : Positive := 1;
+   R        : Integer;
+begin
+   if Iface = "" or Kind /= "1" then           -- only Ethernet-like devices
+      return;
+   end if;
+   if Get ("DEVTYPE") = "wlan" then
+      Prefix := "wl";
+   elsif Get ("DEVTYPE") = "wwan" then
+      Prefix := "ww";
+   end if;
+   Set_Path;
+   Set ("ID_NET_DRIVER", Base_Name (Read_Link (Sys_Path & "/device/driver")));
+   if Pci_Dir = "" then
+      return;
+   end if;
+   Pci := Base_Name (Pci_Dir);                 -- DDDD:BB:SS.F
+   if Length (Pci) /= 12 then
+      return;
+   end if;
+   Port_N := Number (Attr (Sys_Path & "/dev_port"));
+   -- Onboard: the firmware's own number for it.
+   Index_N := Number (Attr (Pci_Dir & "/acpi_index"));
+   if Index_N = 0 then
+      Index_N := Number (Attr (Pci_Dir & "/index"));
+   end if;
+   if Index_N > 0 and Index_N <= 16_383 and Usb_Interface_Dir = "" then
+      Onboard := Prefix & "o" & Image (Index_N);
+      if Port_N > 0 then
+         Onboard := Onboard & "d" & Image (Port_N);
+      end if;
+      Set ("ID_NET_NAME_ONBOARD", Onboard);
+   end if;
+   -- By position: bus and slot, and the function if there are several.
+   Names := Directory_Names (Dir_Name (Pci_Dir));
+   for I in 1 .. Length (Names) loop
+      if Names (I) = Nul then
+         if Starts_With (Names (Start .. I - 1), Pci (1 .. 11)) then
+            Functions := Functions + 1;
+         end if;
+         Start := I + 1;
+      end if;
+   end loop;
+   Path_Name := Prefix;
+   if Hex_Number (Pci (1 .. 4)) > 0 then
+      Path_Name := Path_Name & "P" & Dec_Of_Hex (Pci (1 .. 4));
+   end if;
+   Path_Name := Path_Name & "p" & Dec_Of_Hex (Pci (6 .. 7)) & "s" & Dec_Of_Hex (Pci (9 .. 10));
+   if Hex_Number (Pci (12 .. 12)) > 0 or Functions > 1 then
+      Path_Name := Path_Name & "f" & Dec_Of_Hex (Pci (12 .. 12));
+   end if;
+   if Usb_Interface_Dir /= "" then
+      -- "1-2.3:1.0": ports 2.3, configuration 1, interface 0
+      Usb := Base_Name (Usb_Interface_Dir);
+      Ports := "";
+      for I in 1 .. Length (Usb) loop
+         if Usb (I) = '-' then
+            for K in I + 1 .. Length (Usb) loop
+               exit when Usb (K) = ':';
+               if Usb (K) = '.' then
+                  Ports := Ports & 'u';
+               else
+                  Ports := Ports & Usb (K);
+               end if;
+            end loop;
+            exit;
+         end if;
+      end loop;
+      Path_Name := Path_Name & "u" & Ports;
+      for I in 1 .. Length (Usb) loop
+         if Usb (I) = ':' then
+            if Usb (I + 1 .. I + 1) /= "1" then
+               Path_Name := Path_Name & "c" & Usb (I + 1 .. I + 1);
+            end if;
+            if Usb (Length (Usb)) /= '0' then
+               Path_Name := Path_Name & "i" & Usb (Length (Usb) .. Length (Usb));
+            end if;
+            exit;
+         end if;
+      end loop;
+   elsif Port_N > 0 then
+      Path_Name := Path_Name & "d" & Image (Port_N);
+   end if;
+   Set ("ID_NET_NAME_PATH", Path_Name);
+   Name := Onboard;
+   if Name = "" then
+      Name := Path_Name;
+   end if;
+   if Length (Name) > 15 then
+      return;
+   end if;
+   Set ("ID_NET_NAME", Name);
+   if Action = "add" and Name /= Iface and not Dry
+     and (Starts_With (Iface, "eth") or Starts_With (Iface, "wlan") or Starts_With (Iface, "usb"))
+   then
+      R := Rename_Link (Number (Get ("IFINDEX")), Name);
+      if R = 0 then
+         Say ("network device " & Iface & " is now " & Name);
+         Put_Prop ("INTERFACE", Name, False);
+         Dev_Path := Dir_Name (Dev_Path) & "/" & Name;
+         Put_Prop ("DEVPATH", Dev_Path, False);
+         Sys_Path := "/sys" & Dev_Path;
+         Kernel_Name := Name;
+      else
+         Say ("cannot rename " & Iface & " to " & Name & ": " & Error_Message (R));
+      end if;
+   end if;
+end Net_Device;
+
+-- The rules from devices.conf -------------------------------------------------------------
+
+procedure Chown (Path : Text; Group : Integer) is
+   P : constant Text := Path & Nul;
+begin
+   Unchecked_Syscall (94, Unchecked_Address (P) + 8, -1, Group);   -- lchown: the group only
+end Chown;
+
+-- Start a command and do not wait for it (it is collected later).
+procedure Spawn (Command : Text) is
+   Pid, R : Integer;
+begin
+   Pid := Fork;
+   if Pid = 0 then
+      R := Execute ("/bin/sh", Item ("sh") & Item ("-c") & Item (Command), Environment_List);
+      Stop (127);
+   end if;
+end Spawn;
+
+function Expand (Command : Text) return Text is
+   R : Text := "";
+   I : Positive := 1;
+begin
+   while I <= Length (Command) loop
+      if Command (I) = '%' and I < Length (Command) and then Command (I + 1) = 'k' then
+         R := R & Kernel_Name;
+         I := I + 2;
+      elsif Command (I) = '%' and I < Length (Command) and then Command (I + 1) = 'p' then
+         R := R & Dev_Path;
+         I := I + 2;
+      else
+         R := R & Command (I);
+         I := I + 1;
+      end if;
+   end loop;
+   return R;
+end Expand;
+
+procedure Apply_Rules is
+   Node : constant Text := Get ("DEVNAME");
+   R    : Rule;
+   E, Fd : Integer;
+   V    : Text;
+begin
+   for K in 1 .. Rule_Count loop
+      R := Rules (K);
+      if R.Kind = "node" then
+         if Node /= "" and Action = "add" and Matches (R.Pattern, Node) then
+            if R.Group >= 0 then
+               Chown ("/dev/" & Node, R.Group);
+            end if;
+            if R.Mode >= 0 then
+               E := Change_Mode ("/dev/" & Node, R.Mode);
+            end if;
+         end if;
+      elsif Matches (R.Subsystem, Subsystem) and Matches (R.Pattern, Kernel_Name) then
+         if R.Kind = "attr" and (Action = "add" or Action = "change") then
+            V := R.Value & Nul;
+            Fd := Unchecked_Syscall (2, Unchecked_Address (Sys_Path & "/" & R.Name & Nul) + 8, 1);
+            if Fd >= 0 then
+               Unchecked_Syscall (1, Fd, Unchecked_Address (V) + 8, Length (R.Value));
+               Net.Close (Fd);
+            end if;
+         elsif R.Kind = "own" and Action = "add" then
+            if R.Group >= 0 then
+               Chown (Sys_Path & "/" & R.Name, R.Group);
+            end if;
+            if R.Mode >= 0 then
+               E := Change_Mode (Sys_Path & "/" & R.Name, R.Mode);
+            end if;
+         elsif R.Kind = "run" and Matches (R.Action, Action) then
+            Spawn (Expand (R.Value));
+         end if;
+      end if;
+   end loop;
+end Apply_Rules;
+
+-- udev's database ------------------------------------------------------------------------
+
+function Device_Id return Text is
+begin
+   if Get ("MAJOR") /= "" and Get ("MINOR") /= "" then
+      if Subsystem = "block" then
+         return "b" & Get ("MAJOR") & ":" & Get ("MINOR");
+      end if;
+      return "c" & Get ("MAJOR") & ":" & Get ("MINOR");
+   elsif Subsystem = "net" and Get ("IFINDEX") /= "" then
+      return "n" & Get ("IFINDEX");
+   end if;
+   return "+" & Subsystem & ":" & Kernel_Name;
+end Device_Id;
+
+function Micros_Now return Integer is
+begin
+   Unchecked_Syscall (228, 1, Net.Cells_At);
+   return Net.Kernel_Cells (0) * 1_000_000 + Net.Kernel_Cells (1) / 1000;
+end Micros_Now;
+
+-- A link /dev/LINK to the node: relative, like udev's ("../../sda1").
+procedure Make_Device_Link (L : Text) is
+   Path   : constant Text := "/dev/" & L;
+   Target : Text := Get ("DEVNAME");
+   E      : Integer;
+   Dir    : Text := "/dev";
+begin
+   for I in 1 .. Length (L) loop
+      if L (I) = '/' then
+         Target := "../" & Target;
+         Dir := "/dev/" & L (1 .. I - 1);
+         E := Make_Directory (Dir, 8#755#);
+      end if;
+   end loop;
+   if Read_Link (Path) = Target then
+      return;
+   end if;
+   E := Remove_File (Path & ".vesta-new");
+   if Make_Link (Target, Path & ".vesta-new") = 0 then
+      E := Rename_File (Path & ".vesta-new", Path);
+   end if;
+end Make_Device_Link;
+
+-- A link that should go: only if it still points at this device's node.
+procedure Remove_Device_Link (L : Text; Node : Text) is
+   Path : constant Text := "/dev/" & L;
+   E    : Integer;
+begin
+   if Node /= "" and Base_Name (Read_Link (Path)) = Base_Name (Node) then
+      E := Remove_File (Path);
+   end if;
+end Remove_Device_Link;
+
+Old_Db : Text := "";
+
+function Db_Value (Prefix : Text) return Text is
+   L : Text;
+begin
+   for N in 1 .. Net.Lines_In (Old_Db) loop
+      L := Net.Line_Of (Old_Db, N);
+      if Starts_With (L, Prefix) then
+         return L (Length (Prefix) + 1 .. Length (L));
+      end if;
+   end loop;
+   return "";
+end Db_Value;
+
+procedure Save_Db (Id : Text) is
+   T     : Text := "";
+   L     : Text;
+   Keep  : Boolean;
+   Usec  : Text := Db_Value ("I:");
+   E     : Integer;
+begin
+   if Usec = "" then
+      Usec := Image (Micros_Now);
+   end if;
+   for I in 1 .. Link_Count loop
+      if Get ("DEVNAME") /= "" then
+         Make_Device_Link (Links (I));
+      end if;
+      T := T & "S:" & Links (I) & Lf;
+   end loop;
+   -- links it had that it no longer has
+   for N in 1 .. Net.Lines_In (Old_Db) loop
+      L := Net.Line_Of (Old_Db, N);
+      if Starts_With (L, "S:") then
+         Keep := False;
+         for I in 1 .. Link_Count loop
+            if Links (I) = L (3 .. Length (L)) then
+               Keep := True;
+            end if;
+         end loop;
+         if not Keep then
+            Remove_Device_Link (L (3 .. Length (L)), Get ("DEVNAME"));
+         end if;
+      end if;
+   end loop;
+   T := T & "I:" & Usec & Lf;
+   for I in 1 .. Prop_Count loop
+      if Mine (I) then
+         T := T & "E:" & Keys (I) & "=" & Values (I) & Lf;
+      end if;
+   end loop;
+   for I in 1 .. Tag_Count loop
+      T := T & "G:" & Tags (I) & Lf;
+   end loop;
+   for I in 1 .. Tag_Count loop
+      T := T & "Q:" & Tags (I) & Lf;
+      E := Make_Directory (Tags_Dir & "/" & Tags (I), 8#755#);
+      if not Is_Regular_File (Tags_Dir & "/" & Tags (I) & "/" & Id) then
+         if Net.Write_Whole (Tags_Dir & "/" & Tags (I) & "/" & Id, "", 8#644#) then
+            null;
+         end if;
+      end if;
+   end loop;
+   T := T & "V:1" & Lf;
+   if not Net.Write_Whole (Data_Dir & "/" & Id, T, 8#644#) then
+      Say ("cannot write " & Data_Dir & "/" & Id);
+   end if;
+   Put_Prop ("USEC_INITIALIZED", Usec, False);
+end Save_Db;
+
+procedure Forget (Id : Text) is
+   L : Text;
+   E : Integer;
+begin
+   for N in 1 .. Net.Lines_In (Old_Db) loop
+      L := Net.Line_Of (Old_Db, N);
+      if Starts_With (L, "S:") then
+         Remove_Device_Link (L (3 .. Length (L)), Get ("DEVNAME"));
+      elsif Starts_With (L, "G:") then
+         E := Remove_File (Tags_Dir & "/" & L (3 .. Length (L)) & "/" & Id);
+      elsif Starts_With (L, "E:") then
+         -- what it was known by goes out with the "remove" message
+         for I in 4 .. Length (L) loop
+            if L (I) = '=' then
+               Put_Prop (L (3 .. I - 1), L (I + 1 .. Length (L)), False);
+               exit;
+            end if;
+         end loop;
+      end if;
+   end loop;
+   E := Remove_File (Data_Dir & "/" & Id);
+end Forget;
+
+-- Telling listening programs (libudev's monitor) ----------------------------------------
+--
+-- The message udevd sends to netlink group 2: a 40-byte header ("libudev",
+-- a magic number, where the properties are, and hashes programs filter
+-- on in the kernel), then KEY=VALUE pairs, each ending in a 0 byte.
+
+-- 32-bit multiply, without overflowing 64 bits.
+function Mul_32 (A, B : Integer) return Integer is
+begin
+   return ((A and 16#FFFF#) * B + Shift_Left ((Shift_Right (A, 16) * B) and 16#FFFF#, 16))
+     and 16#FFFF_FFFF#;
+end Mul_32;
+
+-- MurmurHash2 (seed 0), as udev uses for its filters.
+function Murmur (T : Text) return Integer is
+   M : constant Integer := 16#5BD1_E995#;
+   N : Natural := Length (T);
+   H : Integer := N;
+   K : Integer;
+   I : Positive := 1;
+begin
+   while N >= 4 loop
+      K := Integer (T (I)) + Integer (T (I + 1)) * 256 + Integer (T (I + 2)) * 65_536
+        + Integer (T (I + 3)) * 16_777_216;
+      K := Mul_32 (K, M);
+      K := K xor Shift_Right (K, 24);
+      K := Mul_32 (K, M);
+      H := Mul_32 (H, M);
+      H := H xor K;
+      I := I + 4;
+      N := N - 4;
+   end loop;
+   if N = 3 then
+      H := H xor Shift_Left (Integer (T (I + 2)), 16);
+   end if;
+   if N >= 2 then
+      H := H xor Shift_Left (Integer (T (I + 1)), 8);
+   end if;
+   if N >= 1 then
+      H := H xor Integer (T (I));
+      H := Mul_32 (H, M);
+   end if;
+   H := H xor Shift_Right (H, 13);
+   H := Mul_32 (H, M);
+   H := H xor Shift_Right (H, 15);
+   return H;
+end Murmur;
+
+type Message_Buffer is array (0 .. 16_383) of U8;
+Out_Message : Message_Buffer;
+Uevent_Fd : Integer := -1;
+
+procedure Put_Be (At_Byte : Natural; V : Integer) is
+begin
+   Out_Message (At_Byte) := U8 (Shift_Right (V, 24) and 255);
+   Out_Message (At_Byte + 1) := U8 (Shift_Right (V, 16) and 255);
+   Out_Message (At_Byte + 2) := U8 (Shift_Right (V, 8) and 255);
+   Out_Message (At_Byte + 3) := U8 (V and 255);
+end Put_Be;
+
+procedure Put_Le (At_Byte : Natural; V : Integer) is
+begin
+   Out_Message (At_Byte) := U8 (V and 255);
+   Out_Message (At_Byte + 1) := U8 (Shift_Right (V, 8) and 255);
+   Out_Message (At_Byte + 2) := U8 (Shift_Right (V, 16) and 255);
+   Out_Message (At_Byte + 3) := U8 (Shift_Right (V, 24) and 255);
+end Put_Le;
+
+type Address_Cells is array (0 .. 1) of Integer;    -- struct sockaddr_nl (12 bytes)
+Group_Two : Address_Cells;
+
+procedure Tell_Listeners is
+   N    : Natural := 40;
+   Pair : Text;
+   Hi, Lo, H, B : Integer := 0;
+   Links_Text, Tags_Text : Text := "";
+begin
+   for I in 1 .. Link_Count loop
+      if Links_Text /= "" then
+         Links_Text := Links_Text & ' ';
+      end if;
+      Links_Text := Links_Text & "/dev/" & Links (I);
+   end loop;
+   if Links_Text /= "" then
+      Put_Prop ("DEVLINKS", Links_Text, False);
+   end if;
+   if Tag_Count > 0 then
+      Tags_Text := ":";
+      for I in 1 .. Tag_Count loop
+         Tags_Text := Tags_Text & Tags (I) & ":";
+         H := Murmur (Tags (I));
+         for Shift in 0 .. 3 loop
+            B := Shift_Right (H, Shift * 6) and 63;
+            if B >= 32 then
+               Hi := Hi or Shift_Left (1, B - 32);
+            else
+               Lo := Lo or Shift_Left (1, B);
+            end if;
+         end loop;
+      end loop;
+      Put_Prop ("TAGS", Tags_Text, False);
+      Put_Prop ("CURRENT_TAGS", Tags_Text, False);
+   end if;
+   for I in 0 .. 39 loop
+      Out_Message (I) := 0;
+   end loop;
+   Pair := "libudev";
+   for I in 1 .. 7 loop
+      Out_Message (I - 1) := U8 (Integer (Pair (I)));
+   end loop;
+   Put_Be (8, 16#FEED_CAFE#);
+   Put_Le (12, 40);                              -- header size
+   Put_Le (16, 40);                              -- where the properties start
+   Put_Be (24, Murmur (Subsystem));
+   if Get ("DEVTYPE") /= "" then
+      Put_Be (28, Murmur (Get ("DEVTYPE")));
+   end if;
+   Put_Be (32, Hi);
+   Put_Be (36, Lo);
+   for I in 1 .. Prop_Count loop
+      Pair := Keys (I) & "=" & Values (I);
+      exit when N + Length (Pair) + 1 > 16_384;
+      for K in 1 .. Length (Pair) loop
+         Out_Message (N + K - 1) := U8 (Integer (Pair (K)));
+      end loop;
+      Out_Message (N + Length (Pair)) := 0;
+      N := N + Length (Pair) + 1;
+   end loop;
+   Put_Le (20, N - 40);                          -- how many bytes of properties
+   Group_Two (0) := 16;                          -- AF_NETLINK, to no process ...
+   Group_Two (1) := 2;                           -- ... but group 2 (udev's)
+   Unchecked_Syscall (44, Uevent_Fd, Unchecked_Address (Out_Message), N, 0,
+                      Unchecked_Address (Group_Two), 12);
+end Tell_Listeners;
+
+-- One kernel event --------------------------------------------------------------------------
+
+Coldplugging : Boolean := False;
+Wanted_Modules : Text := "";          -- during coldplug: aliases to load, each + Nul
+Wanted_Count : Natural := 0;
+
+procedure Want_Module (Alias : Text) is
+   Look : constant Text := Nul & Alias & Nul;
+   Have : constant Text := Nul & Wanted_Modules;
+   N    : constant Natural := Length (Look);
+begin
+   for I in 1 .. Length (Have) - N + 1 loop
+      if Have (I) = Nul and then Have (I .. I + N - 1) = Look then
+         return;
+      end if;
+   end loop;
+   Wanted_Modules := Wanted_Modules & Alias & Nul;
+   Wanted_Count := Wanted_Count + 1;
+end Want_Module;
+
+type Event_Buffer is array (0 .. 16_383) of U8;
+In_Event : Event_Buffer;
+
+procedure Handle (Got : Natural) is
+   Field : Text := "";
+   First : Boolean := True;
+   Eq    : Natural;
+   Id    : Text;
+   E     : Integer;
+begin
+   Prop_Count := 0;
+   Link_Count := 0;
+   Tag_Count := 0;
+   if Got < 8 or else (In_Event (0) = 108 and In_Event (1) = 105 and In_Event (2) = 98) then
+      return;                                   -- "lib...": not from the kernel
+   end if;
+   for I in 0 .. Got - 1 loop
+      if In_Event (I) = 0 then
+         if First then
+            First := False;                     -- "add@/devices/..."
+         else
+            Eq := 0;
+            for K in 1 .. Length (Field) loop
+               if Field (K) = '=' then
+                  Eq := K;
+                  exit;
+               end if;
+            end loop;
+            if Eq > 1 then
+               Put_Prop (Field (1 .. Eq - 1), Field (Eq + 1 .. Length (Field)), False);
+            end if;
+         end if;
+         Field := "";
+      else
+         Field := Field & Character (In_Event (I));
+      end if;
+   end loop;
+   Action := Get ("ACTION");
+   Dev_Path := Get ("DEVPATH");
+   Subsystem := Get ("SUBSYSTEM");
+   if Action = "" or Dev_Path = "" then
+      return;
+   end if;
+   Kernel_Name := Base_Name (Dev_Path);
+   Sys_Path := "/sys" & Dev_Path;
+   Id := Device_Id;
+   Old_Db := Net.Read_All (Data_Dir & "/" & Id);
+   if Action = "remove" then
+      Forget (Id);
+      Tell_Listeners;
+      return;
+   end if;
+   if Action = "add" and Get ("MODALIAS") /= "" and not Dry then
+      if Coldplugging then
+         Want_Module (Get ("MODALIAS"));
+      else
+         E := Run (Modprobe, Item ("modprobe") & Item ("-b") & Item ("-q") & Item (Get ("MODALIAS")), False);
+      end if;
+   end if;
+   -- What it had before ("change" keeps it).
+   for N in 1 .. Net.Lines_In (Old_Db) loop
+      Field := Net.Line_Of (Old_Db, N);
+      if Starts_With (Field, "E:") then
+         for K in 4 .. Length (Field) loop
+            if Field (K) = '=' then
+               if Get (Field (3 .. K - 1)) = "" then
+                  Put_Prop (Field (3 .. K - 1), Field (K + 1 .. Length (Field)), True);
+               end if;
+               exit;
+            end if;
+         end loop;
+      end if;
+   end loop;
+   if Subsystem = "input" then
+      Input_Device;
+   elsif Subsystem = "sound" then
+      Sound_Device;
+   elsif Subsystem = "drm" then
+      Graphics_Device;
+   elsif Subsystem = "video4linux" then
+      Video_Device;
+   elsif Subsystem = "block" and (Action = "add" or Action = "change") then
+      Disk_Device;
+   elsif Subsystem = "net" then
+      Net_Device;
+      Id := Device_Id;
+   end if;
+   if Dry then
+      Print ("ID " & Id);
+      for I in 1 .. Link_Count loop
+         Print ("S:" & Links (I));
+      end loop;
+      for I in 1 .. Prop_Count loop
+         if Mine (I) then
+            Print ("E:" & Keys (I) & "=" & Values (I));
+         end if;
+      end loop;
+      for I in 1 .. Tag_Count loop
+         Print ("G:" & Tags (I));
+      end loop;
+      return;
+   end if;
+   Apply_Rules;
+   Save_Db (Id);
+   Tell_Listeners;
+end Handle;
+
+-- --describe: an "add" for the device at Path (under /sys), as if the
+-- kernel had sent it, worked out and printed, nothing changed.
+procedure Describe (Path : Text) is
+   U : constant Text := Net.Read_All (Path & "/uevent");
+   M : Text;
+   N : Natural := 0;
+   Line : Text;
+begin
+   Dry := True;
+   M := "add@" & Path (5 .. Length (Path)) & Nul & "ACTION=add" & Nul
+     & "DEVPATH=" & Path (5 .. Length (Path)) & Nul
+     & "SUBSYSTEM=" & Subsystem_Of (Path) & Nul;
+   for K in 1 .. Net.Lines_In (U) loop
+      Line := Net.Line_Of (U, K);
+      if Line /= "" then
+         M := M & Line & Nul;
+      end if;
+   end loop;
+   M := M & "SEQNUM=0" & Nul;
+   for I in 1 .. Length (M) loop
+      exit when I > 16_384;
+      In_Event (I - 1) := U8 (Integer (M (I)));
+      N := I;
+   end loop;
+   Handle (N);
+end Describe;
+
+-- Read and handle what has arrived; wait at most Milliseconds for the first.
+-- How many it handled.
+type Poll_Cell is array (0 .. 0) of Integer;
+Poll_Uevent : Poll_Cell;
+
+function Drain (Milliseconds : Integer) return Natural is
+   N, Got, R : Integer := 0;
+   Wait : Integer := Milliseconds;
+begin
+   loop
+      Poll_Uevent (0) := Uevent_Fd + Shift_Left (1, 32);
+      R := Unchecked_Syscall (7, Unchecked_Address (Poll_Uevent), 1, Wait);
+      exit when R <= 0;
+      Got := Unchecked_Syscall (45, Uevent_Fd, Unchecked_Address (In_Event), 16_384, 64, 0, 0);  -- MSG_DONTWAIT
+      exit when Got < 0 and Got /= -105;       -- (ENOBUFS: some were lost; go on)
+      if Got > 0 then
+         Handle (Got);
+         N := N + 1;
+      end if;
+      Wait := 0;
+   end loop;
+   return N;
+end Drain;
+
+procedure Reap is
+   R : Integer;
+begin
+   loop
+      R := Unchecked_Syscall (61, -1, 0, 1, 0);     -- WNOHANG
+      exit when R <= 0;
+   end loop;
+end Reap;
+
+-- Coldplug: every device in /sys/devices announced again --------------------------------------
+
+Triggered : Natural := 0;
+
+procedure Trigger (Uevent : Text) is
+   P  : constant Text := Uevent & Nul;
+   W  : constant Text := "add";
+   Fd : constant Integer := Unchecked_Syscall (2, Unchecked_Address (P) + 8, 1 + Net.Close_On_Exec);
+   N  : Natural;
+begin
+   if Fd >= 0 then
+      Unchecked_Syscall (1, Fd, Unchecked_Address (W) + 8, 3);
+      Net.Close (Fd);
+      Triggered := Triggered + 1;
+      N := Drain (0);
+   end if;
+end Trigger;
+
+procedure Walk (Dir : Text; Depth : Natural) is
+   Names : constant Text := Directory_Names (Dir);
+   Start : Positive := 1;
+   Name, P : Text;
+begin
+   if Depth > 24 then
+      return;
+   end if;
+   if Is_Regular_File (Dir & "/uevent") then
+      Trigger (Dir & "/uevent");
+   end if;
+   for I in 1 .. Length (Names) loop
+      if Names (I) = Nul then
+         Name := Names (Start .. I - 1);
+         Start := I + 1;
+         P := Dir & "/" & Name;
+         if Name /= "." and Name /= ".." and not Is_Link (P) and Is_Directory (P) then
+            Walk (P, Depth + 1);
+         end if;
+      end if;
+   end loop;
+end Walk;
+
+procedure Make_Run_Directories is
+   E : Integer;
+begin
+   E := Make_Directory ("/run/udev", 8#755#);
+   E := Make_Directory (Data_Dir, 8#755#);
+   E := Make_Directory (Tags_Dir, 8#755#);
+   E := Make_Directory ("/run/vesta", 8#755#);
+end Make_Run_Directories;
+
+type Socket_Cells is array (0 .. 1) of Integer;
+Kernel_Group : Socket_Cells;
+
+procedure Main is
+   Conf  : Text := "/etc/vesta/devices.conf";
+   N, E  : Integer;
+   Quiet : Integer;
+   Limit : Integer := 30;
+   Start_Time : Integer;
+begin
+   if Argument_Count >= 1 and then Argument (1) = "--version" then
+      Print ("vesta-dev " & Version);
+      return;
+   end if;
+   if Argument_Count >= 2 and then Argument (1) = "--describe" then
+      Read_Config ("/dev/null");
+      Blkid := First_Of ("/sbin/blkid", "/usr/sbin/blkid", "/usr/bin/blkid");
+      for I in 2 .. Argument_Count loop
+         Describe (Argument (I));
+      end loop;
+      return;
+   end if;
+   if Argument_Count >= 2 and then Argument (1) = "--hash" then
+      Print (Image (Murmur (Argument (2))));
+      return;
+   end if;
+   if Argument_Count >= 1 and then Argument (1) = "--settle" then
+      if Argument_Count >= 2 then
+         Limit := Number (Argument (2));
+      end if;
+      for I in 1 .. Limit * 10 loop
+         if Exists (Settled_Path) then
+            return;
+         end if;
+         Net.Sleep (100);
+      end loop;
+      Print_Error ("vesta-dev", ": ", "the devices did not settle in " & Image (Limit) & " s");
+      Set_Exit_Code (1);
+      return;
+   end if;
+   if Argument_Count >= 1 then
+      Conf := Argument (1);
+   end if;
+   Print ("vesta-dev " & Version & ": looking after the devices");
+   Read_Config (Conf);
+   Modprobe := First_Of ("/sbin/modprobe", "/usr/sbin/modprobe", "/usr/bin/modprobe");
+   Blkid := First_Of ("/sbin/blkid", "/usr/sbin/blkid", "/usr/bin/blkid");
+   Make_Run_Directories;
+   E := Remove_File (Settled_Path);
+   Uevent_Fd := Unchecked_Syscall (41, 16, 3 + Net.Close_On_Exec, 15);   -- NETLINK_KOBJECT_UEVENT
+   if Uevent_Fd < 0 then
+      Print_Error ("vesta-dev", ": ", "cannot hear the kernel: " & Error_Message (Uevent_Fd));
+      Stop (1);
+   end if;
+   E := Net.Set_Option (Uevent_Fd, 1, 33, 16 * 1024 * 1024);           -- SO_RCVBUFFORCE
+   Kernel_Group (0) := 16;
+   Kernel_Group (1) := 1;                                              -- the kernel's group
+   E := Unchecked_Syscall (49, Uevent_Fd, Unchecked_Address (Kernel_Group), 12);
+   if E /= 0 then
+      Print_Error ("vesta-dev", ": ", "cannot hear the kernel: " & Error_Message (E));
+      Stop (1);
+   end if;
+   -- Every device there already, announced again.
+   Start_Time := Net.Now;
+   Coldplugging := True;
+   Walk ("/sys/devices", 0);
+   N := Drain (100);
+   Coldplugging := False;
+   Say ("asked about " & Image (Triggered) & " devices; loading drivers for "
+        & Image (Wanted_Count) & " of what they need");
+   if Wanted_Count > 0 then
+      E := Run (Modprobe, Item ("modprobe") & Item ("-a") & Item ("-b") & Item ("-q") & Wanted_Modules, False);
+   end if;
+   -- Quiet for a second: everything that was there is set up.
+   Quiet := 0;
+   while Quiet < 10 and Net.Now - Start_Time < 60_000 loop
+      if Drain (100) = 0 then
+         Quiet := Quiet + 1;
+      else
+         Quiet := 0;
+      end if;
+   end loop;
+   if Net.Write_Whole (Settled_Path, "", 8#644#) then
+      null;
+   end if;
+   Say ("devices set up in " & Image ((Net.Now - Start_Time) / 1000) & " s");
+   loop
+      N := Drain (5000);
+      Reap;
+   end loop;
+end Main;

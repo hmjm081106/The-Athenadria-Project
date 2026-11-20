@@ -1,0 +1,496 @@
+-- vesta-early: the first program Athenadria runs, from the initramfs (the
+-- small file system the boot loader hands the kernel with it). Its one job
+-- is to find the real root file system, which may be locked (LUKS) and
+-- inside a volume group (LVM), mount it, and hand over to the real init -
+-- Vesta, or anything init= names. Under dracut, udevd and dracut's
+-- scripts did this.
+--
+-- It reads the kernel's command line, as dracut did:
+--
+--    root=UUID=... | LABEL=... | PARTUUID=... | /dev/...   the root
+--    rootflags=OPTIONS   rootfstype=TYPE   rw | ro
+--    rd.luks.uuid=UUID   unlock this (as /dev/mapper/luks-UUID); may repeat
+--    rd.lvm.vg=NAME      switch this volume group on; may repeat
+--    init=PATH           what to hand over to (default /sbin/init)
+--    rd.break            stop for a shell before handing over
+--    rd.timeout=SECONDS  how long to wait for a device (default 60)
+--
+-- vesta-dev runs while it works: it loads the drivers (the NVMe one is a
+-- module), makes /dev/disk/by-uuid and writes the device database, which
+-- moves on with /run to the real system. cryptsetup asks for the
+-- passphrase on the console; lvm switches the volume group on.
+--
+-- If something can't be found it says so and starts a shell; leaving the
+-- shell tries again.
+with Net;
+
+Version : constant Text := "0.1";
+Nul     : constant Character := Character (0);
+Lf      : constant Character := Character (10);
+
+procedure Say (Message : Text) is
+begin
+   Print ("vesta-early: " & Message);
+   Flush;
+end Say;
+
+function Item (S : Text) return Text is
+begin
+   return S & Nul;
+end Item;
+
+function Starts_With (T, Part : Text) return Boolean is
+begin
+   return Length (T) >= Length (Part) and then T (1 .. Length (Part)) = Part;
+end Starts_With;
+
+function After (T, Part : Text) return Text is
+begin
+   return T (Length (Part) + 1 .. Length (T));
+end After;
+
+function Mount (Source, Target, Kind, Options : Text; Flags : Integer) return Integer is
+   S : constant Text := Source & Nul;
+   T : constant Text := Target & Nul;
+   K : constant Text := Kind & Nul;
+   O : constant Text := Options & Nul;
+   R : Integer;
+begin
+   R := Make_Directory (Target, 8#755#);
+   return Unchecked_Syscall (165, Unchecked_Address (S) + 8, Unchecked_Address (T) + 8,
+                             Unchecked_Address (K) + 8, Flags, Unchecked_Address (O) + 8);
+end Mount;
+
+-- The command line ------------------------------------------------------------------------------------
+
+Root_Spec, Root_Flags, Root_Type, Init_Path : Text := "";
+Luks, Groups : Text := "";            -- lists: each followed by Nul
+Read_Only : Boolean := False;
+Break : Boolean := False;
+Timeout : Integer := 60;
+
+function To_Number (T : Text) return Integer is
+   N : Integer := 0;
+begin
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '9' or N > 100_000;
+      N := N * 10 + (Integer (T (I)) - 48);
+   end loop;
+   if N = 0 then
+      return 60;
+   end if;
+   return N;
+end To_Number;
+
+procedure Read_Command_Line is
+   Line : constant Text := Net.Read_All ("/proc/cmdline");
+   W : Text;
+   N : Positive := 1;
+begin
+   Init_Path := "/sbin/init";
+   loop
+      W := Net.Word (Line, N);
+      exit when W = "" or W = "--";
+      if Starts_With (W, "root=") then
+         Root_Spec := After (W, "root=");
+      elsif Starts_With (W, "rootflags=") then
+         Root_Flags := After (W, "rootflags=");
+      elsif Starts_With (W, "rootfstype=") then
+         Root_Type := After (W, "rootfstype=");
+      elsif W = "ro" then
+         Read_Only := True;
+      elsif W = "rw" then
+         Read_Only := False;
+      elsif Starts_With (W, "rd.luks.uuid=") then
+         W := After (W, "rd.luks.uuid=");
+         if Starts_With (W, "luks-") then
+            W := After (W, "luks-");
+         end if;
+         Luks := Luks & Item (W);
+      elsif Starts_With (W, "rd.lvm.vg=") then
+         Groups := Groups & Item (After (W, "rd.lvm.vg="));
+      elsif Starts_With (W, "init=") then
+         Init_Path := After (W, "init=");
+      elsif W = "rd.break" then
+         Break := True;
+      elsif Starts_With (W, "rd.timeout=") then
+         Timeout := To_Number (After (W, "rd.timeout="));
+      end if;
+      N := N + 1;
+   end loop;
+end Read_Command_Line;
+
+-- The device a root= (or similar) means.
+function Device_Of (Spec : Text) return Text is
+begin
+   if Starts_With (Spec, "UUID=") then
+      return "/dev/disk/by-uuid/" & After (Spec, "UUID=");
+   elsif Starts_With (Spec, "LABEL=") then
+      return "/dev/disk/by-label/" & After (Spec, "LABEL=");
+   elsif Starts_With (Spec, "PARTUUID=") then
+      return "/dev/disk/by-partuuid/" & After (Spec, "PARTUUID=");
+   end if;
+   return Spec;
+end Device_Of;
+
+-- Running programs ------------------------------------------------------------------------------------
+
+Environment_List : constant Text := Item ("PATH=/usr/sbin:/usr/bin:/sbin:/bin") & Item ("HOME=/")
+  & Item ("TERM=linux");
+
+function Start (Path, Arguments : Text) return Integer is
+   Pid, R : Integer;
+begin
+   Pid := Fork;
+   if Pid = 0 then
+      R := Execute (Path, Arguments, Environment_List);
+      Print ("vesta-early: cannot run " & Path & ": " & Error_Message (R));
+      Stop (127);
+   end if;
+   return Pid;
+end Start;
+
+function Wait_For_Child (Pid : Integer) return Integer is
+   Got : Integer;
+begin
+   loop
+      Net.Kernel_Cells (0) := 0;
+      Got := Unchecked_Syscall (61, Pid, Net.Cells_At, 0, 0);
+      exit when Got /= -4;
+   end loop;
+   if Got < 0 then
+      return -1;
+   end if;
+   return Exit_Code (Net.Kernel_Cells (0) and 16#FFFF#);
+end Wait_For_Child;
+
+-- Run it and wait: its exit code (-1 if it could not run or was killed).
+function Run (Path, Arguments : Text) return Integer is
+   Pid : constant Integer := Start (Path, Arguments);
+begin
+   if Pid < 0 then
+      return -1;
+   end if;
+   return Wait_For_Child (Pid);
+end Run;
+
+procedure Shell (Why : Text) is
+   R : Integer;
+   Sh : Text := "/bin/sh";
+begin
+   Say (Why);
+   Say ("starting a shell; leave it (exit) to carry on");
+   if Is_Regular_File ("/usr/local/bin/ash") then
+      Sh := "/usr/local/bin/ash";
+   end if;
+   R := Run (Sh, Item (Sh));
+end Shell;
+
+-- Wait (up to Timeout seconds) for Path to be there.
+function Appears (Path : Text) return Boolean is
+begin
+   for Tenth in 1 .. Timeout * 10 loop
+      if Exists (Path) then
+         return True;
+      end if;
+      if Tenth = 50 then
+         Say ("waiting for " & Path);
+      end if;
+      Net.Sleep (100);
+   end loop;
+   return Exists (Path);
+end Appears;
+
+-- The steps -----------------------------------------------------------------------------------------------
+
+Dev_Pid : Integer := -1;
+
+procedure Start_Devices is
+   R : Integer;
+begin
+   Dev_Pid := Start ("/sbin/vesta-dev", Item ("vesta-dev"));
+   R := Run ("/sbin/vesta-dev", Item ("vesta-dev") & Item ("--settle") & Item ("30"));
+end Start_Devices;
+
+-- Unlock every rd.luks.uuid; True when all are open.
+function Unlock return Boolean is
+   Start_At : Positive := 1;
+   U, Device, Name : Text;
+   R : Integer;
+begin
+   for I in 1 .. Length (Luks) loop
+      if Luks (I) = Nul then
+         U := Luks (Start_At .. I - 1);
+         Start_At := I + 1;
+         Name := "luks-" & U;
+         Device := "/dev/disk/by-uuid/" & U;
+         if not Exists ("/dev/mapper/" & Name) then
+            if not Appears (Device) then
+               Say ("the locked disk " & U & " is not there");
+               return False;
+            end if;
+            loop
+               R := Run ("/sbin/cryptsetup", Item ("cryptsetup") & Item ("open") & Item ("--tries")
+                         & Item ("1") & Item (Device) & Item (Name));
+               exit when R = 0;
+               if R /= 2 then                -- 2: the passphrase was wrong
+                  Say ("cryptsetup could not open " & U & " (" & Image (R) & ")");
+                  return False;
+               end if;
+               Say ("that was not the passphrase; try again");
+            end loop;
+         end if;
+      end if;
+   end loop;
+   return True;
+end Unlock;
+
+-- lvm without udev: it makes its own nodes and asks nobody to wait.
+Lvm_Config : constant Text := "devices { obtain_device_list_from_udev = 0 } "
+  & "activation { udev_sync = 0 udev_rules = 0 monitoring = 0 } global { use_lvmetad = 0 }";
+
+procedure Switch_On_Groups is
+   Start_At : Positive := 1;
+   R : Integer;
+begin
+   if not Is_Regular_File ("/sbin/lvm") then
+      return;
+   end if;
+   R := Make_Directory ("/run/lvm", 8#700#);
+   if Groups = "" then
+      if Luks /= "" then
+         R := Run ("/sbin/lvm", Item ("lvm") & Item ("vgchange") & Item ("--config") & Item (Lvm_Config)
+                   & Item ("-ay"));
+      end if;
+      return;
+   end if;
+   for I in 1 .. Length (Groups) loop
+      if Groups (I) = Nul then
+         R := Run ("/sbin/lvm", Item ("lvm") & Item ("vgchange") & Item ("--config") & Item (Lvm_Config)
+                   & Item ("-ay") & Item (Groups (Start_At .. I - 1)));
+         if R /= 0 then
+            Say ("lvm could not switch on " & Groups (Start_At .. I - 1));
+         end if;
+         Start_At := I + 1;
+      end if;
+   end loop;
+end Switch_On_Groups;
+
+type Pipe_Pair is array (0 .. 0) of Integer;
+P : Pipe_Pair;
+
+-- What kind of file system Device holds (blkid says).
+function Kind_Of (Device : Text) return Text is
+   Fd : Integer;
+   Pid : Integer;
+   R : Integer;
+   Answer : Text := "";
+   Buffer : Net.Packet;
+   Got : Integer;
+begin
+   if Root_Type /= "" then
+      return Root_Type;
+   end if;
+   P (0) := 0;
+   R := Unchecked_Syscall (293, Unchecked_Address (P), Net.Close_On_Exec);
+   if R < 0 then
+      return "";
+   end if;
+   Fd := Shift_Right (P (0), 32) and 16#FFFF_FFFF#;
+   Pid := Fork;
+   if Pid = 0 then
+      R := Unchecked_Syscall (33, Fd, 1);
+      R := Execute ("/sbin/blkid", Item ("blkid") & Item ("-o") & Item ("value") & Item ("-s")
+                    & Item ("TYPE") & Item (Device), Environment_List);
+      Stop (127);
+   end if;
+   Net.Close (Fd);
+   Fd := P (0) and 16#FFFF_FFFF#;
+   loop
+      Got := Unchecked_Syscall (0, Fd, Unchecked_Address (Buffer), 2048);
+      exit when Got <= 0;
+      for I in 0 .. Got - 1 loop
+         if Net.Get_8 (Buffer, I) > 32 then
+            Answer := Answer & Character (Net.Get_8 (Buffer, I));
+         end if;
+      end loop;
+   end loop;
+   Net.Close (Fd);
+   R := Wait_For_Child (Pid);
+   return Answer;
+end Kind_Of;
+
+-- The name to mount Device by: not the link (/dev/disk/by-uuid/...) but
+-- what it points at, and for device-mapper volumes their /dev/mapper name,
+-- as dracut did - tools that read /proc/mounts (grub-probe) expect it.
+function Real_Device (Device : Text) return Text is
+   Target : Text := Read_Link (Device);
+   Base : Text;
+   Cut : Natural := 0;
+   Name : Text;
+begin
+   if Target = "" then
+      return Device;
+   end if;
+   for I in 1 .. Length (Target) loop
+      if Target (I) = '/' then
+         Cut := I;
+      end if;
+   end loop;
+   Base := Target (Cut + 1 .. Length (Target));
+   if Starts_With (Base, "dm-") then
+      Name := Net.Line_Of (Net.Read_All ("/sys/block/" & Base & "/dm/name"), 1);
+      if Name /= "" and then Exists ("/dev/mapper/" & Name) then
+         return "/dev/mapper/" & Name;
+      end if;
+   end if;
+   if Exists ("/dev/" & Base) then
+      return "/dev/" & Base;
+   end if;
+   return Device;
+end Real_Device;
+
+-- Mount the root at /sysroot. True if it worked.
+function Mount_Root return Boolean is
+   Device : constant Text := Device_Of (Root_Spec);
+   Kind : Text;
+   Flags : Integer := 0;
+   R : Integer;
+begin
+   if Root_Spec = "" then
+      Say ("the kernel's command line has no root=");
+      return False;
+   end if;
+   if not Appears (Device) then
+      Say ("the root " & Root_Spec & " is not there");
+      return False;
+   end if;
+   Kind := Kind_Of (Device);
+   if Kind = "" then
+      Say ("cannot tell what file system " & Device & " holds");
+      return False;
+   end if;
+   if Read_Only then
+      Flags := 1;                               -- MS_RDONLY
+   end if;
+   R := Mount (Real_Device (Device), "/sysroot", Kind, Root_Flags, Flags);
+   if R < 0 then
+      Say ("cannot mount " & Real_Device (Device) & " (" & Kind & "): " & Error_Message (R));
+      return False;
+   end if;
+   Say ("mounted " & Real_Device (Device) & " (" & Kind & ") as the root");
+   return True;
+end Mount_Root;
+
+-- Handing over ---------------------------------------------------------------------------------------------
+
+-- Everything in the initramfs, given back (it lives in memory). Stays on
+-- the initramfs: never goes into a directory on another file system.
+Root_Device : Integer := 0;
+
+procedure Remove_Tree (Dir : Text) is
+   Names : constant Text := Directory_Names (Dir);
+   From : Positive := 1;
+   Name, P : Text;
+   Info : File_Info;
+   R : Integer;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Name /= "." and Name /= ".." then
+            if Dir = "/" then
+               P := "/" & Name;
+            else
+               P := Dir & "/" & Name;
+            end if;
+            if Get_File_Info (P, False, Info) = 0 and then Info.Device = Root_Device then
+               if Info.Kind = Directory_File then
+                  Remove_Tree (P);
+                  R := Remove_Directory (P);
+               else
+                  R := Remove_File (P);
+               end if;
+            end if;
+         end if;
+      end if;
+   end loop;
+end Remove_Tree;
+
+procedure Hand_Over is
+   Info : File_Info;
+   R : Integer;
+   Dot : constant Text := "." & Nul;
+   Slash : constant Text := "/" & Nul;
+   Sysroot : constant Text := "/sysroot" & Nul;
+   Target : constant Text := "/sysroot" & Init_Path;
+   Arguments : Text := Item (Init_Path);
+begin
+   if not Is_Regular_File (Target) and not Is_Link (Target) then
+      Shell ("the root has no " & Init_Path);
+   end if;
+   -- vesta-dev's work is done; the real system starts its own
+   if Dev_Pid > 0 then
+      R := Send_Signal (Dev_Pid, 15);
+      R := Wait_For_Child (Dev_Pid);
+   end if;
+   R := Get_File_Info ("/", False, Info);
+   Root_Device := Info.Device;
+   -- The kernel's file systems go with it (MS_MOVE)
+   R := Mount ("/dev", "/sysroot/dev", "", "", 8192);
+   R := Mount ("/proc", "/sysroot/proc", "", "", 8192);
+   R := Mount ("/sys", "/sysroot/sys", "", "", 8192);
+   R := Mount ("/run", "/sysroot/run", "", "", 8192);
+   R := Unchecked_Syscall (80, Unchecked_Address (Sysroot) + 8);    -- chdir
+   Remove_Tree ("/");
+   R := Unchecked_Syscall (165, Unchecked_Address (Dot) + 8, Unchecked_Address (Slash) + 8, 0, 8192, 0);
+   if R < 0 then
+      Say ("cannot move the root into place: " & Error_Message (R));
+   end if;
+   R := Unchecked_Syscall (161, Unchecked_Address (Dot) + 8);                -- chroot
+   R := Unchecked_Syscall (80, Unchecked_Address (Slash) + 8);
+   -- What the kernel gave us (after "--") is the real init's
+   for I in 1 .. Argument_Count loop
+      Arguments := Arguments & Item (Argument (I));
+   end loop;
+   Say ("handing over to " & Init_Path);
+   R := Execute (Init_Path, Arguments, Item ("HOME=/") & Item ("TERM=linux"));
+   Say ("cannot start " & Init_Path & ": " & Error_Message (R));
+   R := Execute ("/bin/sh", Item ("sh"), Item ("HOME=/") & Item ("TERM=linux"));
+   loop
+      Net.Sleep (60_000);
+   end loop;
+end Hand_Over;
+
+procedure Main is
+   R : Integer;
+begin
+   if Process_Id /= 1 then
+      if Argument_Count >= 1 and then Argument (1) = "--version" then
+         Print ("vesta-early " & Version);
+      else
+         Print_Error ("vesta-early", ": ", "the initramfs's init: it only runs as process 1");
+         Set_Exit_Code (2);
+      end if;
+      return;
+   end if;
+   R := Mount ("proc", "/proc", "proc", "", 2 + 4 + 8);
+   R := Mount ("sysfs", "/sys", "sysfs", "", 2 + 4 + 8);
+   R := Mount ("devtmpfs", "/dev", "devtmpfs", "mode=0755", 2);
+   R := Mount ("tmpfs", "/run", "tmpfs", "mode=0755", 2 + 4);
+   Say ("Vesta-early " & Version & ": finding the root file system");
+   Read_Command_Line;
+   Start_Devices;
+   loop
+      if Unlock then
+         Switch_On_Groups;
+         exit when Mount_Root;
+      end if;
+      Shell ("the root file system could not be mounted");
+   end loop;
+   if Break then
+      Shell ("rd.break: stopped before handing over (the root is at /sysroot)");
+   end if;
+   Hand_Over;
+end Main;

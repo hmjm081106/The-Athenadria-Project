@@ -1,0 +1,286 @@
+-- vesta-time: keeps Athenadria's clock right, in place of
+-- systemd-timesyncd. It asks a time server (SNTP, RFC 4330) what the time
+-- is, a few times, believes the answer that came back fastest, and moves
+-- the clock: gently (the kernel slews it) when it is less than half a
+-- second out, in one step when it is more. Then it waits about half an
+-- hour and asks again; while the network is not there it tries every
+-- 30 seconds, then less often.
+--
+-- At start-up, before the network is up, it moves the clock forward to
+-- the last time it was set if the clock is behind that (a machine with
+-- a flat clock battery otherwise starts in 1970).
+--
+-- /etc/vesta/time.conf, if it is there, names the servers to ask, one
+-- "server NAME" line each; without it, pool.ntp.org.
+--
+--    vesta-time                 run for ever (as a Vesta service)
+--    vesta-time --once          set the clock once; exit 1 if it could not
+--    vesta-time --query [NAME]  only say how far out the clock is
+with Net;
+
+Version     : constant Text := "0.1";
+Config_Path : constant Text := "/etc/vesta/time.conf";
+Stamp_Path  : constant Text := "/var/lib/vesta/clock";
+
+-- Seconds from 1900 (where NTP counts from) to 1970.
+Era_Gap : constant Integer := 2_208_988_800;
+
+type Timex is array (0 .. 31) of Integer;     -- struct timex is 208 bytes
+Tx : Timex;
+
+-- The clock, in microseconds since 1970.
+function Clock_Now return Integer is
+begin
+   Unchecked_Syscall (228, 0, Net.Cells_At);
+   return Net.Kernel_Cells (0) * 1_000_000 + Net.Kernel_Cells (1) / 1000;
+end Clock_Now;
+
+function Set_Clock (Micros : Integer) return Integer is
+begin
+   Net.Kernel_Cells (0) := Micros / 1_000_000;
+   Net.Kernel_Cells (1) := (Micros mod 1_000_000) * 1000;
+   return Unchecked_Syscall (227, 0, Net.Cells_At);
+end Set_Clock;
+
+function Adjust (Modes, Offset, Max_Error, Status : Integer) return Integer is
+begin
+   for I in 0 .. 31 loop
+      Tx (I) := 0;
+   end loop;
+   Tx (0) := Modes;
+   Tx (1) := Offset;
+   Tx (3) := Max_Error;
+   Tx (4) := Max_Error;
+   Tx (5) := Status;
+   return Unchecked_Syscall (159, Unchecked_Address (Tx));
+end Adjust;
+
+-- How far out a number of microseconds is, in words: "+0.012345 s".
+function Seconds_Image (Micros : Integer) return Text is
+   A : Integer := Micros;
+   S : Text := "+";
+   F : Text;
+begin
+   if A < 0 then
+      A := 0 - A;
+      S := "-";
+   end if;
+   F := Image (A mod 1_000_000 + 1_000_000);
+   return S & Image (A / 1_000_000) & '.' & F (2 .. 7) & " s";
+end Seconds_Image;
+
+-- NTP time (seconds since 1900, and 1/2**32 parts of one) at P (At_Byte)
+-- as microseconds since 1970.
+function Ntp_Micros (P : Net.Packet; At_Byte : Natural) return Integer is
+   Secs : Integer := Net.Get_32 (P, At_Byte);
+   Frac : constant Integer := Net.Get_32 (P, At_Byte + 4);
+begin
+   if Secs < 16#8000_0000# then           -- after 2036 NTP's count starts again
+      Secs := Secs + 16#1_0000_0000#;
+   end if;
+   return (Secs - Era_Gap) * 1_000_000 + Shift_Right (Frac * 1_000_000, 32);
+end Ntp_Micros;
+
+-- One question to Server. Sets Offset and Delay (microseconds) and gives
+-- back True, or False if no good answer came.
+Offset, Delay_Taken : Integer := 0;
+
+function Sample (Server : Integer) return Boolean is
+   Fd   : constant Integer := Net.Udp_Socket;
+   P    : Net.Packet;
+   T1, T2, T3, T4 : Integer;
+   Sent_Secs, Sent_Frac : Integer;
+   Got  : Integer;
+begin
+   if Fd < 0 then
+      return False;
+   end if;
+   Net.Clear (P);
+   Net.Put_8 (P, 0, 16#23#);              -- no warning, version 4, a client
+   T1 := Clock_Now;
+   Sent_Secs := T1 / 1_000_000 + Era_Gap;
+   Sent_Frac := Shift_Left (T1 mod 1_000_000, 32) / 1_000_000;
+   Net.Put_32 (P, 40, Sent_Secs);         -- it sends this back as "origin"
+   Net.Put_32 (P, 44, Sent_Frac);
+   if Net.Send_To (Fd, P, 48, Server, 123) /= 48 then
+      Net.Close (Fd);
+      return False;
+   end if;
+   while Net.Wait_Readable (Fd, 3000) loop
+      Got := Net.Receive (Fd, P);
+      T4 := Clock_Now;
+      if Got >= 48 and Net.Last_Sender = Server
+        and (Net.Get_8 (P, 0) and 7) = 4                  -- a server's answer
+        and Net.Get_8 (P, 1) in 1 .. 15                   -- that knows the time
+        and (Net.Get_8 (P, 0) and 16#C0#) /= 16#C0#       -- and is in step
+        and Net.Get_32 (P, 24) = Sent_Secs and Net.Get_32 (P, 28) = Sent_Frac
+      then
+         T2 := Ntp_Micros (P, 32);
+         T3 := Ntp_Micros (P, 40);
+         Offset := ((T2 - T1) + (T3 - T4)) / 2;
+         Delay_Taken := (T4 - T1) - (T3 - T2);
+         Net.Close (Fd);
+         return Delay_Taken >= 0;
+      end if;
+      exit when T4 - T1 > 3_000_000;
+   end loop;
+   Net.Close (Fd);
+   return False;
+end Sample;
+
+-- The servers to ask, each followed by a space.
+Only_Server : Text := "";
+
+function Servers return Text is
+   T : constant Text := Net.Read_All (Config_Path);
+   L : Text;
+   S : Text := "";
+begin
+   if Only_Server /= "" then
+      return Only_Server & ' ';
+   end if;
+   for N in 1 .. Net.Lines_In (T) loop
+      L := Net.Line_Of (T, N);
+      if Net.Word (L, 1) = "server" and Net.Word (L, 2) /= "" then
+         S := S & Net.Word (L, 2) & ' ';
+      end if;
+   end loop;
+   if S = "" then
+      S := "pool.ntp.org ";
+   end if;
+   return S;
+end Servers;
+
+-- Ask each server in turn until one answers: four questions, keeping the
+-- answer that came back fastest (the least time on the wire to blur it).
+-- Sets Offset; True if it worked. Says what it found.
+function Measure return Boolean is
+   List : constant Text := Servers;
+   Name : Text;
+   Addr : Integer;
+   Best_Offset, Best_Delay : Integer;
+   Good : Natural;
+begin
+   for K in 1 .. 8 loop
+      Name := Net.Word (List, K);
+      exit when Name = "";
+      Addr := Net.Look_Up (Name);
+      if Addr < 0 then
+         Print ("vesta-time: cannot find " & Name);
+      else
+         Good := 0;
+         Best_Delay := 0;
+         Best_Offset := 0;
+         for Try in 1 .. 4 loop
+            if Sample (Addr) then
+               if Good = 0 or Delay_Taken < Best_Delay then
+                  Best_Delay := Delay_Taken;
+                  Best_Offset := Offset;
+               end if;
+               Good := Good + 1;
+            end if;
+            if Try < 4 then
+               Net.Sleep (250);
+            end if;
+         end loop;
+         if Good > 0 then
+            Offset := Best_Offset;
+            Delay_Taken := Best_Delay;
+            Print ("vesta-time: " & Name & " (" & Net.Address_Image (Addr) & "): the clock is "
+                   & Seconds_Image (0 - Offset) & " out, " & Image (Best_Delay / 1000)
+                   & " ms there and back");
+            return True;
+         end if;
+         Print ("vesta-time: " & Name & " (" & Net.Address_Image (Addr) & ") did not answer");
+      end if;
+   end loop;
+   return False;
+end Measure;
+
+-- Move the clock by Offset. True if the kernel took it.
+function Correct return Boolean is
+   R : Integer;
+begin
+   if Offset >= 500_000 or Offset <= -500_000 then
+      R := Set_Clock (Clock_Now + Offset);
+      if R = 0 then
+         Print ("vesta-time: the clock was stepped " & Seconds_Image (Offset));
+      end if;
+   else
+      R := Adjust (16#8001#, Offset, 0, 0);      -- ADJ_OFFSET_SINGLESHOT: slew it
+   end if;
+   if R < 0 then
+      Print ("vesta-time: cannot set the clock: " & Error_Message (R));
+      return False;
+   end if;
+   -- In step now: the kernel may copy it to the hardware clock.
+   -- (ADJ_STATUS + ADJ_MAXERROR + ADJ_ESTERROR, the status without STA_UNSYNC.)
+   R := Adjust (16#10# + 16#04# + 16#08#, 0, Delay_Taken / 2 + 1000, 0);
+   -- Remember when it was right, for the next start-up.
+   R := Make_Directory ("/var/lib/vesta", 8#755#);
+   if Net.Write_Whole (Stamp_Path, Image (Clock_Now / 1_000_000) & Character (10), 8#644#) then
+      null;
+   end if;
+   return True;
+end Correct;
+
+-- Before the network: never earlier than the last time it was set.
+procedure Floor_Clock is
+   T    : constant Text := Net.Read_All (Stamp_Path);
+   Last : Integer := 0;
+begin
+   for I in 1 .. Length (T) loop
+      exit when T (I) not in '0' .. '9';
+      Last := Last * 10 + (Integer (T (I)) - 48);
+      exit when Last > 100_000_000_000;
+   end loop;
+   if Last > 0 and Clock_Now / 1_000_000 < Last then
+      if Set_Clock (Last * 1_000_000) = 0 then
+         Print ("vesta-time: the clock was behind the last time it was set; moved it to that");
+      end if;
+   end if;
+end Floor_Clock;
+
+procedure Main is
+   Mode : Text := "";
+   Wait : Integer := 30;
+begin
+   if Argument_Count >= 1 then
+      Mode := Argument (1);
+   end if;
+   if Mode = "--version" then
+      Print ("vesta-time " & Version);
+   elsif Mode = "--query" then
+      if Argument_Count >= 2 then
+         Only_Server := Argument (2);
+      end if;
+      if not Measure then
+         Print_Error ("vesta-time", ": ", "no time server answered");
+         Set_Exit_Code (1);
+      end if;
+   elsif Mode = "--once" then
+      Floor_Clock;
+      if not (Measure and then Correct) then
+         Set_Exit_Code (1);
+      end if;
+   elsif Mode = "" then
+      Print ("vesta-time " & Version & ": keeping the clock right");
+      Floor_Clock;
+      loop
+         if Measure and then Correct then
+            Wait := 2048;                  -- about half an hour
+         elsif Wait >= 2048 then
+            Wait := 30;
+         else
+            Wait := Wait * 2;
+            if Wait > 600 then
+               Wait := 600;
+            end if;
+         end if;
+         Net.Sleep (Wait * 1000);
+      end loop;
+   else
+      Print_Error ("vesta-time", ": ", "usage: vesta-time [--once | --query [SERVER] | --version]");
+      Set_Exit_Code (2);
+   end if;
+end Main;

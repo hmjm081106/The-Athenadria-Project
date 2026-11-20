@@ -1,0 +1,63 @@
+name=vesta
+version=0.3
+release=6
+summary="Vesta - Athenadria's init, devices, network, clock, power, startup image and own libudev/libsystemd, in Aegis"
+homepage=https://athenadria.local
+license="All Rights Reserved"
+
+# One of Athenadria's own tools: it installs into /usr/local (and points a
+# few names outside it at itself, below). nodev: its two libraries keep
+# systemd's headers and .pc files (in athenadria-base): the same API.
+options=(local nodev)
+
+# The source travels with the recipe (the athenadria-shell / leaena pattern).
+_src=/var/lib/minerva/recipes/vesta/src
+
+# Written in Aegis; needs aegis 0.6 or later (shared libraries).
+#   vesta            process 1: mounts, starts what /etc/vesta/vesta.conf says
+#   vesta-dev        the devices (in place of udevd): drivers, /dev, names
+#   vesta-net        DHCP and name servers (in place of networkd/resolved)
+#   vesta-time       the clock (in place of timesyncd)
+#   vesta-tmpfiles   tmpfiles.d at start-up (in place of systemd-tmpfiles)
+#   vesta-power      power button, lid, suspend (in place of logind)
+#   vesta-early      the startup image's /init: unlocks, mounts, hands over
+#   vesta-initramfs  makes that startup image (in place of dracut)
+#   libudev.so.1, libsystemd.so.0   Athenadria's own, for every program
+build() {
+    rm -rf work && cp -r "$_src" work
+    make -C work AEGIS=/usr/local/bin/aegis
+}
+
+stage() {
+    for p in vesta vesta-dev vesta-net vesta-time vesta-tmpfiles vesta-power; do
+        install -Dm755 "work/bin/$p" "$STAGE/usr/local/sbin/$p"
+    done
+    install -Dm755 work/vesta-initramfs "$STAGE/usr/local/sbin/vesta-initramfs"
+    install -Dm755 work/bin/vesta-early "$STAGE/usr/local/lib/vesta/vesta-early"
+    install -Dm755 work/in-desktop "$STAGE/usr/local/lib/vesta/in-desktop"
+    install -Dm755 work/wifi "$STAGE/usr/local/lib/vesta/wifi"
+    install -Dm755 work/installer "$STAGE/usr/local/lib/vesta/installer"
+    install -Dm755 work/bin/libudev.so.1 "$STAGE/usr/local/lib/vesta/libudev.so.1"
+    install -Dm755 work/bin/libsystemd.so.0 "$STAGE/usr/local/lib/vesta/libsystemd.so.0"
+    # every program uses Athenadria's libudev and libsystemd
+    install -d "$STAGE/usr/lib"
+    ln -sf /usr/local/lib/vesta/libudev.so.1 "$STAGE/usr/lib/libudev.so.1"
+    ln -sf /usr/local/lib/vesta/libsystemd.so.0 "$STAGE/usr/lib/libsystemd.so.0"
+    # poweroff, reboot, halt: Vesta's (also in a folder of their own, which
+    # the power menu and sudoers name); init is Vesta
+    install -d "$STAGE/usr/local/lib/vesta/bin" "$STAGE/usr/sbin"
+    for n in poweroff reboot halt; do
+        ln -sf ../../../sbin/vesta "$STAGE/usr/local/lib/vesta/bin/$n"
+        ln -sf ../local/sbin/vesta "$STAGE/usr/sbin/$n"
+    done
+    ln -sf ../local/sbin/vesta "$STAGE/usr/sbin/init"
+    # what Vesta and its helpers read
+    for c in vesta.conf net.conf time.conf devices.conf power.conf; do
+        install -Dm644 "work/$c" "$STAGE/etc/vesta/$c"
+    done
+    install -Dm755 work/sleep.d/athenadria-lock "$STAGE/etc/vesta/sleep.d/athenadria-lock"
+    install -Dm644 work/tmpfiles.d/athenadria.conf "$STAGE/etc/tmpfiles.d/athenadria.conf"
+    # the tests (they boot this machine in a virtual machine, writing nothing)
+    install -d "$STAGE/usr/local/share/vesta/tests"
+    cp work/tests/*.sh work/tests/*.c work/tests/*.aeg "$STAGE/usr/local/share/vesta/tests/"
+}

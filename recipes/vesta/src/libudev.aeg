@@ -1,0 +1,107 @@
+-- libudev: Athenadria's own, in place of systemd's libudev.so.1. What it
+-- does is in udev_core.aeg; this file says what C programs call it by.
+--
+-- Built with:  aegis build --library libudev.so.1 libudev.aeg
+with Udev_Core;
+
+-- What C programs see ---------------------------------------------------------------------------------------
+
+export Udev_New as "udev_new" version "LIBUDEV_183";
+export Udev_Ref as "udev_ref" version "LIBUDEV_183";
+export Udev_Unref as "udev_unref" version "LIBUDEV_183";
+export Udev_Set_Log_Fn as "udev_set_log_fn" version "LIBUDEV_183";
+export Udev_Get_Log_Priority as "udev_get_log_priority" version "LIBUDEV_183";
+export Udev_Set_Log_Priority as "udev_set_log_priority" version "LIBUDEV_183";
+export Udev_Get_Userdata as "udev_get_userdata" version "LIBUDEV_183";
+export Udev_Set_Userdata as "udev_set_userdata" version "LIBUDEV_183";
+
+export List_Entry_Get_Next as "udev_list_entry_get_next" version "LIBUDEV_183";
+export List_Entry_Get_By_Name as "udev_list_entry_get_by_name" version "LIBUDEV_183";
+export List_Entry_Get_Name as "udev_list_entry_get_name" version "LIBUDEV_183";
+export List_Entry_Get_Value as "udev_list_entry_get_value" version "LIBUDEV_183";
+
+export Udev_Device_Ref as "udev_device_ref" version "LIBUDEV_183";
+export Udev_Device_Unref as "udev_device_unref" version "LIBUDEV_183";
+export Udev_Device_Get_Udev as "udev_device_get_udev" version "LIBUDEV_183";
+export Udev_Device_New_From_Syspath as "udev_device_new_from_syspath" version "LIBUDEV_183";
+export Udev_Device_New_From_Devnum as "udev_device_new_from_devnum" version "LIBUDEV_183";
+export Udev_Device_New_From_Subsystem_Sysname as "udev_device_new_from_subsystem_sysname" version "LIBUDEV_183";
+export Udev_Device_New_From_Device_Id as "udev_device_new_from_device_id" version "LIBUDEV_189";
+export Udev_Device_New_From_Environment as "udev_device_new_from_environment" version "LIBUDEV_183";
+export Udev_Device_Get_Parent as "udev_device_get_parent" version "LIBUDEV_183";
+export Udev_Device_Get_Parent_With_Subsystem_Devtype as "udev_device_get_parent_with_subsystem_devtype" version "LIBUDEV_183";
+export Udev_Device_Get_Devpath as "udev_device_get_devpath" version "LIBUDEV_183";
+export Udev_Device_Get_Subsystem as "udev_device_get_subsystem" version "LIBUDEV_183";
+export Udev_Device_Get_Devtype as "udev_device_get_devtype" version "LIBUDEV_183";
+export Udev_Device_Get_Syspath as "udev_device_get_syspath" version "LIBUDEV_183";
+export Udev_Device_Get_Sysname as "udev_device_get_sysname" version "LIBUDEV_183";
+export Udev_Device_Get_Sysnum as "udev_device_get_sysnum" version "LIBUDEV_183";
+export Udev_Device_Get_Devnode as "udev_device_get_devnode" version "LIBUDEV_183";
+export Udev_Device_Get_Is_Initialized as "udev_device_get_is_initialized" version "LIBUDEV_183";
+export Udev_Device_Get_Devlinks_List_Entry as "udev_device_get_devlinks_list_entry" version "LIBUDEV_183";
+export Udev_Device_Get_Properties_List_Entry as "udev_device_get_properties_list_entry" version "LIBUDEV_183";
+export Udev_Device_Get_Tags_List_Entry as "udev_device_get_tags_list_entry" version "LIBUDEV_183";
+export Udev_Device_Get_Current_Tags_List_Entry as "udev_device_get_current_tags_list_entry" version "LIBUDEV_247";
+export Udev_Device_Get_Sysattr_List_Entry as "udev_device_get_sysattr_list_entry" version "LIBUDEV_183";
+export Udev_Device_Get_Property_Value as "udev_device_get_property_value" version "LIBUDEV_183";
+export Udev_Device_Get_Driver as "udev_device_get_driver" version "LIBUDEV_183";
+export Udev_Device_Get_Devnum as "udev_device_get_devnum" version "LIBUDEV_183";
+export Udev_Device_Get_Action as "udev_device_get_action" version "LIBUDEV_183";
+export Udev_Device_Get_Seqnum as "udev_device_get_seqnum" version "LIBUDEV_183";
+export Udev_Device_Get_Usec_Since_Initialized as "udev_device_get_usec_since_initialized" version "LIBUDEV_183";
+export Udev_Device_Get_Sysattr_Value as "udev_device_get_sysattr_value" version "LIBUDEV_183";
+export Udev_Device_Set_Sysattr_Value as "udev_device_set_sysattr_value" version "LIBUDEV_199";
+export Udev_Device_Has_Tag as "udev_device_has_tag" version "LIBUDEV_183";
+export Udev_Device_Has_Current_Tag as "udev_device_has_current_tag" version "LIBUDEV_247";
+
+export Udev_Monitor_Ref as "udev_monitor_ref" version "LIBUDEV_183";
+export Udev_Monitor_Unref as "udev_monitor_unref" version "LIBUDEV_183";
+export Udev_Monitor_Get_Udev as "udev_monitor_get_udev" version "LIBUDEV_183";
+export Udev_Monitor_New_From_Netlink as "udev_monitor_new_from_netlink" version "LIBUDEV_183";
+export Udev_Monitor_Enable_Receiving as "udev_monitor_enable_receiving" version "LIBUDEV_183";
+export Udev_Monitor_Set_Receive_Buffer_Size as "udev_monitor_set_receive_buffer_size" version "LIBUDEV_183";
+export Udev_Monitor_Get_Fd as "udev_monitor_get_fd" version "LIBUDEV_183";
+export Udev_Monitor_Receive_Device as "udev_monitor_receive_device" version "LIBUDEV_183";
+export Udev_Monitor_Filter_Add_Match_Subsystem_Devtype as "udev_monitor_filter_add_match_subsystem_devtype" version "LIBUDEV_183";
+export Udev_Monitor_Filter_Add_Match_Tag as "udev_monitor_filter_add_match_tag" version "LIBUDEV_183";
+export Udev_Monitor_Filter_Update as "udev_monitor_filter_update" version "LIBUDEV_183";
+export Udev_Monitor_Filter_Remove as "udev_monitor_filter_remove" version "LIBUDEV_183";
+
+export Udev_Enumerate_Ref as "udev_enumerate_ref" version "LIBUDEV_183";
+export Udev_Enumerate_Unref as "udev_enumerate_unref" version "LIBUDEV_183";
+export Udev_Enumerate_Get_Udev as "udev_enumerate_get_udev" version "LIBUDEV_183";
+export Udev_Enumerate_New as "udev_enumerate_new" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Subsystem as "udev_enumerate_add_match_subsystem" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Nomatch_Subsystem as "udev_enumerate_add_nomatch_subsystem" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Sysattr as "udev_enumerate_add_match_sysattr" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Nomatch_Sysattr as "udev_enumerate_add_nomatch_sysattr" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Property as "udev_enumerate_add_match_property" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Sysname as "udev_enumerate_add_match_sysname" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Tag as "udev_enumerate_add_match_tag" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Parent as "udev_enumerate_add_match_parent" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Match_Is_Initialized as "udev_enumerate_add_match_is_initialized" version "LIBUDEV_183";
+export Udev_Enumerate_Add_Syspath as "udev_enumerate_add_syspath" version "LIBUDEV_183";
+export Udev_Enumerate_Scan_Devices as "udev_enumerate_scan_devices" version "LIBUDEV_183";
+export Udev_Enumerate_Scan_Subsystems as "udev_enumerate_scan_subsystems" version "LIBUDEV_183";
+export Udev_Enumerate_Get_List_Entry as "udev_enumerate_get_list_entry" version "LIBUDEV_183";
+
+export Udev_Queue_Ref as "udev_queue_ref" version "LIBUDEV_183";
+export Udev_Queue_Unref as "udev_queue_unref" version "LIBUDEV_183";
+export Udev_Queue_Get_Udev as "udev_queue_get_udev" version "LIBUDEV_183";
+export Udev_Queue_New as "udev_queue_new" version "LIBUDEV_183";
+export Udev_Queue_Get_Kernel_Seqnum as "udev_queue_get_kernel_seqnum" version "LIBUDEV_183";
+export Udev_Queue_Get_Udev_Seqnum as "udev_queue_get_udev_seqnum" version "LIBUDEV_183";
+export Udev_Queue_Get_Udev_Is_Active as "udev_queue_get_udev_is_active" version "LIBUDEV_183";
+export Udev_Queue_Get_Queue_Is_Empty as "udev_queue_get_queue_is_empty" version "LIBUDEV_183";
+export Udev_Queue_Get_Seqnum_Is_Finished as "udev_queue_get_seqnum_is_finished" version "LIBUDEV_183";
+export Udev_Queue_Get_Seqnum_Sequence_Is_Finished as "udev_queue_get_seqnum_sequence_is_finished" version "LIBUDEV_183";
+export Udev_Queue_Get_Fd as "udev_queue_get_fd" version "LIBUDEV_215";
+export Udev_Queue_Flush as "udev_queue_flush" version "LIBUDEV_215";
+export Udev_Queue_Get_Queued_List_Entry as "udev_queue_get_queued_list_entry" version "LIBUDEV_183";
+
+export Udev_Hwdb_New as "udev_hwdb_new" version "LIBUDEV_196";
+export Udev_Hwdb_Ref as "udev_hwdb_ref" version "LIBUDEV_196";
+export Udev_Hwdb_Unref as "udev_hwdb_unref" version "LIBUDEV_196";
+export Udev_Hwdb_Get_Properties_List_Entry as "udev_hwdb_get_properties_list_entry" version "LIBUDEV_196";
+
+export Udev_Util_Encode_String as "udev_util_encode_string" version "LIBUDEV_183";

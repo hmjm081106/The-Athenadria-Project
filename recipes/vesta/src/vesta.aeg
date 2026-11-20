@@ -1,0 +1,1047 @@
+-- Vesta, Athenadria's init: process 1. Roman Vesta kept the hearth fire
+-- of the city burning; this one keeps the system's services burning.
+--
+-- As process 1 it mounts the kernel's own file systems, then follows
+-- /etc/vesta/vesta.conf line by line:
+--
+--    once   NAME [as USER] COMMAND            run it and wait for it to end
+--    start  NAME [as USER] COMMAND            keep it running: started again
+--                                             whenever it ends
+--    every  NAME SECONDS [as USER] COMMAND    run it every SECONDS (the first
+--                                             time a minute after start-up)
+--    stop   NAME COMMAND                      run it when the system goes down
+--    env    NAME=VALUE                        in the environment of
+--                                             everything after this line
+--
+-- COMMAND is given to /bin/sh -c. Everything a service writes goes to
+-- /var/log/vesta/NAME.log; what Vesta itself does goes to the console and
+-- /var/log/vesta/vesta.log. It collects every process that ends without a
+-- parent waiting for it.
+--
+-- With no /etc/vesta/vesta.conf it does what Vesta 0.2 did: runs /etc/rc
+-- and keeps a login shell on the console.
+--
+-- Started as "poweroff", "reboot" or "halt" it asks process 1 (it must be
+-- Vesta) to shut the system down: the stop lines, then every service is
+-- asked to end (SIGTERM), then everything is ended (SIGKILL), swap is
+-- turned off, the file systems are unmounted or made read-only, and the
+-- machine is switched off, restarted or halted. Ctrl-Alt-Del restarts.
+--
+-- Translated from vesta.adb (0.1); 0.3 adds the services.
+
+Version : constant Text := "0.3";
+
+Signal_Hup  : constant Integer := 1;
+Signal_Int  : constant Integer := 2;
+Signal_Kill : constant Integer := 9;
+Signal_Usr1 : constant Integer := 10;
+Signal_Usr2 : constant Integer := 12;
+Signal_Term : constant Integer := 15;
+Signal_Chld : constant Integer := 17;
+
+-- (A test can give process 1 another one: init=/path/vesta -- FILE.conf)
+Config_Path : Text := "/etc/vesta/vesta.conf";
+Log_Dir     : constant Text := "/var/log/vesta";
+
+Program_Name : Text := "vesta";
+
+-- Talking to the kernel -------------------------------------------------------
+
+-- A Text as the kernel wants it: its bytes then a 0. Keep the result in
+-- a variable while the kernel uses its address.
+function C_Text (T : Text) return Text is
+begin
+   return T & Character (0);
+end C_Text;
+
+function C_Address (T : Text) return Address is
+begin
+   return Unchecked_Address (T) + 8;
+end C_Address;
+
+type Cells is array (0 .. 15) of Integer;
+Cell : Cells;                   -- for the kernel to read from or fill in
+
+function Cell_At return Address is
+begin
+   return Unchecked_Address (Cell);
+end Cell_At;
+
+-- Milliseconds since some moment at start-up (CLOCK_MONOTONIC).
+function Now return Integer is
+begin
+   Unchecked_Syscall (228, 1, Cell_At);
+   return Cell (0) * 1000 + Cell (1) / 1_000_000;
+end Now;
+
+function Open_For_Append (Path : Text) return Integer is
+   P : constant Text := C_Text (Path);
+begin
+   -- write only + create + append + close on exec
+   return Unchecked_Syscall (2, C_Address (P), 1 + 64 + 1024 + 524_288, 8#640#);
+end Open_For_Append;
+
+procedure Make_Directory_Path (Path : Text) is
+   P : Text;
+begin
+   for I in 2 .. Length (Path) loop
+      if Path (I) = '/' then
+         P := C_Text (Path (1 .. I - 1));
+         Unchecked_Syscall (83, C_Address (P), 8#755#);
+      end if;
+   end loop;
+   P := C_Text (Path);
+   Unchecked_Syscall (83, C_Address (P), 8#755#);
+end Make_Directory_Path;
+
+-- Saying what happens -----------------------------------------------------------
+
+Log_Fd : Integer := -1;
+
+procedure Say (Message : Text) is
+   Line : constant Text := "vesta: " & Message & Character (10);
+begin
+   Put (Line);
+   Flush;
+   if Log_Fd = -1 then
+      Log_Fd := Open_For_Append (Log_Dir & "/vesta.log");
+   end if;
+   if Log_Fd >= 0 then
+      Unchecked_Syscall (1, Log_Fd, C_Address (Line), Length (Line));
+   end if;
+end Say;
+
+procedure Error (Message : Text) is
+begin
+   Print_Error (Program_Name, ": ", Message);
+end Error;
+
+-- A list for Execute: each item followed by Character (0).
+function Item (S : Text) return Text is
+begin
+   return S & Character (0);
+end Item;
+
+-- Signals ---------------------------------------------------------------------
+--
+-- Process 1 blocks the signals it cares about and reads them from a
+-- signalfd, so it can wait for "a child ended", "shut down" and "it is
+-- time for something" in one place.
+
+function Bit (Signal : Integer) return Integer is
+begin
+   return Shift_Left (1, Signal - 1);
+end Bit;
+
+Signal_Fd : Integer := -1;
+
+procedure Take_Signals is
+begin
+   Cell (0) := Bit (Signal_Chld) + Bit (Signal_Term) + Bit (Signal_Usr1)
+     + Bit (Signal_Usr2) + Bit (Signal_Int) + Bit (Signal_Hup);
+   Unchecked_Syscall (14, 0, Cell_At, 0, 8);                -- SIG_BLOCK
+   Signal_Fd := Unchecked_Syscall (289, -1, Cell_At, 8, 524_288 + 2048);  -- nonblocking
+   -- Ctrl-Alt-Del: a SIGINT for us, not an instant reset.
+   Unchecked_Syscall (169, 16#FEE1_DEAD#, 672_274_793, 0);
+end Take_Signals;
+
+-- In a new child: every signal back to normal, none blocked.
+procedure Plain_Signals is
+begin
+   Cell (0) := 0;
+   Unchecked_Syscall (14, 2, Cell_At, 0, 8);                -- SIG_SETMASK, empty
+   for Signal in 1 .. 31 loop
+      if Signal /= Signal_Kill and then Signal /= 19 then
+         Cell (0) := 0;            -- SIG_DFL
+         Cell (1) := 0;
+         Cell (2) := 0;
+         Cell (3) := 0;
+         Unchecked_Syscall (13, Signal, Cell_At, 0, 8);
+      end if;
+   end loop;
+end Plain_Signals;
+
+-- Wait up to Timeout milliseconds for a signal: the signal, or 0.
+function Next_Signal (Timeout : Integer) return Integer is
+   Got : Integer;
+begin
+   Cell (0) := Signal_Fd + Shift_Left (1, 32);   -- fd, events = POLLIN
+   Got := Unchecked_Syscall (7, Cell_At, 1, Timeout);
+   if Got <= 0 then
+      return 0;
+   end if;
+   Got := Unchecked_Syscall (0, Signal_Fd, Cell_At, 128);
+   if Got < 128 then
+      return 0;
+   end if;
+   return Cell (0) and 16#FFFF_FFFF#;
+end Next_Signal;
+
+-- Users ---------------------------------------------------------------------------
+
+type Buffer is array (1 .. 65_536) of U8;
+Data : Buffer;
+
+-- A whole (small) file as Text, or "".
+function Read_All (Path : Text) return Text is
+   Fd  : constant Integer := Open_File (Path);
+   Got : Integer;
+   T   : Text := "";
+begin
+   if Fd < 0 then
+      return "";
+   end if;
+   loop
+      Got := Read_Bytes (Fd, Data);
+      exit when Got <= 0;
+      for I in 1 .. Got loop
+         T := T & Character (Data (I));
+      end loop;
+      exit when Length (T) >= 1_000_000;
+   end loop;
+   Close_File (Fd);
+   return T;
+end Read_All;
+
+-- Field N (1 = the first) of a line split at Sep.
+function Field (Line : Text; N : Positive; Sep : Character) return Text is
+   K     : Positive := 1;
+   Start : Positive := 1;
+begin
+   for I in 1 .. Length (Line) loop
+      if Line (I) = Sep then
+         if K = N then
+            return Line (Start .. I - 1);
+         end if;
+         K := K + 1;
+         Start := I + 1;
+      end if;
+   end loop;
+   if K = N and then Start <= Length (Line) then
+      return Line (Start .. Length (Line));
+   end if;
+   return "";
+end Field;
+
+-- Line N of T (1 = the first), without its end; "" past the end.
+type Line_Cursor is record
+   Pos  : Natural;      -- where the next line starts, 0 = at the start
+end record;
+
+function Next_Line (T : Text; C : in out Line_Cursor; Line : in out Text) return Boolean is
+   Start : Positive;
+begin
+   if C.Pos = 0 then
+      C.Pos := 1;
+   end if;
+   if C.Pos > Length (T) then
+      return False;
+   end if;
+   Start := C.Pos;
+   for I in Start .. Length (T) loop
+      if T (I) = Character (10) then
+         Line := T (Start .. I - 1);
+         C.Pos := I + 1;
+         return True;
+      end if;
+   end loop;
+   Line := T (Start .. Length (T));
+   C.Pos := Length (T) + 1;
+   return True;
+end Next_Line;
+
+function To_Number (S : Text) return Integer is
+   N : Integer := 0;
+begin
+   if Length (S) = 0 then
+      return -1;
+   end if;
+   for I in 1 .. Length (S) loop
+      if S (I) < '0' or else S (I) > '9' then
+         return -1;
+      end if;
+      N := N * 10 + Integer (S (I)) - Integer ('0');
+   end loop;
+   return N;
+end To_Number;
+
+type User_Info is record
+   Found    : Boolean;
+   Uid, Gid : Integer;
+   Home     : Text;
+   Shell    : Text;
+end record;
+
+function Find_User (Name : Text) return User_Info is
+   U    : User_Info;
+   T    : constant Text := Read_All ("/etc/passwd");
+   C    : Line_Cursor;
+   Line : Text;
+begin
+   while Next_Line (T, C, Line) loop
+      if Field (Line, 1, ':') = Name then
+         U.Found := True;
+         U.Uid := To_Number (Field (Line, 3, ':'));
+         U.Gid := To_Number (Field (Line, 4, ':'));
+         U.Home := Field (Line, 6, ':');
+         U.Shell := Field (Line, 7, ':');
+      end if;
+   end loop;
+   return U;
+end Find_User;
+
+-- Become user Name (in a child, before running its command): its groups,
+-- its group, then itself. False if that is not possible.
+type Group_List is array (0 .. 63) of U8;      -- 16 group numbers, 32 bits each
+Groups : Group_List;
+
+function Become (Name : Text; U : User_Info) return Boolean is
+   T     : constant Text := Read_All ("/etc/group");
+   C     : Line_Cursor;
+   Line  : Text;
+   Mem   : Text;
+   N     : Natural := 0;
+   G     : Integer;
+   Each  : Text;
+   Start : Positive;
+begin
+   while Next_Line (T, C, Line) loop
+      Mem := "," & Field (Line, 4, ':') & ",";
+      G := To_Number (Field (Line, 3, ':'));
+      if G >= 0 and then N < 16 then
+         Start := 1;
+         for I in 2 .. Length (Mem) loop
+            if Mem (I) = ',' then
+               Each := Mem (Start + 1 .. I - 1);
+               if Each = Name then
+                  Groups (4 * N) := U8 (G mod 256);
+                  Groups (4 * N + 1) := U8 ((G / 256) mod 256);
+                  Groups (4 * N + 2) := U8 ((G / 65_536) mod 256);
+                  Groups (4 * N + 3) := U8 ((G / 16_777_216) mod 256);
+                  N := N + 1;
+               end if;
+               Start := I;
+            end if;
+         end loop;
+      end if;
+   end loop;
+   if Unchecked_Syscall (116, N, Unchecked_Address (Groups)) < 0 then
+      return False;
+   end if;
+   if Unchecked_Syscall (106, U.Gid) < 0 then
+      return False;
+   end if;
+   return Unchecked_Syscall (105, U.Uid) = 0;
+end Become;
+
+-- The services ----------------------------------------------------------------
+
+type Kind is (Once, Start, Every, At_Stop, Environment_Line);
+
+type Service is record
+   What       : Kind;
+   Name       : Text;
+   User       : Text;
+   Command    : Text;
+   Seconds    : Integer;   -- every: how often
+   Pid        : Integer;   -- running now, or 0
+   Started    : Integer;   -- when (Now)
+   Due        : Integer;   -- when to start it (again), 0 = not waiting
+   Quick      : Natural;   -- how many times in a row it ended within 5 s
+   Status     : Integer;   -- the last wait status
+   Done       : Boolean;   -- a once that has ended
+end record;
+
+type Service_Table is array (1 .. 128) of Service;
+Services : Service_Table;
+Count    : Natural;
+
+Environment_Extra : Text;       -- from env lines: a list for Execute
+Going_Down        : Boolean;
+
+function Service_Of (Pid : Integer) return Natural is
+begin
+   for I in 1 .. Count loop
+      if Services (I).Pid = Pid then
+         return I;
+      end if;
+   end loop;
+   return 0;
+end Service_Of;
+
+-- The next word of Line from Pos (skipping spaces before it); Pos ends
+-- up at the start of the word after it.
+procedure Next_Word (Line : Text; Pos : in out Positive; Word : in out Text) is
+   Start : Positive;
+begin
+   while Pos <= Length (Line) and then (Line (Pos) = ' ' or else Line (Pos) = Character (9)) loop
+      Pos := Pos + 1;
+   end loop;
+   Start := Pos;
+   while Pos <= Length (Line) and then Line (Pos) /= ' ' and then Line (Pos) /= Character (9) loop
+      Pos := Pos + 1;
+   end loop;
+   Word := Line (Start .. Pos - 1);
+   while Pos <= Length (Line) and then (Line (Pos) = ' ' or else Line (Pos) = Character (9)) loop
+      Pos := Pos + 1;
+   end loop;
+end Next_Word;
+
+-- One line of the configuration: False if it makes no sense.
+--    KIND NAME [SECONDS] [as USER] COMMAND
+function Add_Line (Line : Text) return Boolean is
+   S     : Service;
+   Pos   : Positive := 1;
+   Word  : Text;
+   Back  : Positive;
+begin
+   Next_Word (Line, Pos, Word);
+   if Length (Word) = 0 or else Word (1) = '#' then
+      return True;
+   end if;
+   if Word = "env" then
+      Next_Word (Line, Pos, Word);
+      if Field (Word, 2, '=') = "" and then Field (Word, 1, '=') = Word then
+         return False;
+      end if;
+      Environment_Extra := Environment_Extra & Item (Word);
+      return True;
+   elsif Word = "once" then
+      S.What := Once;
+   elsif Word = "start" then
+      S.What := Start;
+   elsif Word = "every" then
+      S.What := Every;
+   elsif Word = "stop" then
+      S.What := At_Stop;
+   else
+      return False;
+   end if;
+   if Count >= 128 then
+      return False;
+   end if;
+   Next_Word (Line, Pos, S.Name);
+   if S.What = Every then
+      Next_Word (Line, Pos, Word);
+      S.Seconds := To_Number (Word);
+      if S.Seconds <= 0 then
+         return False;
+      end if;
+      S.Due := 60_000;               -- the first time: a minute after start-up
+   end if;
+   Back := Pos;
+   Next_Word (Line, Pos, Word);
+   if Word = "as" and then S.What /= At_Stop then
+      Next_Word (Line, Pos, S.User);
+   else
+      Pos := Back;                   -- that word is the command's
+   end if;
+   if Length (S.Name) = 0 or else Pos > Length (Line) then
+      return False;
+   end if;
+   S.Command := Line (Pos .. Length (Line));
+   Count := Count + 1;
+   Services (Count) := S;
+   return True;
+end Add_Line;
+
+function Load_Config return Boolean is
+   T    : constant Text := Read_All (Config_Path);
+   C    : Line_Cursor;
+   Line : Text;
+   N    : Natural := 0;
+begin
+   if Length (T) = 0 then
+      return False;
+   end if;
+   while Next_Line (T, C, Line) loop
+      N := N + 1;
+      if not Add_Line (Line) then
+         Say (Config_Path & " line " & Image (N) & " makes no sense to me: " & Line);
+      end if;
+   end loop;
+   return True;
+end Load_Config;
+
+Base_Path : constant Text := "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+-- Start service I: its process number, or negative.
+function Launch (I : Positive) return Integer is
+   S   : constant Service := Services (I);
+   Pid : Integer;
+   U   : User_Info;
+   Fd  : Integer;
+   Env : Text;
+   E   : Integer;
+   Null_Path : constant Text := C_Text ("/dev/null");
+begin
+   if Length (S.User) > 0 then
+      U := Find_User (S.User);
+      if not U.Found then
+         Say (S.Name & ": there is no user " & S.User);
+         return -1;
+      end if;
+   end if;
+   Pid := Fork;
+   if Pid /= 0 then
+      if Pid > 0 then
+         Services (I).Pid := Pid;
+         Services (I).Started := Now;
+         Services (I).Due := 0;
+      end if;
+      return Pid;
+   end if;
+
+   -- The child.
+   Plain_Signals;
+   E := New_Session;
+   Fd := Unchecked_Syscall (2, C_Address (Null_Path), 2, 0);     -- stdin
+   if Fd >= 0 then
+      Unchecked_Syscall (33, Fd, 0);
+   end if;
+   Fd := Open_For_Append (Log_Dir & "/" & S.Name & ".log");
+   if Fd >= 0 then
+      Unchecked_Syscall (33, Fd, 1);
+      Unchecked_Syscall (33, Fd, 2);
+   end if;
+   Env := Item (Base_Path) & Item ("TERM=linux");
+   if Length (S.User) > 0 then
+      if not Become (S.User, U) then
+         Error (S.Name & ": cannot become " & S.User);
+         Stop (126);
+      end if;
+      Env := Env & Item ("HOME=" & U.Home) & Item ("USER=" & S.User)
+        & Item ("LOGNAME=" & S.User) & Item ("SHELL=" & U.Shell);
+      if Change_Directory (U.Home) < 0 then
+         E := Change_Directory ("/");
+      end if;
+   else
+      Env := Env & Item ("HOME=/root") & Item ("USER=root") & Item ("LOGNAME=root");
+      E := Change_Directory ("/");
+   end if;
+   Env := Env & Environment_Extra;
+   E := Execute ("/bin/sh", Item ("sh") & Item ("-c") & Item (S.Command), Env);
+   Error (S.Name & ": cannot run /bin/sh: " & Error_Message (E));
+   Stop (127);
+   return -1;
+end Launch;
+
+-- A service has ended (wait status Status): note it, and for a service
+-- that should keep running, say when to start it again (2 s; if it keeps
+-- ending at once, longer, up to a minute).
+procedure Ended (I : Positive; Status : Integer) is
+   Lived : constant Integer := Now - Services (I).Started;
+   Delay_Ms : Integer;
+begin
+   Services (I).Pid := 0;
+   Services (I).Status := Status;
+   case Services (I).What is
+      when Once | At_Stop =>
+         Services (I).Done := True;
+         if Status /= 0 then
+            Say (Services (I).Name & " ended with wait status " & Image (Status));
+         end if;
+      when Every =>
+         Services (I).Due := Services (I).Started + Services (I).Seconds * 1000;
+      when Start =>
+         if Going_Down then
+            return;
+         end if;
+         if Lived < 5000 then
+            Services (I).Quick := Services (I).Quick + 1;
+         else
+            Services (I).Quick := 0;
+         end if;
+         Delay_Ms := 2000;
+         for K in 2 .. Services (I).Quick loop
+            if Delay_Ms < 60_000 then
+               Delay_Ms := Delay_Ms * 2;
+            end if;
+         end loop;
+         if Delay_Ms > 60_000 then
+            Delay_Ms := 60_000;
+         end if;
+         Services (I).Due := Now + Delay_Ms;
+         Say (Services (I).Name & " ended (wait status " & Image (Status)
+              & "); starting it again in " & Image (Delay_Ms / 1000) & " s");
+      when Environment_Line =>
+         null;
+   end case;
+end Ended;
+
+-- Collect every child that has ended.
+procedure Reap is
+   Got : Integer;
+   I   : Natural;
+begin
+   loop
+      Cell (8) := 0;
+      Got := Unchecked_Syscall (61, -1, Unchecked_Address (Cell) + 64, 1, 0);   -- WNOHANG
+      exit when Got <= 0;
+      I := Service_Of (Got);
+      if I > 0 then
+         Ended (I, Cell (8) and 16#FFFF_FFFF#);
+      end if;
+   end loop;
+end Reap;
+
+Shutdown_Request : Integer;     -- the signal that asked for it, 0 = none
+
+-- Handle one signal (0 = none came).
+procedure Handle (Signal : Integer) is
+begin
+   if Signal = Signal_Chld then
+      Reap;
+   elsif Signal = Signal_Term or else Signal = Signal_Usr1
+     or else Signal = Signal_Usr2 or else Signal = Signal_Int
+   then
+      if Shutdown_Request = 0 then
+         Shutdown_Request := Signal;
+      end if;
+   end if;
+end Handle;
+
+-- Run service I and wait for it, up to Limit milliseconds, still looking
+-- after everything else meanwhile.
+procedure Run_Once (I : Positive; Limit : Integer) is
+   Until_Time : constant Integer := Now + Limit;
+begin
+   Services (I).Done := False;
+   if Launch (I) < 0 then
+      return;
+   end if;
+   while not Services (I).Done loop
+      if Now > Until_Time then
+         Say (Services (I).Name & " is taking too long; going on without it");
+         return;
+      end if;
+      Handle (Next_Signal (250));
+      Reap;
+   end loop;
+end Run_Once;
+
+-- The kernel's own file systems, before anything else.
+-- Is Path already a mount point (on another file system than its parent)?
+-- After an initramfs, /proc, /sys, /dev and /run already are: mounting
+-- them again would hide what it left there (the device database in /run).
+function Mounted (Path : Text) return Boolean is
+   Here, Parent : File_Info;
+begin
+   if Get_File_Info (Path, False, Here) /= 0 or else Get_File_Info (Path & "/..", False, Parent) /= 0 then
+      return False;
+   end if;
+   return Here.Device /= Parent.Device;
+end Mounted;
+
+procedure Mount_One (Source, Target, Kind_Name : Text; Flags : Integer; Options : Text) is
+   S : constant Text := C_Text (Source);
+   T : constant Text := C_Text (Target);
+   K : constant Text := C_Text (Kind_Name);
+   O : constant Text := C_Text (Options);
+   R : Integer;
+begin
+   if Mounted (Target) then
+      return;
+   end if;
+   Make_Directory_Path (Target);
+   R := Unchecked_Syscall (165, C_Address (S), C_Address (T), C_Address (K), Flags, C_Address (O));
+   if R < 0 and then R /= -16 then             -- -16: already mounted
+      Say ("cannot mount " & Target & ": " & Error_Message (R));
+   end if;
+end Mount_One;
+
+-- The links every Linux program expects in /dev (bash's <(...) needs
+-- /dev/fd). devtmpfs doesn't make them; systemd and dracut used to.
+procedure Dev_Links is
+   R : Integer;
+begin
+   if not Is_Link ("/dev/fd") and not Exists ("/dev/fd") then
+      R := Make_Link ("/proc/self/fd", "/dev/fd");
+   end if;
+   if not Is_Link ("/dev/stdin") and not Exists ("/dev/stdin") then
+      R := Make_Link ("/proc/self/fd/0", "/dev/stdin");
+   end if;
+   if not Is_Link ("/dev/stdout") and not Exists ("/dev/stdout") then
+      R := Make_Link ("/proc/self/fd/1", "/dev/stdout");
+   end if;
+   if not Is_Link ("/dev/stderr") and not Exists ("/dev/stderr") then
+      R := Make_Link ("/proc/self/fd/2", "/dev/stderr");
+   end if;
+   if not Is_Link ("/dev/core") and not Exists ("/dev/core") then
+      R := Make_Link ("/proc/kcore", "/dev/core");
+   end if;
+end Dev_Links;
+
+-- Mount it if its folder is there (the kernel has it, and it isn't
+-- already mounted); quietly not otherwise.
+procedure Mount_Where_Offered (Source, Target, Kind_Name : Text; Flags : Integer) is
+begin
+   if Is_Directory (Target) then
+      Mount_One (Source, Target, Kind_Name, Flags, "");
+   end if;
+end Mount_Where_Offered;
+
+procedure Mount_Basics is
+begin
+   Mount_One ("proc", "/proc", "proc", 2 + 4 + 8, "");
+   Mount_One ("sysfs", "/sys", "sysfs", 2 + 4 + 8, "");
+   Mount_One ("devtmpfs", "/dev", "devtmpfs", 2, "mode=0755");
+   Mount_One ("devpts", "/dev/pts", "devpts", 2 + 8, "gid=5,mode=620,ptmxmode=000");
+   Mount_One ("tmpfs", "/dev/shm", "tmpfs", 2 + 4, "mode=1777");
+   Mount_One ("tmpfs", "/run", "tmpfs", 2 + 4, "mode=0755");
+   Mount_One ("cgroup2", "/sys/fs/cgroup", "cgroup2", 2 + 4 + 8, "");
+   -- The rest of what systemd mounted, each where the kernel offers it
+   -- (its folder is there): the firmware's settings (efibootmgr), the
+   -- security modules, debugging and tracing, configfs, FUSE's control,
+   -- crash records, BPF, POSIX message queues, huge pages.
+   Mount_Where_Offered ("efivarfs", "/sys/firmware/efi/efivars", "efivarfs", 2 + 4 + 8);
+   Mount_Where_Offered ("securityfs", "/sys/kernel/security", "securityfs", 2 + 4 + 8);
+   Mount_Where_Offered ("debugfs", "/sys/kernel/debug", "debugfs", 2 + 4 + 8);
+   Mount_Where_Offered ("tracefs", "/sys/kernel/tracing", "tracefs", 2 + 4 + 8);
+   Mount_Where_Offered ("configfs", "/sys/kernel/config", "configfs", 2 + 4 + 8);
+   Mount_Where_Offered ("fusectl", "/sys/fs/fuse/connections", "fusectl", 2 + 4 + 8);
+   Mount_Where_Offered ("pstore", "/sys/fs/pstore", "pstore", 2 + 4 + 8);
+   Mount_Where_Offered ("bpf", "/sys/fs/bpf", "bpf", 2 + 4 + 8);
+   Make_Directory_Path ("/dev/mqueue");
+   Mount_Where_Offered ("mqueue", "/dev/mqueue", "mqueue", 2 + 4 + 8);
+   Make_Directory_Path ("/dev/hugepages");
+   Mount_Where_Offered ("hugetlbfs", "/dev/hugepages", "hugetlbfs", 2 + 4);
+   Dev_Links;
+   Make_Directory_Path (Log_Dir);
+end Mount_Basics;
+
+-- Going down -------------------------------------------------------------------
+
+procedure Run_Command (Command : Text; Limit : Integer) is
+begin
+   if Count < 128 then
+      Count := Count + 1;
+      Services (Count).What := Once;
+      Services (Count).Name := "shutdown";
+      Services (Count).Command := Command;
+      Run_Once (Count, Limit);
+   end if;
+end Run_Command;
+
+procedure Shut_Down (Signal : Integer) is
+   How   : Machine_Stop := Restart;
+   What  : Text := "restart";
+   E     : Integer;
+   Until_Time : Integer;
+   Any   : Boolean;
+   Root  : constant Text := C_Text ("/");
+   None  : constant Text := C_Text ("");
+begin
+   if Signal = Signal_Usr2 then
+      How := Power_Off;
+      What := "power off";
+   elsif Signal = Signal_Usr1 then
+      How := Halt;
+      What := "halt";
+   end if;
+   Say ("the system is going down for " & What);
+   Going_Down := True;
+   for I in 1 .. Count loop
+      if Services (I).What = At_Stop then
+         Run_Once (I, 10_000);
+      end if;
+   end loop;
+   -- Ask every service to end, then wait up to 5 seconds.
+   for I in 1 .. Count loop
+      if Services (I).Pid > 0 then
+         E := Send_Signal (-Services (I).Pid, Signal_Term);
+         E := Send_Signal (Services (I).Pid, Signal_Term);
+      end if;
+   end loop;
+   Until_Time := Now + 5000;
+   loop
+      Handle (Next_Signal (200));
+      Reap;
+      Any := False;
+      for I in 1 .. Count loop
+         if Services (I).Pid > 0 and then Services (I).What /= Environment_Line then
+            Any := True;
+         end if;
+      end loop;
+      exit when not Any or else Now > Until_Time;
+   end loop;
+   E := Send_Signal (-1, Signal_Term);
+   Sleep (1000);
+   E := Send_Signal (-1, Signal_Kill);
+   Sleep (200);
+   Reap;
+   Sync_Disks;
+   Run_Command ("swapoff -a", 10_000);
+   -- Our own log is the last file open for writing: close it, and from
+   -- here on only the console hears from us.
+   if Log_Fd >= 0 then
+      Close_File (Log_Fd);
+   end if;
+   Log_Fd := -2;
+   Run_Command ("umount -a -r -t nosysfs,proc,devtmpfs,devpts,tmpfs,cgroup2", 15_000);
+   -- The root last: read-only, so it is consistent when the power goes.
+   E := Unchecked_Syscall (165, C_Address (None), C_Address (Root), C_Address (None),
+                           32 + 1, 0);           -- MS_REMOUNT | MS_RDONLY
+   if E < 0 then
+      Say ("cannot make / read-only: " & Error_Message (E));
+   end if;
+   Sync_Disks;
+   Say ("goodbye");
+   E := Stop_Machine (How);
+   Say ("the kernel would not stop: " & Error_Message (E));
+   loop
+      Sleep (60_000);
+   end loop;
+end Shut_Down;
+
+-- Process 1 ------------------------------------------------------------------
+
+procedure Serve is
+   Next  : Integer;
+   Wait  : Integer;
+   T     : Integer;
+begin
+   for I in 1 .. Count loop
+      case Services (I).What is
+         when Once =>
+            Say ("running " & Services (I).Name);
+            Run_Once (I, 120_000);
+         when Start =>
+            if Launch (I) > 0 then
+               Say ("started " & Services (I).Name);
+            else
+               Services (I).Due := Now + 2000;
+            end if;
+         when others =>
+            null;
+      end case;
+      exit when Shutdown_Request /= 0;
+   end loop;
+   Say ("the system is up");
+   loop
+      exit when Shutdown_Request /= 0;
+      -- Whatever is due now, and how long until the next thing.
+      T := Now;
+      Next := T + 60_000;
+      for I in 1 .. Count loop
+         if (Services (I).What = Start or else Services (I).What = Every)
+           and then Services (I).Pid = 0 and then Services (I).Due > 0
+         then
+            if Services (I).Due <= T then
+               if Launch (I) < 0 then
+                  Services (I).Due := T + 10_000;
+               end if;
+            elsif Services (I).Due < Next then
+               Next := Services (I).Due;
+            end if;
+         end if;
+      end loop;
+      Wait := Next - Now;
+      if Wait < 0 then
+         Wait := 0;
+      end if;
+      Handle (Next_Signal (Wait));
+   end loop;
+   Shut_Down (Shutdown_Request);
+end Serve;
+
+-- Without a configuration: Vesta 0.2's way -------------------------------------
+
+User_Name : Text := "athenadriauser";
+Home      : Text := "/home/athenadriauser";
+Shell     : Text := "/bin/sh";
+
+function Environment_List return Text is
+begin
+   return Item ("HOME=" & Home) & Item ("USER=" & User_Name)
+     & Item ("LOGNAME=" & User_Name) & Item ("SHELL=" & Shell)
+     & Item ("PATH=/bin:/sbin:/usr/bin") & Item ("TERM=linux")
+     & Item ("PWD=" & Home);
+end Environment_List;
+
+-- The /etc/passwd entry for user 1000 (Athenadria is single-user).
+procedure Find_First_User is
+   T    : constant Text := Read_All ("/etc/passwd");
+   C    : Line_Cursor;
+   Line : Text;
+begin
+   while Next_Line (T, C, Line) loop
+      if Field (Line, 3, ':') = "1000" then
+         User_Name := Field (Line, 1, ':');
+         Home := Field (Line, 6, ':');
+         if Length (Field (Line, 7, ':')) > 0 then
+            Shell := Field (Line, 7, ':');
+         end if;
+      end if;
+   end loop;
+end Find_First_User;
+
+-- A new login shell on the console, in its own session, as the
+-- terminal's foreground process group. Its process number, or negative.
+function Start_Shell return Integer is
+   Pid : constant Integer := Fork;
+   E   : Integer;
+begin
+   if Pid /= 0 then
+      return Pid;
+   end if;
+   Plain_Signals;
+   E := New_Session;
+   E := Take_Terminal (0);
+   if Change_Directory (Home) < 0 then
+      E := Change_Directory ("/");
+   end if;
+   E := Execute (Shell, Item ("-sh") & Item ("-c")
+                 & Item (". /etc/profile 2>/dev/null; exec " & Shell & " -i"),
+                 Environment_List);
+   Error ("cannot run " & Shell & ": " & Error_Message (E));
+   Stop (127);
+   return -1;
+end Start_Shell;
+
+procedure Keep_A_Shell is
+   Shell_Pid    : Integer := 0;
+   Started      : Integer;
+   Quick_Deaths : Natural := 0;
+   Got          : Integer;
+begin
+   Find_First_User;
+   if Exists ("/etc/rc") then
+      Count := 1;
+      Services (1).What := Once;
+      Services (1).Name := "rc";
+      Services (1).Command := "/bin/sh /etc/rc";
+      Run_Once (1, 600_000);
+      Count := 0;
+   end if;
+   loop
+      exit when Shutdown_Request /= 0;
+      if Shell_Pid <= 0 then
+         Started := Now;
+         Shell_Pid := Start_Shell;
+         if Shell_Pid < 0 then
+            Say ("cannot start a shell; trying again in 5 seconds");
+            Sleep (5000);
+         end if;
+      end if;
+      Handle (Next_Signal (1000));
+      loop
+         Cell (8) := 0;
+         Got := Unchecked_Syscall (61, -1, Unchecked_Address (Cell) + 64, 1, 0);
+         exit when Got <= 0;
+         if Got = Shell_Pid then
+            Shell_Pid := 0;
+            -- The fire went out: light it again, but not in a tight loop
+            -- if the shell can't even start.
+            if Now - Started < 2000 then
+               Quick_Deaths := Quick_Deaths + 1;
+            else
+               Quick_Deaths := 0;
+            end if;
+            if Quick_Deaths >= 5 then
+               Say ("the shell keeps ending at once; waiting 10 seconds");
+               Sleep (10_000);
+               Quick_Deaths := 0;
+            end if;
+         end if;
+      end loop;
+   end loop;
+   Shut_Down (Shutdown_Request);
+end Keep_A_Shell;
+
+procedure Init is
+begin
+   Take_Signals;
+   Mount_Basics;
+   Say ("Vesta " & Version & ", Athenadria's init, is keeping the hearth");
+   if Load_Config then
+      Serve;
+   else
+      Say ("no " & Config_Path & ": keeping a shell on the console");
+      Keep_A_Shell;
+   end if;
+end Init;
+
+-- poweroff, reboot, halt ------------------------------------------------------
+
+-- Ask process 1 to shut down, if it is Vesta.
+procedure Ask_Init (Signal : Integer; What : Text) is
+   Comm : constant Text := Read_All ("/proc/1/comm");
+   E    : Integer;
+begin
+   if Comm /= "vesta" & Character (10) then
+      Error ("process 1 is not Vesta, so I won't " & What
+             & " (use the running init's own command)");
+      Set_Exit_Code (1);
+      return;
+   end if;
+   E := Send_Signal (1, Signal);
+   if E < 0 then
+      Error ("cannot ask process 1 to " & What & ": " & Error_Message (E));
+      Set_Exit_Code (1);
+   end if;
+end Ask_Init;
+
+-- The last part of a path.
+function Base_Name (P : Text) return Text is
+   First : Positive := 1;
+begin
+   for I in 1 .. Length (P) loop
+      if P (I) = '/' then
+         First := I + 1;
+      end if;
+   end loop;
+   if First > Length (P) then
+      return "";
+   end if;
+   return P (First .. Length (P));
+end Base_Name;
+
+procedure Main is
+   Name : constant Text := Base_Name (Command_Name);
+begin
+   Program_Name := Name;
+   if Process_Id = 1 then
+      Program_Name := "vesta";
+      if Argument_Count >= 1 and then Length (Argument (Argument_Count)) > 5
+        and then Argument (Argument_Count) (Length (Argument (Argument_Count)) - 4
+                                             .. Length (Argument (Argument_Count))) = ".conf"
+      then
+         Config_Path := Argument (Argument_Count);
+      end if;
+      Init;                                  -- never returns
+   elsif Name = "poweroff" then
+      Ask_Init (Signal_Usr2, "power off");
+   elsif Name = "reboot" then
+      Ask_Init (Signal_Term, "restart");
+   elsif Name = "halt" then
+      Ask_Init (Signal_Usr1, "halt");
+   elsif Argument_Count >= 1 and then Argument (1) = "--check" then
+      if Argument_Count = 2 then
+         Config_Path := Argument (2);
+      end if;
+      -- Read the configuration and say what it would do.
+      if not Load_Config then
+         Print ("no ", Config_Path);
+         Set_Exit_Code (1);
+         return;
+      end if;
+      for I in 1 .. Count loop
+         Put (Image (Services (I).What), " ", Services (I).Name);
+         if Services (I).What = Every then
+            Put (" every ", Image (Services (I).Seconds), " s");
+         end if;
+         if Length (Services (I).User) > 0 then
+            Put (" as ", Services (I).User);
+         end if;
+         Print (": ", Services (I).Command);
+      end loop;
+   else
+      Print ("vesta ", Version, ": Athenadria's init. As process 1 it starts the system");
+      Print ("from ", Config_Path, "; as poweroff, reboot or halt it stops it.");
+      Print ("vesta --check [FILE] reads the configuration and shows what it would do.");
+      if Argument_Count > 0 then
+         Set_Exit_Code (1);
+      end if;
+   end if;
+end Main;

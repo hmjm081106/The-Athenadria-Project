@@ -1,0 +1,20 @@
+#!/bin/sh
+# installer: on an install medium - one with /etc/athenadria/live-installer -
+# the Athenadria installer on the first screen, in place of the desktop, and
+# again whenever it ends. On any other machine it does nothing (it sleeps,
+# so Vesta has nothing to start again). Vesta runs it: vesta.conf, start
+# installer. (Stage 4 of the installer never copies that marker, so an
+# installed system starts its desktop.)
+if [ ! -e /etc/athenadria/live-installer ]; then
+  exec sleep 2147483647
+fi
+chvt 1 2>/dev/null
+exec setsid -c sh -c '
+  export TERM=linux PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+  while :; do
+    clear
+    /usr/local/sbin/athenadria-install
+    echo
+    echo "  The installer has ended. Press Enter to start it again."
+    read answer
+  done' < /dev/tty1 > /dev/tty1 2>&1

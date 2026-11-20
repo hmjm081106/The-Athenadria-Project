@@ -1,0 +1,459 @@
+-- What Athenadria's network programs share: talking to the kernel's
+-- sockets, building and reading packets byte by byte, IPv4 addresses
+-- as numbers, and looking a name up in the DNS.
+--
+-- An IPv4 address is kept as one Integer, the first number highest:
+-- 192.168.8.1 is 16#C0A8_0801#.
+package Net is
+
+   type Packet is array (0 .. 2047) of U8;
+   type Words is array (0 .. 15) of Integer;    -- for the kernel to fill in
+
+   Kernel_Cells : Words;
+
+   function Cells_At return Address is
+   begin
+      return Unchecked_Address (Kernel_Cells);
+   end Cells_At;
+
+   -- Bytes in network order (biggest first) ---------------------------------
+
+   procedure Put_8 (P : in out Packet; At_Byte : Natural; V : Integer) is
+   begin
+      P (At_Byte) := U8 (V and 255);
+   end Put_8;
+
+   procedure Put_16 (P : in out Packet; At_Byte : Natural; V : Integer) is
+   begin
+      P (At_Byte) := U8 (Shift_Right (V, 8) and 255);
+      P (At_Byte + 1) := U8 (V and 255);
+   end Put_16;
+
+   procedure Put_32 (P : in out Packet; At_Byte : Natural; V : Integer) is
+   begin
+      Put_16 (P, At_Byte, Shift_Right (V, 16) and 16#FFFF#);
+      Put_16 (P, At_Byte + 2, V and 16#FFFF#);
+   end Put_32;
+
+   function Get_8 (P : Packet; At_Byte : Natural) return Integer is
+   begin
+      return Integer (P (At_Byte));
+   end Get_8;
+
+   function Get_16 (P : Packet; At_Byte : Natural) return Integer is
+   begin
+      return Integer (P (At_Byte)) * 256 + Integer (P (At_Byte + 1));
+   end Get_16;
+
+   function Get_32 (P : Packet; At_Byte : Natural) return Integer is
+   begin
+      return Get_16 (P, At_Byte) * 65_536 + Get_16 (P, At_Byte + 2);
+   end Get_32;
+
+   procedure Clear (P : in out Packet) is
+   begin
+      for I in 0 .. 2047 loop
+         P (I) := 0;
+      end loop;
+   end Clear;
+
+   -- Addresses --------------------------------------------------------------
+
+   -- "192.168.8.1" as a number, or -1 if it is not four numbers 0..255.
+   function Parse_Address (T : Text) return Integer is
+      V     : Integer := 0;
+      Part  : Integer := -1;
+      Parts : Integer := 0;
+      C     : Character;
+   begin
+      for I in 1 .. Length (T) loop
+         C := T (I);
+         if C in '0' .. '9' then
+            if Part < 0 then
+               Part := 0;
+            end if;
+            Part := Part * 10 + (Integer (C) - 48);
+            if Part > 255 then
+               return -1;
+            end if;
+         elsif C = '.' and Part >= 0 and Parts < 3 then
+            V := V * 256 + Part;
+            Part := -1;
+            Parts := Parts + 1;
+         else
+            return -1;
+         end if;
+      end loop;
+      if Part < 0 or Parts /= 3 then
+         return -1;
+      end if;
+      return V * 256 + Part;
+   end Parse_Address;
+
+   function Address_Image (A : Integer) return Text is
+   begin
+      return Image (Shift_Right (A, 24) and 255) & '.' & Image (Shift_Right (A, 16) and 255)
+        & '.' & Image (Shift_Right (A, 8) and 255) & '.' & Image (A and 255);
+   end Address_Image;
+
+   -- Prefix length 24 as the mask 255.255.255.0, and back.
+   function Mask_Of (Prefix : Natural) return Integer is
+   begin
+      if Prefix = 0 then
+         return 0;
+      end if;
+      return Shift_Left (16#FFFF_FFFF#, 32 - Prefix) and 16#FFFF_FFFF#;
+   end Mask_Of;
+
+   function Prefix_Of (Mask : Integer) return Natural is
+      N : Natural := 0;
+   begin
+      for B in reverse 0 .. 31 loop
+         exit when (Shift_Right (Mask, B) and 1) = 0;
+         N := N + 1;
+      end loop;
+      return N;
+   end Prefix_Of;
+
+   -- A struct sockaddr_in, for the kernel.
+   type Socket_Address is array (0 .. 15) of U8;
+
+   procedure Fill_Address (S : in out Socket_Address; Addr : Integer; Port : Natural) is
+   begin
+      for I in 0 .. 15 loop
+         S (I) := 0;
+      end loop;
+      S (0) := 2;                                      -- AF_INET (little-endian)
+      S (2) := U8 (Shift_Right (Port, 8) and 255);     -- the port, biggest first
+      S (3) := U8 (Port and 255);
+      S (4) := U8 (Shift_Right (Addr, 24) and 255);
+      S (5) := U8 (Shift_Right (Addr, 16) and 255);
+      S (6) := U8 (Shift_Right (Addr, 8) and 255);
+      S (7) := U8 (Addr and 255);
+   end Fill_Address;
+
+   -- Sockets ----------------------------------------------------------------
+
+   Close_On_Exec : constant Integer := 524_288;
+
+   -- A UDP socket, or a negative error.
+   function Udp_Socket return Integer is
+   begin
+      return Unchecked_Syscall (41, 2, 2 + Close_On_Exec, 17);
+   end Udp_Socket;
+
+   procedure Close (Fd : Integer) is
+   begin
+      Unchecked_Syscall (3, Fd);
+   end Close;
+
+   function Set_Option (Fd, Level, Name, Value : Integer) return Integer is
+   begin
+      Kernel_Cells (0) := Value;
+      return Unchecked_Syscall (54, Fd, Level, Name, Cells_At, 4);
+   end Set_Option;
+
+   -- The socket only sends and hears through this network device.
+   function Bind_To_Device (Fd : Integer; Device : Text) return Integer is
+      D : constant Text := Device & Character (0);
+   begin
+      return Unchecked_Syscall (54, Fd, 1, 25, Unchecked_Address (D) + 8, Length (D));
+   end Bind_To_Device;
+
+   function Bind (Fd : Integer; Addr : Integer; Port : Natural) return Integer is
+      S : Socket_Address;
+   begin
+      Fill_Address (S, Addr, Port);
+      return Unchecked_Syscall (49, Fd, Unchecked_Address (S), 16);
+   end Bind;
+
+   -- Send the first Count bytes of P; the number sent, or an error.
+   function Send_To (Fd : Integer; P : Packet; Count : Natural; Addr : Integer; Port : Natural)
+     return Integer is
+      S : Socket_Address;
+   begin
+      Fill_Address (S, Addr, Port);
+      return Unchecked_Syscall (44, Fd, Unchecked_Address (P), Count, 0, Unchecked_Address (S), 16);
+   end Send_To;
+
+   -- True once Fd has something to read, False after Milliseconds.
+   function Wait_Readable (Fd : Integer; Milliseconds : Integer) return Boolean is
+      R : Integer;
+   begin
+      Kernel_Cells (0) := Fd + Shift_Left (1, 32);     -- struct pollfd: fd, POLLIN
+      R := Unchecked_Syscall (7, Cells_At, 1, Milliseconds);
+      return R > 0;
+   end Wait_Readable;
+
+   -- What arrived: how many bytes, or an error. Last_Sender is who sent it.
+   Last_Sender : Integer := 0;
+
+   function Receive (Fd : Integer; P : in out Packet) return Integer is
+      S : Socket_Address;
+      R : Integer;
+   begin
+      Kernel_Cells (1) := 16;
+      R := Unchecked_Syscall (45, Fd, Unchecked_Address (P), 2048, 0, Unchecked_Address (S),
+                              Cells_At + 8);
+      Last_Sender := Integer (S (4)) * 16#100_0000# + Integer (S (5)) * 16#1_0000#
+        + Integer (S (6)) * 256 + Integer (S (7));
+      return R;
+   end Receive;
+
+   -- Milliseconds since some moment at start-up (CLOCK_MONOTONIC).
+   function Now return Integer is
+   begin
+      Unchecked_Syscall (228, 1, Cells_At);
+      return Kernel_Cells (0) * 1000 + Kernel_Cells (1) / 1_000_000;
+   end Now;
+
+   procedure Sleep (Milliseconds : Natural) is
+   begin
+      Kernel_Cells (0) := Milliseconds / 1000;
+      Kernel_Cells (1) := (Milliseconds mod 1000) * 1_000_000;
+      Unchecked_Syscall (35, Cells_At, 0);
+   end Sleep;
+
+   -- Files ------------------------------------------------------------------
+
+   type File_Buffer is array (1 .. 4096) of U8;
+   File_Data : File_Buffer;
+
+   -- A whole small file as Text, or "".
+   function Read_All (Path : Text) return Text is
+      Fd  : constant Integer := Open_File (Path);
+      Got : Integer;
+      T   : Text := "";
+   begin
+      if Fd < 0 then
+         return "";
+      end if;
+      loop
+         Got := Read_Bytes (Fd, File_Data);
+         exit when Got <= 0;
+         for I in 1 .. Got loop
+            T := T & Character (File_Data (I));
+         end loop;
+         exit when Length (T) >= 1_000_000;
+      end loop;
+      Close_File (Fd);
+      return T;
+   end Read_All;
+
+   -- Replace a file in one step: write PATH.new, then rename it over PATH.
+   function Write_Whole (Path, Contents : Text; Mode : Natural) return Boolean is
+      Fd : constant Integer := Create_File (Path & ".new", Mode);
+      N  : constant Natural := Length (Contents);
+      B  : File_Buffer;
+      K  : Natural := 0;
+   begin
+      if Fd < 0 then
+         return False;
+      end if;
+      for I in 1 .. N loop
+         K := K + 1;
+         B (K) := U8 (Integer (Contents (I)));
+         if K = 4096 or I = N then
+            if Write_All (Fd, B, K) /= 0 then
+               Close_File (Fd);
+               return False;
+            end if;
+            K := 0;
+         end if;
+      end loop;
+      Close_File (Fd);
+      return Rename_File (Path & ".new", Path) = 0;
+   end Write_Whole;
+
+   -- The Nth word of a line (words are split by spaces and tabs), or "".
+   function Word (Line : Text; N : Positive) return Text is
+      K     : Natural := 0;
+      Start : Natural := 0;
+   begin
+      for I in 1 .. Length (Line) + 1 loop
+         if I > Length (Line) or else Line (I) = ' ' or else Line (I) = Character (9)
+           or else Line (I) = Character (10) or else Line (I) = Character (13)
+         then
+            if Start > 0 then
+               K := K + 1;
+               if K = N then
+                  return Line (Start .. I - 1);
+               end if;
+               Start := 0;
+            end if;
+         elsif Start = 0 then
+            Start := I;
+         end if;
+      end loop;
+      return "";
+   end Word;
+
+   -- Line N (1 = the first) of T, without its end, or "" past the end.
+   -- Lines_In says how many there are.
+   function Lines_In (T : Text) return Natural is
+      N : Natural := 0;
+   begin
+      for I in 1 .. Length (T) loop
+         if T (I) = Character (10) or I = Length (T) then
+            N := N + 1;
+         end if;
+      end loop;
+      return N;
+   end Lines_In;
+
+   function Line_Of (T : Text; N : Positive) return Text is
+      K     : Natural := 1;
+      Start : Positive := 1;
+   begin
+      for I in 1 .. Length (T) loop
+         if T (I) = Character (10) then
+            if K = N then
+               return T (Start .. I - 1);
+            end if;
+            K := K + 1;
+            Start := I + 1;
+         end if;
+      end loop;
+      if K = N and Start <= Length (T) then
+         return T (Start .. Length (T));
+      end if;
+      return "";
+   end Line_Of;
+
+   -- The DNS ------------------------------------------------------------------
+
+   -- The name servers /etc/resolv.conf names, each followed by a space.
+   function Name_Servers return Text is
+      T : constant Text := Read_All ("/etc/resolv.conf");
+      L : Text;
+      S : Text := "";
+   begin
+      for N in 1 .. Lines_In (T) loop
+         L := Line_Of (T, N);
+         if Word (L, 1) = "nameserver" and Parse_Address (Word (L, 2)) >= 0 then
+            S := S & Word (L, 2) & ' ';
+         end if;
+      end loop;
+      return S;
+   end Name_Servers;
+
+   Query_Id : Integer := 16#4154#;
+
+   -- Ask Server for Name's IPv4 address: the address, or -1.
+   function Ask (Server : Integer; Name : Text) return Integer is
+      Fd      : constant Integer := Udp_Socket;
+      P       : Packet;
+      N       : Natural := 13;
+      Start   : Natural := 12;          -- where this label's length goes
+      Run     : Natural := 0;
+      Started : constant Integer := Now;
+   begin
+      if Fd < 0 then
+         return -1;
+      end if;
+      Query_Id := (Query_Id * 75 + 74) mod 65_537 mod 65_536;
+      Clear (P);
+      Put_16 (P, 0, Query_Id);
+      Put_16 (P, 2, 16#0100#);            -- a standard query; recursion wanted
+      Put_16 (P, 4, 1);                   -- one question
+      -- The name as labels: "athenadria.org" is 10 athenadria 3 org 0.
+      for I in 1 .. Length (Name) loop
+         exit when N > 300;
+         if Name (I) = '.' then
+            Put_8 (P, Start, Run);
+            Start := N;
+            N := N + 1;
+            Run := 0;
+         else
+            Put_8 (P, N, Integer (Name (I)));
+            N := N + 1;
+            Run := Run + 1;
+         end if;
+      end loop;
+      Put_8 (P, Start, Run);
+      return Ask_Rest (Fd, P, N, Server, Started);
+   end Ask;
+
+   -- (Ask's second half: send, wait, read the answer.)
+   function Ask_Rest (Fd : Integer; P : in out Packet; Len : Natural; Server, Started : Integer)
+     return Integer is
+      N       : Natural := Len;
+      Got     : Integer;
+      Pos     : Natural;
+      Kind, Size, Answers : Integer;
+   begin
+      Put_8 (P, N, 0);
+      Put_16 (P, N + 1, 1);                -- type A
+      Put_16 (P, N + 3, 1);                -- class IN
+      N := N + 5;
+      for Attempt in 1 .. 2 loop
+         if Send_To (Fd, P, N, Server, 53) = N then
+            while Now - Started < Attempt * 2500 and Wait_Readable (Fd, 2500) loop
+               Got := Receive (Fd, P);
+               if Got >= 12 and Last_Sender = Server and Get_16 (P, 0) = Query_Id
+                 and (Get_8 (P, 3) and 15) = 0
+               then
+                  Answers := Get_16 (P, 6);
+                  Pos := 12;
+                  -- Step over the question: its name, type and class.
+                  while Pos < Got and then Get_8 (P, Pos) /= 0 and then Get_8 (P, Pos) < 192 loop
+                     Pos := Pos + Get_8 (P, Pos) + 1;
+                  end loop;
+                  if Pos < Got and then Get_8 (P, Pos) >= 192 then
+                     Pos := Pos + 2;
+                  else
+                     Pos := Pos + 1;
+                  end if;
+                  Pos := Pos + 4;
+                  for A in 1 .. Answers loop
+                     exit when Pos >= Got;
+                     -- The answer's name: labels, or a pointer back (two bytes).
+                     while Pos < Got and then Get_8 (P, Pos) /= 0 and then Get_8 (P, Pos) < 192 loop
+                        Pos := Pos + Get_8 (P, Pos) + 1;
+                     end loop;
+                     if Pos < Got and then Get_8 (P, Pos) >= 192 then
+                        Pos := Pos + 2;
+                     else
+                        Pos := Pos + 1;
+                     end if;
+                     exit when Pos + 10 > Got;
+                     Kind := Get_16 (P, Pos);
+                     Size := Get_16 (P, Pos + 8);
+                     Pos := Pos + 10;
+                     if Kind = 1 and Size = 4 and Pos + 4 <= Got then
+                        Close (Fd);
+                        return Get_32 (P, Pos);
+                     end if;
+                     Pos := Pos + Size;
+                  end loop;
+                  Close (Fd);
+                  return -1;
+               end if;
+            end loop;
+         end if;
+      end loop;
+      Close (Fd);
+      return -1;
+   end Ask_Rest;
+
+   -- Name's IPv4 address (Name may already be one), or -1.
+   function Look_Up (Name : Text) return Integer is
+      Servers : constant Text := Name_Servers;
+      A       : Integer := Parse_Address (Name);
+      S       : Integer;
+   begin
+      if A >= 0 or Length (Name) = 0 or Length (Name) > 250 or Name (Length (Name)) = '.' then
+         return A;
+      end if;
+      for K in 1 .. 4 loop
+         S := Parse_Address (Word (Servers, K));
+         exit when S < 0;
+         A := Ask (S, Name);
+         if A >= 0 then
+            return A;
+         end if;
+      end loop;
+      return -1;
+   end Look_Up;
+
+end Net;
