@@ -1,6 +1,6 @@
 name=athenadria-tuning
 version=1.0
-release=1
+release=2
 summary="Boot-persistent system tuning: the bfq I/O scheduler, applied by udev"
 homepage=https://athenadria.local
 license="All Rights Reserved"
@@ -21,8 +21,8 @@ options=(local)
 # Three files, each doing one job:
 #   modules-load.d  loads bfq, which the kernel has as =m, not builtin
 #   udev rule       applies it to every whole disk, now and on hotplug
-#   service         reloads + re-triggers, so the rule's effect does not
-#                   depend on whether the module beat coldplug
+#   (a systemd service used to reload + re-trigger; under Vesta, vesta-dev
+#   applies bfq from /etc/vesta/devices.conf, after loading the module)
 _src=/var/lib/minerva/recipes/athenadria-tuning/src
 
 stage() {
@@ -30,13 +30,6 @@ stage() {
         "$STAGE/etc/modules-load.d/athenadria-bfq.conf"
     install -Dm644 "$_src/60-athenadria-ioscheduler.rules" \
         "$STAGE/etc/udev/rules.d/60-athenadria-ioscheduler.rules"
-    install -Dm644 "$_src/athenadria-ioscheduler.service" \
-        "$STAGE/etc/systemd/system/athenadria-ioscheduler.service"
-
-    # Ship the unit already enabled. This symlink is exactly what
-    # `systemctl enable` creates - the installer has no chance to run
-    # systemctl inside a target root that is not booted.
-    install -d "$STAGE/etc/systemd/system/multi-user.target.wants"
-    ln -sf /etc/systemd/system/athenadria-ioscheduler.service \
-        "$STAGE/etc/systemd/system/multi-user.target.wants/athenadria-ioscheduler.service"
+    # (1.0-2: no systemd service any more - Athenadria runs Vesta, whose
+    # vesta-dev sets bfq itself, from /etc/vesta/devices.conf.)
 }
