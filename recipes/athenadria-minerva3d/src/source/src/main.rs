@@ -143,9 +143,10 @@ fn focus_from_env(gr: Res<Gr>, mut sel: ResMut<Sel>) {
 fn main() {
     let g = load();
     println!(
-        "minerva3d: {} packages, {} linkage edges",
+        "minerva3d: {} packages, {} linkage edges, from {}",
         g.nodes.len(),
-        g.edges.len()
+        g.edges.len(),
+        g.source
     );
 
     App::new()
@@ -508,6 +509,14 @@ fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
                 .map(|s| (p, h, s))
                 .or_else(|| gr.0.edge_sonames(h, p).map(|s| (h, p, s)));
             if let Some((dep, prov, sos)) = link {
+                if sos.is_empty() {
+                    // a link minerva.db records but Minerva has not measured
+                    *text = Text::new(format!(
+                        "{}\n   needs\n  {}\n\n  (recorded in minerva.db;\n  no library detail)",
+                        gr.0.nodes[dep].name, gr.0.nodes[prov].name,
+                    ));
+                    return;
+                }
                 *text = Text::new(format!(
                     "{}\n   needs\n  {}\n\n  through {} shared librar{}:\n{}",
                     gr.0.nodes[dep].name,
@@ -529,10 +538,12 @@ fn info(gr: Res<Gr>, sel: Res<Sel>, mut q: Query<&mut Text, With<InfoText>>) {
             format!(
                 "Athenadria\n\n\
                  {n} packages\n\
-                 {e} linkage edges\n\n\
+                 {e} linkage edges\n\
+                 from {}\n\n\
                  {cores} core    {orph} orphaned\n\n\
                  gold core   lapis library\n\
-                 teal leaf   grey orphan"
+                 teal leaf   grey orphan",
+                gr.0.source
             )
         }
         Some(i) => {
