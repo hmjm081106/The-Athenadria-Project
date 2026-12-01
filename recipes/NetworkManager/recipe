@@ -1,17 +1,19 @@
 name=NetworkManager
 version=1.58.1
-release=1
+release=2
 summary="NetworkManager"
 homepage=https://www.x.org/
 license="custom"
 
 sources=(https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/archive/${version}/NetworkManager-${version}.tar.gz)
-sha256=(a33fc2b873254985011be56a754945ac6840b9995816e3e3eb3d9d1edcd1261a)
+# GitLab makes this archive on request, so its bytes changed (2026-11-21) while its
+# contents did not: checked file for file against git tag 1.58.1 (7406dfbc).
+sha256=(8d112eefc0e0e15d44e93453a8a16760ec07a4037e1f93097abdf55abd5dca2d)
 watch=index:https://gitlab.freedesktop.org/NetworkManager/NetworkManager/-/archive/1.58.1/
 
 
 build() {
-    meson setup $name-$version build --prefix=/usr --buildtype=release -Dsystemd_journal=false -Dselinux=false -Dpolkit=false -Dbluez5_dun=false -Dmodem_manager=false -Dteamdctl=false -Dconcheck=false -Ddocs=false -Dintrospection=false -Dqt=false -Dtests=no -Dclat=false -Dlibaudit=no -Dcrypto=null -Dppp=false -Dovs=false -Dnmtui=false -Dnm_cloud_setup=false -Dnbft=false -Dman=false;
+    meson setup $name-$version build --prefix=/usr --buildtype=release -Dsystemd_journal=false -Dselinux=false -Dpolkit=false -Dbluez5_dun=false -Dmodem_manager=false -Dteamdctl=false -Dconcheck=false -Ddocs=false -Dintrospection=false -Dqt=false -Dtests=no -Dclat=false -Dlibaudit=no -Dcrypto=null -Dppp=false -Dovs=false -Dnmtui=true -Dnm_cloud_setup=false -Dnbft=false -Dman=false;
     meson compile -C build
 }
 

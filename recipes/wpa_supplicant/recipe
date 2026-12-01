@@ -1,6 +1,6 @@
 name=wpa_supplicant
 version=2.12
-release=1
+release=2
 summary="wpa_supplicant"
 homepage=https://w1.fi/wpa_supplicant/
 license="custom"
@@ -35,10 +35,12 @@ CONFIG_PKCS12=y
 CONFIG_IPV6=y
 CONFIG_DEBUG_SYSLOG=y
 CONFIG_WPS=y
-CONFIG_DBUS=y
+# NetworkManager drives WiFi through this D-Bus interface (wpa_supplicant -u)
+CONFIG_CTRL_IFACE_DBUS_NEW=y
+CONFIG_CTRL_IFACE_DBUS_INTRO=y
 CFGEOF
 
-    make -j8
+    make -j8 BINDIR=/usr/sbin
 }
 
 stage() {
@@ -46,7 +48,8 @@ stage() {
     install -Dm755 wpa_supplicant "$STAGE/usr/sbin/wpa_supplicant";
     install -Dm755 wpa_cli "$STAGE/usr/bin/wpa_cli";
     install -Dm755 wpa_passphrase "$STAGE/usr/bin/wpa_passphrase";
-    install -Dm644 dbus/fi.w1.wpa_supplicant1.service "$STAGE/usr/share/dbus-1/system-services/fi.w1.wpa_supplicant1.service";
+    # No D-Bus activation file: Vesta starts wpa_supplicant (vesta.conf, start
+    # wifi). With one, D-Bus could start a second copy for NetworkManager first.
     install -Dm644 systemd/wpa_supplicant.service "$STAGE/usr/lib/systemd/system/wpa_supplicant.service";
     install -Dm644 dbus/dbus-wpa_supplicant.conf "$STAGE/usr/share/dbus-1/system.d/wpa_supplicant.conf"
 }
