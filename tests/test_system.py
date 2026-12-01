@@ -324,7 +324,7 @@ check("localtime is a symlink",
 check("localtime points into zoneinfo",
       os.readlink(f.target_path("/etc/localtime")).endswith(
           "zoneinfo/UTC"))
-check("resolv.conf is a plain file for vesta-net",
+check("resolv.conf is a plain file for NetworkManager",
       not os.path.islink(f.target_path("/etc/resolv.conf")))
 check("install.conf landed for the later stages",
       "cmdline=" in f.target_text("/etc/athenadria/install.conf"))

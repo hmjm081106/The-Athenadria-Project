@@ -81,17 +81,32 @@ def kernel_config(release=None):
     # running, which is the only moment the answer can change anything.
     path = release if ("/" in release or os.path.isfile(release)) \
         else f"/boot/config-{release}"
+    # The running kernel also carries its own config (/proc/config.gz). Fall
+    # back to it when the config- file is missing: a kernel installed without
+    # one (7.2.8-pm7, at first) made every build-time row read "not set" and
+    # the installer refused an Intel laptop the kernel fully supports.
+    if not os.path.isfile(path) and release == os.uname().release:
+        try:
+            import gzip
+            with gzip.open("/proc/config.gz", "rt") as fh:
+                return _parse_config(fh)
+        except OSError:
+            return {}
     try:
         with open(path) as fh:
-            out = {}
-            for line in fh:
-                line = line.strip()
-                if line.startswith("CONFIG_") and "=" in line:
-                    k, v = line.split("=", 1)
-                    out[k] = v
-            return out
+            return _parse_config(fh)
     except OSError:
         return {}
+
+
+def _parse_config(lines):
+    out = {}
+    for line in lines:
+        line = line.strip()
+        if line.startswith("CONFIG_") and "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    return out
 
 
 def cpu_vendors():

@@ -477,11 +477,11 @@ def etc_actions(luks_uuid, root_uuid, esp_uuid, swap_uuid=None,
         Action("symlink", "/etc/localtime",
                content=f"../usr/share/zoneinfo/{timezone}",
                why="the timezone chosen in the installer"),
-        # A plain file: vesta-net writes each network's name servers into
+        # A plain file: NetworkManager writes each network's name servers into
         # it (there is no systemd-resolved to link to any more).
         Action("write", "/etc/resolv.conf",
-               "# vesta-net writes the name servers here\n", mode=0o644,
-               why="vesta-net fills it in when a network is joined"),
+               "# NetworkManager writes the name servers here\n", mode=0o644,
+               why="NetworkManager fills it in when a network is joined"),
         # A new one, made here. Copying this machine's would give every
         # install the same identity (a fingerprint, and D-Bus keys on it);
         # leaving it empty only worked while systemd filled it in on the

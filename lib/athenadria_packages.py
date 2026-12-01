@@ -263,6 +263,35 @@ class InstalledSnapshot:
         return self.entries.get(name)
 
 
+def quick_missing(repo_dir=REPO_DIR, source_root="/", exclude=EXCLUDE):
+    """Installed packages with no archive NAMED for their installed version.
+
+    The installer's check before it erases a disk. plan() learns each
+    archive's version by opening it - 366 archives, ~7 GiB, about a minute -
+    so asking it on the Install screen left the screen silent for that long.
+    `minerva export` names every archive name-version-release.mnv.zst, so the
+    file name answers the same question in well under a second.
+
+    It is a precheck, not the authority: a file with the right name could
+    still be unreadable, and stage 2 runs plan() in full and refuses an
+    incomplete set. Returns [(name, "version-release"), ...].
+    """
+    if not os.path.isdir(repo_dir):
+        raise PackageError(f"no package repository at {repo_dir}")
+    files = set(os.listdir(repo_dir))
+    installed = InstalledSnapshot(db.Database(source_root), exclude)
+    missing = []
+    for name in installed.names():
+        entry = installed.get(name)
+        if entry is None or name in exclude:
+            continue
+        full = f"{entry.version}-{entry.release}"
+        if not any(f"{name}-{full}.mnv{ext}" in files
+                   for ext in (".zst", ".xz", ".gz")):
+            missing.append((name, full))
+    return missing
+
+
 def select(source_db, repo, exclude=EXCLUDE):
     """Choose one archive per installed package. Returns (chosen, missing).
 

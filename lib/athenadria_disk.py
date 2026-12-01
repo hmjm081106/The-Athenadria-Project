@@ -486,10 +486,12 @@ def kernel_cmdline(luks_uuid, root_uuid, vg=VG_NAME):
     rd.luks.uuid and rd.lvm.vg are what the initramfs uses to find and open
     the container before root exists; rootflags carries the subvolume, without
     which the kernel mounts the top level and finds no /sbin/init.
+    quiet loglevel=3: only real errors reach the screen, so the disk
+    password prompt is not buried under driver messages.
     """
     return (f"rd.luks.uuid={luks_uuid} rd.lvm.vg={vg} "
             f"root=UUID={root_uuid} rootflags=subvol=@ rw rootwait "
-            f"console=tty0")
+            f"console=tty0 quiet loglevel=3")
 
 
 # ----------------------------------------------------------------- executor --

@@ -144,6 +144,38 @@ if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
 else:
     B = DIM = R = GOOD = WARN = BAD = SEL = RULE = ""
 
+# Each screen is drawn in the same place: the cursor goes home and the
+# screen is cleared first, so making a choice does not push the menu down
+# the screen. What a choice has to say ("there is no timezone called ...")
+# is kept and shown under the next screen, where it is still in view.
+STILL = sys.stdout.isatty()
+_notes = []
+
+
+def screen():
+    """Start a screen: clear it, unless the output is not a terminal."""
+    if STILL:
+        sys.stdout.write("\033[H\033[2J")
+        sys.stdout.flush()
+
+
+def note(text):
+    """Something to say about the last choice, shown under the next screen."""
+    _notes.append(text)
+
+
+def show_notes():
+    for text in _notes:
+        print(f"\n  {text}")
+    _notes.clear()
+
+
+def wait_enter():
+    try:
+        input(f"\n  {DIM}Press Enter to go back.{R}")
+    except (EOFError, KeyboardInterrupt):
+        print()
+
 STRIKE = "\033[9m" if sys.stdout.isatty() and not os.environ.get("NO_COLOR") else ""
 
 
@@ -190,7 +222,7 @@ class Config:
         self.snapshots = "Timeshift (btrfs mode), 5 daily / 3 weekly / 2 monthly"
         self.profile = "i3 + Egyptian rice, applications preinstalled"
         self.audio = "PulseAudio"
-        self.network = "vesta-net"
+        self.network = "NetworkManager"
 
     def disk_label(self):
         size = disk_size_text(self.disk)
@@ -263,6 +295,7 @@ def fixed_rows(cfg):
 
 
 def render_main(cfg):
+    screen()
     print(f"\n{B}  Athenadria installer{R}   {DIM}guided install, "
           f"kernel {cfg.kernel}{R}")
     print(f"  {RULE}{'-' * 68}{R}")
@@ -276,6 +309,7 @@ def render_main(cfg):
     print(f"  {RULE}{'-' * 68}{R}")
     print(f"   {SEL}i{R}  Install")
     print(f"   {SEL}q{R}  Abort")
+    show_notes()
 
 
 def render_driver_menu(cfg, kind):
@@ -284,6 +318,7 @@ def render_driver_menu(cfg, kind):
     chosen = cfg.cpu_drivers if kind == "cpu" else cfg.gpu_drivers
     detected = cfg.detected_cpu if kind == "cpu" else cfg.detected_gpu
 
+    screen()
     print(f"\n{B}  {kind.upper()} drivers{R}   "
           f"{DIM}detected: {', '.join(detected) or 'none'}{R}")
     print(f"  {RULE}{'-' * 68}{R}")
@@ -303,6 +338,7 @@ def render_driver_menu(cfg, kind):
             print(f"  {SEL}{n}{R}  [{box}] {v:<8} {GOOD}ready{R} {here}")
     print(f"  {RULE}{'-' * 68}{R}")
     print(f"   {SEL}b{R}  Back")
+    show_notes()
 
 
 def _ask_password(label):
@@ -382,6 +418,7 @@ def list_disks():
 
 def choose_disk(cfg):
     disks = list_disks()
+    screen()
     print(f"\n{B}  Disk{R}   {DIM}everything on the chosen disk is erased{R}")
     print(f"  {RULE}{'-' * 68}{R}")
     if not disks:
@@ -393,6 +430,7 @@ def choose_disk(cfg):
             print(f"  {SEL}{n}{R}  {path:<16} {size:>9}  {model} {DIM}{tran}{R}")
     print(f"  {RULE}{'-' * 68}{R}")
     print(f"   {SEL}b{R}  Back")
+    show_notes()
     try:
         pick = input("\n  > ").strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -402,7 +440,7 @@ def choose_disk(cfg):
         return
     path, size, model, _tran, why = disks[int(pick) - 1]
     if why:
-        print(f"  {BAD}{path} cannot be used:{R} {why}")
+        note(f"{BAD}{path} cannot be used:{R} {why}")
         return
     print(f"\n  {BAD}{path} ({size} {model}) will be ERASED completely.{R}")
     try:
@@ -413,7 +451,7 @@ def choose_disk(cfg):
     if typed == os.path.basename(path):
         cfg.disk = path
     else:
-        print(f"  {DIM}not chosen{R}")
+        note(f"{DIM}{path} not chosen{R}")
 
 
 # -- the install -----------------------------------------------------------
@@ -569,6 +607,19 @@ def blockers(cfg):
             out.append(f"{what} is not set - it is mandatory")
     if not cfg.disk:
         out.append("no disk selected - nothing to install onto")
+    # Stage 2 refuses an incomplete package set, but only after stage 1 has
+    # erased the disk - a wiped machine and no Athenadria. Ask the same
+    # question here, before anything is touched. (Every build that is not
+    # exported leaves one of these behind: athenadria3d 0.9-4, 2026-11-30.)
+    try:
+        import athenadria_packages as P
+        missing = P.quick_missing()
+    except Exception as exc:  # noqa: BLE001 - any failure here blocks Install
+        out.append(f"the package set could not be read: {exc}")
+    else:
+        for name, ver in missing:
+            out.append(f"package {name} {ver} has no archive to install "
+                       f"from - run: minerva export {name}")
     if not cfg.gpu_drivers and cfg.detected_gpu:
         out.append("no GPU driver selected - the machine would have no display")
     # A GPU that drives a connected panel must keep its driver. Only
@@ -586,6 +637,7 @@ def blockers(cfg):
 
 
 def render_install(cfg):
+    screen()
     print(f"\n{B}  Install{R}")
     print(f"  {RULE}{'-' * 68}{R}")
     bad = blockers(cfg)
@@ -626,6 +678,8 @@ def main():
         cfg.detected_gpu = cfg.gpu_drivers
 
     if args.preview:
+        global STILL
+        STILL = False
         render_main(cfg)
         render_driver_menu(cfg, "cpu")
         render_driver_menu(cfg, "gpu")
@@ -644,9 +698,10 @@ def main():
             return 130
         if choice == "i":
             if render_install(cfg) != 0:
+                wait_enter()
                 continue
             if os.geteuid() != 0:
-                print(f"  {BAD}installing needs root{R}")
+                note(f"{BAD}installing needs root{R}")
                 continue
             print(f"\n  {BAD}Last chance: {cfg.disk} will be erased and "
                   f"Athenadria installed on it.{R}")
@@ -656,8 +711,9 @@ def main():
                 print()
                 continue
             if typed != "ERASE":
-                print(f"  {DIM}not installed{R}")
+                note(f"{DIM}not installed: ERASE was not typed{R}")
                 continue
+            screen()
             return run_install(cfg)
         if choice == "1":
             try:
@@ -668,7 +724,7 @@ def main():
             if keymap_exists(name):
                 cfg.keyboard = name
             elif name:
-                print(f"  {BAD}there is no keyboard layout called {name}{R}")
+                note(f"{BAD}there is no keyboard layout called {name}{R}")
             continue
         if choice == "2":
             try:
@@ -679,7 +735,7 @@ def main():
             if timezone_exists(name):
                 cfg.timezone = name
             elif name:
-                print(f"  {BAD}there is no timezone called {name}{R}")
+                note(f"{BAD}there is no timezone called {name}{R}")
             continue
         if choice == "3":
             choose_disk(cfg)
@@ -716,7 +772,8 @@ def main():
                     else:
                         target.append(v)
             continue
-        print(f"  {DIM}(choose a number, i or q){R}")
+        if choice:
+            note(f"{DIM}(choose a number, i or q){R}")
 
 
 if __name__ == "__main__":

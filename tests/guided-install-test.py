@@ -9,7 +9,51 @@ it, the three passwords (twice each), i, ERASE - then it waits for the six
 stages. Everything the installer shows goes to guided-install.log beside
 the image. The passwords are test ones, for that image only.
 """
-import os, pty, re, select, subprocess, sys, time
+import atexit, os, pty, re, select, signal, subprocess, sys, time
+
+# The installer's own names for what it opens on the target (athenadria-disk
+# defaults). A finished install closes them itself; a failed one leaves them
+# open - mounted, swap on, the VG active, LUKS open, the loop attached - and
+# the next run cannot start. Close exactly these, never the running system's.
+TARGET, VG, LUKS = "/mnt/athenadria", "athenadria_new", "athenadria_crypt"
+child = None
+
+
+def close_all():
+    if child:
+        # The menu and every stage it started share its process group (the
+        # pty made it a session leader): stop them all, or a stage still
+        # writing keeps the target busy.
+        try:
+            os.killpg(child, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        for _ in range(100):
+            try:
+                if os.waitpid(child, os.WNOHANG)[0]:
+                    break
+            except ChildProcessError:
+                break
+            time.sleep(0.1)
+        try:
+            os.killpg(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        time.sleep(1)
+    q = dict(capture_output=True)
+    mounts = [line.split()[1] for line in open("/proc/mounts")]
+    for m in sorted((m for m in mounts if m == TARGET or m.startswith(TARGET + "/")),
+                    reverse=True):
+        if subprocess.run(["umount", m], **q).returncode:
+            subprocess.run(["umount", "-l", m], **q)
+    subprocess.run(["swapoff", f"/dev/{VG}/swap"], **q)
+    subprocess.run(["vgchange", "-an", VG], **q)
+    if os.path.exists(f"/dev/mapper/{LUKS}"):
+        subprocess.run(["cryptsetup", "close", LUKS], **q)
+    out = subprocess.run(["losetup", "-j", img], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        subprocess.run(["losetup", "-d", line.split(":")[0]], **q)
+
 
 img = os.path.realpath(sys.argv[1])
 here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -17,9 +61,12 @@ log = open(os.path.join(os.path.dirname(img), "guided-install.log"), "w")
 loop = subprocess.run(["losetup", "-fP", "--show", img], capture_output=True,
                       text=True, check=True).stdout.strip()
 env = dict(os.environ, ATHENADRIA_INSTALL_TEST="1", NO_COLOR="1", TERM="linux")
+atexit.register(close_all)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # so atexit runs
 pid, fd = pty.fork()
 if pid == 0:
     os.execve(sys.executable, [sys.executable, os.path.join(here, "bin", "athenadria-install")], env)
+child = pid
 seen = ""
 
 def read_until(pattern, timeout):
@@ -74,5 +121,4 @@ answer(r"Type ERASE", "ERASE")
 done = read_until(r"Athenadria is installed on|failed", 4 * 3600)
 read_until(r"restart the machine|\$x", 10)
 print("\n".join(seen.splitlines()[-12:]))
-subprocess.run(["losetup", "-d", loop])
 sys.exit(0 if "Athenadria is installed on" in seen else 1)
