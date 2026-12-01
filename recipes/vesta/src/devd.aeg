@@ -36,6 +36,7 @@ Tags_Dir : constant Text := "/run/udev/tags";
 
 Nul : constant Character := Character (0);
 Dry : Boolean := False;               -- --describe: work it out, change nothing
+Hushed : Boolean := False;            -- booted "quiet": no progress lines on the screen
 Lf  : constant Character := Character (10);
 
 procedure Say (Message : Text) is
@@ -258,6 +259,7 @@ Environment_List : constant Text := Item ("PATH=/usr/local/sbin:/usr/local/bin:/
 -- Run Path with Arguments (a list: each followed by Nul); wait; its exit
 -- code (or -1). With Capture, what it printed is kept in Captured.
 Captured : Text := "";
+Null_Path : constant Text := "/dev/null" & Nul;
 
 type Pipe_Ends is array (0 .. 0) of Integer;
 Pipe_Cells : Pipe_Ends;
@@ -265,7 +267,7 @@ type Out_Buffer is array (1 .. 4096) of U8;
 Out_Data : Out_Buffer;
 
 function Run (Path, Arguments : Text; Capture : Boolean) return Integer is
-   Pid, Got, Status, R : Integer;
+   Pid, Got, Status, R, Null_Fd : Integer;
    Read_End, Write_End : Integer := -1;
 begin
    Captured := "";
@@ -282,6 +284,12 @@ begin
    if Pid = 0 then
       if Capture then
          R := Unchecked_Syscall (33, Write_End, 1);              -- dup2: its output
+         -- What it says on stderr ("No medium found", for an empty CD drive)
+         -- is not an answer, and it would land on the console.
+         Null_Fd := Unchecked_Syscall (2, Unchecked_Address (Null_Path) + 8, 1);
+         if Null_Fd >= 0 then
+            R := Unchecked_Syscall (33, Null_Fd, 2);
+         end if;
       end if;
       R := Execute (Path, Arguments, Environment_List);
       Stop (127);
@@ -1973,6 +1981,23 @@ begin
    E := Make_Directory ("/run/vesta", 8#755#);
 end Make_Run_Directories;
 
+-- Was the kernel started with the word "quiet"?
+function Booted_Quiet return Boolean is
+   Line : constant Text := Net.Read_All ("/proc/cmdline");
+   W : Text;
+   N : Positive := 1;
+begin
+   loop
+      W := Net.Word (Line, N);
+      exit when W = "";
+      if W = "quiet" then
+         return True;
+      end if;
+      N := N + 1;
+   end loop;
+   return False;
+end Booted_Quiet;
+
 type Socket_Cells is array (0 .. 1) of Integer;
 Kernel_Group : Socket_Cells;
 
@@ -2016,7 +2041,10 @@ begin
    if Argument_Count >= 1 then
       Conf := Argument (1);
    end if;
-   Print ("vesta-dev " & Version & ": looking after the devices");
+   Hushed := Booted_Quiet;
+   if not Hushed then
+      Print ("vesta-dev " & Version & ": looking after the devices");
+   end if;
    Read_Config (Conf);
    Modprobe := First_Of ("/sbin/modprobe", "/usr/sbin/modprobe", "/usr/bin/modprobe");
    Blkid := First_Of ("/sbin/blkid", "/usr/sbin/blkid", "/usr/bin/blkid");
@@ -2041,8 +2069,10 @@ begin
    Walk ("/sys/devices", 0);
    N := Drain (100);
    Coldplugging := False;
-   Say ("asked about " & Image (Triggered) & " devices; loading drivers for "
-        & Image (Wanted_Count) & " of what they need");
+   if not Hushed then
+      Say ("asked about " & Image (Triggered) & " devices; loading drivers for "
+           & Image (Wanted_Count) & " of what they need");
+   end if;
    if Wanted_Count > 0 then
       E := Run (Modprobe, Item ("modprobe") & Item ("-a") & Item ("-b") & Item ("-q") & Wanted_Modules, False);
    end if;
@@ -2058,7 +2088,9 @@ begin
    if Net.Write_Whole (Settled_Path, "", 8#644#) then
       null;
    end if;
-   Say ("devices set up in " & Image ((Net.Now - Start_Time) / 1000) & " s");
+   if not Hushed then
+      Say ("devices set up in " & Image ((Net.Now - Start_Time) / 1000) & " s");
+   end if;
    loop
       N := Drain (5000);
       Reap;

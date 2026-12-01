@@ -16,6 +16,8 @@
 #   -m       more modules to take, with what they need
 #   --no-detect  don't look at what the running root sits on
 #   --list   show what went into the image
+#   --live   for an install medium (make-iso): no looking at this machine,
+#            and every driver a medium or a disk may need, on any machine
 set -euo pipefail
 
 out=""; kver="$(uname -r)"; extra=""; detect=1; list=0
@@ -27,7 +29,12 @@ while [ $# -gt 0 ]; do
     -m) extra="$extra $2"; shift 2 ;;
     --no-detect) detect=0; shift ;;
     --list) list=1; shift ;;
-    *) echo "usage: vesta-initramfs -o OUTPUT [-k KERNEL-VERSION] [-m \"MODULE ...\"] [--no-detect] [--list]" >&2; exit 2 ;;
+    --live) detect=0
+            extra="$extra overlay squashfs isofs loop dm_crypt dm_mod btrfs nvme ahci sd_mod sr_mod"
+            extra="$extra usb_storage uas xhci_pci xhci_hcd ehci_pci ohci_pci uhci_hcd usbhid hid_generic"
+            extra="$extra sdhci_pci mmc_block virtio_pci virtio_blk virtio_scsi"
+            shift ;;
+    *) echo "usage: vesta-initramfs -o OUTPUT [-k KERNEL-VERSION] [-m \"MODULE ...\"] [--no-detect] [--list] [--live]" >&2; exit 2 ;;
   esac
 done
 [ -n "$out" ] || { echo "vesta-initramfs: say where the image goes (-o)" >&2; exit 2; }

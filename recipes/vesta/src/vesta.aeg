@@ -98,16 +98,23 @@ end Make_Directory_Path;
 
 Log_Fd : Integer := -1;
 
+-- Booted with "quiet": Vesta says things to its log only, not the screen
+-- (they printed over the installer). Set in Init once /proc is there.
+Quiet : Boolean := False;
+
 procedure Say (Message : Text) is
    Line : constant Text := "vesta: " & Message & Character (10);
 begin
-   Put (Line);
-   Flush;
    if Log_Fd = -1 then
       Log_Fd := Open_For_Append (Log_Dir & "/vesta.log");
    end if;
    if Log_Fd >= 0 then
       Unchecked_Syscall (1, Log_Fd, C_Address (Line), Length (Line));
+   end if;
+   -- With no log to keep it, the screen is the only place left.
+   if not Quiet or else Log_Fd < 0 then
+      Put (Line);
+      Flush;
    end if;
 end Say;
 
@@ -202,6 +209,20 @@ begin
    Close_File (Fd);
    return T;
 end Read_All;
+
+-- Was the kernel started with the word "quiet"?
+function Booted_Quiet return Boolean is
+   C : constant Text := " " & Read_All ("/proc/cmdline");
+begin
+   for I in 1 .. Length (C) - 5 loop
+      if C (I .. I + 5) = " quiet"
+        and then (I + 6 > Length (C) or else C (I + 6) = ' ' or else C (I + 6) = Character (10))
+      then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Booted_Quiet;
 
 -- Field N (1 = the first) of a line split at Sep.
 function Field (Line : Text; N : Positive; Sep : Character) return Text is
@@ -953,6 +974,7 @@ procedure Init is
 begin
    Take_Signals;
    Mount_Basics;
+   Quiet := Booted_Quiet;
    Say ("Vesta " & Version & ", Athenadria's init, is keeping the hearth");
    if Load_Config then
       Serve;

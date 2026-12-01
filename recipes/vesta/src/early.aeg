@@ -8,6 +8,8 @@
 -- It reads the kernel's command line, as dracut did:
 --
 --    root=UUID=... | LABEL=... | PARTUUID=... | /dev/...   the root
+--    root=live:UUID=... (or live:LABEL=...)   an install medium: the system
+--                        is its LiveOS/squashfs.img, with changes in memory
 --    rootflags=OPTIONS   rootfstype=TYPE   rw | ro
 --    rd.luks.uuid=UUID   unlock this (as /dev/mapper/luks-UUID); may repeat
 --    rd.lvm.vg=NAME      switch this volume group on; may repeat
@@ -24,7 +26,7 @@
 -- shell tries again.
 with Net;
 
-Version : constant Text := "0.1";
+Version : constant Text := "0.2";
 Nul     : constant Character := Character (0);
 Lf      : constant Character := Character (10);
 
@@ -67,6 +69,7 @@ Root_Spec, Root_Flags, Root_Type, Init_Path : Text := "";
 Luks, Groups : Text := "";            -- lists: each followed by Nul
 Read_Only : Boolean := False;
 Break : Boolean := False;
+Hushed : Boolean := False;           -- "quiet": no progress lines on the screen
 Timeout : Integer := 60;
 
 function To_Number (T : Text) return Integer is
@@ -111,6 +114,8 @@ begin
          Groups := Groups & Item (After (W, "rd.lvm.vg="));
       elsif Starts_With (W, "init=") then
          Init_Path := After (W, "init=");
+      elsif W = "quiet" then
+         Hushed := True;
       elsif W = "rd.break" then
          Break := True;
       elsif Starts_With (W, "rd.timeout=") then
@@ -215,7 +220,8 @@ end Start_Devices;
 -- Unlock every rd.luks.uuid; True when all are open.
 function Unlock return Boolean is
    Start_At : Positive := 1;
-   U, Device, Name : Text;
+   U, Device, Name, Shown : Text;
+   Link : constant Text := "/Athenadria" & Nul;
    R : Integer;
 begin
    for I in 1 .. Length (Luks) loop
@@ -229,9 +235,17 @@ begin
                Say ("the locked disk " & U & " is not there");
                return False;
             end if;
+            -- cryptsetup asks "Enter passphrase for <the name it was given>".
+            -- Given a link called Athenadria (relative: the working directory
+            -- is /), that is what the person sees, not a by-uuid path.
+            Shown := Device;
+            Unchecked_Syscall (87, Unchecked_Address (Link) + 8);                     -- unlink
+            if Unchecked_Syscall (88, Unchecked_Address (Device & Nul) + 8, Unchecked_Address (Link) + 8) = 0 then
+               Shown := "Athenadria";                                                 -- symlink
+            end if;
             loop
                R := Run ("/sbin/cryptsetup", Item ("cryptsetup") & Item ("open") & Item ("--tries")
-                         & Item ("1") & Item (Device) & Item (Name));
+                         & Item ("1") & Item (Shown) & Item (Name));
                exit when R = 0;
                if R /= 2 then                -- 2: the passphrase was wrong
                   Say ("cryptsetup could not open " & U & " (" & Image (R) & ")");
@@ -350,6 +364,120 @@ begin
    return Device;
 end Real_Device;
 
+-- The live medium (root=live:...) ---------------------------------------------------------------
+
+-- An install medium carries the system as LiveOS/squashfs.img, read-only.
+-- The root is that image with a layer in memory on top (overlayfs), so the
+-- live system can write anywhere and nothing reaches the medium. Every
+-- mount sits under /run/athenadria, which moves on with /run to the real
+-- system: the image stays reachable at /run/athenadria/medium.
+Live_Dir    : constant Text := "/run/athenadria";
+Live_Medium : constant Text := "/run/athenadria/medium";
+Live_Image  : constant Text := "LiveOS/squashfs.img";
+
+-- Open Path (0 read, 2 read and write); a file number or an error.
+function Open_Raw (Path : Text; Mode : Integer) return Integer is
+   P : constant Text := Path & Nul;
+begin
+   return Unchecked_Syscall (2, Unchecked_Address (P) + 8, Mode + 8#2000000#, 0);   -- O_CLOEXEC
+end Open_Raw;
+
+-- Attach File to a free loop device, read-only: the device's path, or "".
+function Attach_Loop (File : Text) return Text is
+   Ctl, N, Fd, Lfd, R : Integer;
+   Device : Text;
+begin
+   Ctl := Open_Raw ("/dev/loop-control", 2);
+   if Ctl < 0 then
+      Say ("no /dev/loop-control: " & Error_Message (Ctl));
+      return "";
+   end if;
+   N := Unchecked_Syscall (16, Ctl, 16#4C82#);                -- LOOP_CTL_GET_FREE
+   Net.Close (Ctl);
+   if N < 0 then
+      Say ("no free loop device: " & Error_Message (N));
+      return "";
+   end if;
+   Device := "/dev/loop" & Image (N);
+   if not Appears (Device) then
+      return "";
+   end if;
+   Fd := Open_Raw (File, 0);
+   if Fd < 0 then
+      Say ("cannot open " & File & ": " & Error_Message (Fd));
+      return "";
+   end if;
+   Lfd := Open_Raw (Device, 0);
+   if Lfd < 0 then
+      Net.Close (Fd);
+      Say ("cannot open " & Device & ": " & Error_Message (Lfd));
+      return "";
+   end if;
+   R := Unchecked_Syscall (16, Lfd, 16#4C00#, Fd);            -- LOOP_SET_FD
+   Net.Close (Lfd);
+   Net.Close (Fd);
+   if R < 0 then
+      Say ("cannot attach " & File & " to " & Device & ": " & Error_Message (R));
+      return "";
+   end if;
+   return Device;
+end Attach_Loop;
+
+-- Mount the live system at /sysroot. True if it worked.
+function Mount_Live return Boolean is
+   Spec : constant Text := After (Root_Spec, "live:");
+   Device : constant Text := Device_Of (Spec);
+   Kind, Loop_Device : Text;
+   R : Integer;
+begin
+   if not Exists (Live_Medium & "/" & Live_Image) then
+      if not Appears (Device) then
+         Say ("the install medium " & Spec & " is not there");
+         return False;
+      end if;
+      Kind := Kind_Of (Device);
+      if Kind = "" then
+         Say ("cannot tell what file system " & Device & " holds");
+         return False;
+      end if;
+      R := Make_Directory (Live_Dir, 8#755#);
+      R := Mount (Real_Device (Device), Live_Medium, Kind, "", 1);          -- MS_RDONLY
+      if R < 0 then
+         Say ("cannot mount the medium " & Real_Device (Device) & " (" & Kind & "): " & Error_Message (R));
+         return False;
+      end if;
+      if not Is_Regular_File (Live_Medium & "/" & Live_Image) then
+         Say ("the medium has no " & Live_Image);
+         return False;
+      end if;
+   end if;
+   if not Exists (Live_Dir & "/system/usr") then
+      Loop_Device := Attach_Loop (Live_Medium & "/" & Live_Image);
+      if Loop_Device = "" then
+         return False;
+      end if;
+      R := Mount (Loop_Device, Live_Dir & "/system", "squashfs", "", 1);
+      if R < 0 then
+         Say ("cannot mount " & Live_Image & ": " & Error_Message (R));
+         return False;
+      end if;
+   end if;
+   -- the layer in memory, and overlayfs (a module) to join the two
+   R := Run ("/sbin/modprobe", Item ("modprobe") & Item ("-q") & Item ("overlay"));
+   R := Mount ("tmpfs", Live_Dir & "/memory", "tmpfs", "mode=0755", 2 + 4);   -- nosuid, nodev
+   R := Make_Directory (Live_Dir & "/memory/upper", 8#755#);
+   R := Make_Directory (Live_Dir & "/memory/work", 8#755#);
+   R := Mount ("overlay", "/sysroot", "overlay",
+               "lowerdir=" & Live_Dir & "/system,upperdir=" & Live_Dir & "/memory/upper,workdir="
+               & Live_Dir & "/memory/work", 0);
+   if R < 0 then
+      Say ("cannot lay the memory layer over the system: " & Error_Message (R));
+      return False;
+   end if;
+   Say ("mounted the live system from " & Real_Device (Device) & ", changes kept in memory");
+   return True;
+end Mount_Live;
+
 -- Mount the root at /sysroot. True if it worked.
 function Mount_Root return Boolean is
    Device : constant Text := Device_Of (Root_Spec);
@@ -360,6 +488,9 @@ begin
    if Root_Spec = "" then
       Say ("the kernel's command line has no root=");
       return False;
+   end if;
+   if Starts_With (Root_Spec, "live:") then
+      return Mount_Live;
    end if;
    if not Appears (Device) then
       Say ("the root " & Root_Spec & " is not there");
@@ -479,8 +610,10 @@ begin
    R := Mount ("sysfs", "/sys", "sysfs", "", 2 + 4 + 8);
    R := Mount ("devtmpfs", "/dev", "devtmpfs", "mode=0755", 2);
    R := Mount ("tmpfs", "/run", "tmpfs", "mode=0755", 2 + 4);
-   Say ("Vesta-early " & Version & ": finding the root file system");
    Read_Command_Line;
+   if not Hushed then
+      Say ("Vesta-early " & Version & ": finding the root file system");
+   end if;
    Start_Devices;
    loop
       if Unlock then

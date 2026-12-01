@@ -1,6 +1,6 @@
 name=vesta
 version=0.3
-release=6
+release=9
 summary="Vesta - Athenadria's init, devices, network, clock, power, startup image and own libudev/libsystemd, in Aegis"
 homepage=https://athenadria.local
 license="All Rights Reserved"

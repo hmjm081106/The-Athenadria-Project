@@ -5,11 +5,21 @@
 # so Vesta has nothing to start again). Vesta runs it: vesta.conf, start
 # installer. (Stage 4 of the installer never copies that marker, so an
 # installed system starts its desktop.)
+# setsid -w: Vesta already made this a session leader, so setsid forks;
+# without -w it returned at once, Vesta took that as the installer ending
+# and started another - several installers fought over tty1.
 if [ ! -e /etc/athenadria/live-installer ]; then
   exec sleep 2147483647
 fi
+# Wait (10 s at most) for the graphics driver's console (i915drmfb,
+# amdgpudrmfb, ...): when it replaces the firmware's, the console changes
+# size and a menu already drawn on it is scrambled.
+for i in $(seq 50); do
+  grep -qs drm /sys/class/graphics/fb0/name && break
+  sleep 0.2
+done
 chvt 1 2>/dev/null
-exec setsid -c sh -c '
+exec setsid -w -c sh -c '
   export TERM=linux PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
   while :; do
     clear

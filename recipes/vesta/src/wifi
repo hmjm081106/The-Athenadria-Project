@@ -1,21 +1,17 @@
 #!/bin/sh
-# wifi: run wpa_supplicant on this machine's wireless device, whatever it is
-# called (wlp6s0 here, another name on another machine). Its settings are
-# /etc/wpa_supplicant/wpa_supplicant-DEVICE.conf if there is one, else
-# /etc/wpa_supplicant/wpa_supplicant.conf. With no wireless device it waits
-# and looks again. Vesta runs it (vesta.conf: start wifi ...).
+# wifi: wpa_supplicant for NetworkManager. One copy serves every WiFi card
+# on any machine (wlp6s0 here, wlp130s0 on the laptop): NetworkManager tells
+# it over D-Bus which cards to use and which networks to join, and keeps
+# the networks in /etc/NetworkManager/system-connections. -O still gives
+# wpa_cli a socket per card, for looking at what it is doing.
+# Vesta runs it (vesta.conf: start wifi ...).
 #   wifi --print   say what it would run, and run nothing
-while :; do
-  for w in /sys/class/net/*/wireless /sys/class/net/*/phy80211; do
-    [ -e "$w" ] || continue
-    dev="$(basename "$(dirname "$w")")"
-    conf="/etc/wpa_supplicant/wpa_supplicant-$dev.conf"
-    [ -f "$conf" ] || conf=/etc/wpa_supplicant/wpa_supplicant.conf
-    if [ "${1:-}" = --print ]; then
-      echo "wpa_supplicant -c$conf -i$dev"; exit 0
-    fi
-    exec wpa_supplicant -c"$conf" -i"$dev"
-  done
-  [ "${1:-}" = --print ] && { echo "no wireless device"; exit 0; }
-  sleep 10
+set -- "${1:-}"
+cmd="wpa_supplicant -u -s -O DIR=/var/run/wpa_supplicant GROUP=wheel"
+if [ "$1" = --print ]; then echo "$cmd"; exit 0; fi
+# it gives up if the system bus is not there yet: wait for its socket
+for i in $(seq 150); do
+  [ -S /run/dbus/system_bus_socket ] && break
+  sleep 0.2
 done
+exec wpa_supplicant -u -s -O "DIR=/var/run/wpa_supplicant GROUP=wheel"
