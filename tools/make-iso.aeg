@@ -1,0 +1,1099 @@
+-- make-iso: make an Athenadria install medium, an ISO image that boots on
+-- UEFI machines (as a disc, or written whole to a USB stick).
+--
+--    make-iso --dry-run          check everything and measure, build nothing
+--    make-iso                    build it (as root)
+--    make-iso --out FILE         where the ISO goes
+--    make-iso --work DIR         where the pieces are made (default /var/tmp/athenadria-iso)
+--    make-iso --keep-squashfs    reuse the system image from the last build
+--    make-iso --with-ollama      keep ollama's models (gigabytes; left out otherwise)
+--    make-iso --rice DIR         the home skeleton (default: the repository's rice/home)
+--    make-iso --vesta-src DIR    make the startup image with DIR's vesta-initramfs and
+--                                bin/vesta-early (a built vesta tree), not the installed ones
+--
+-- WHAT IS ON THE MEDIUM
+--
+--    LiveOS/squashfs.img   this system, read-only: the root file system minus
+--                          what identifies or authenticates THIS machine. It
+--                          carries the package cache and the recipe store, so
+--                          the installer works with no network.
+--    the EFI partition     Victoria (as EFI/BOOT/BOOTX64.EFI, the path every
+--                          UEFI firmware looks for), the kernel, a live startup
+--                          image from vesta-initramfs --live, and victoria.conf.
+--
+-- HOW IT BOOTS
+--
+--    firmware -> Victoria -> the kernel (its EFI stub) with the live startup
+--    image -> vesta-early sees root=live:UUID=..., mounts the medium, the
+--    squashfs and a layer in memory over it -> Vesta. The image carries
+--    /etc/athenadria/live-installer, so Vesta starts the installer on the
+--    first screen and parks the desktop.
+--
+-- WHAT IS LEFT OUT
+--
+-- Everything that identifies or authenticates this machine: SSH keys and
+-- host keys, WiFi and VPN secrets, the password hashes (the image's shadow
+-- is generated, every account locked; the installer sets the passwords),
+-- machine-id, logs, root's home. /home is left out WHOLE and rebuilt from
+-- the rice (an allowlist): only what is named gets in. The marker, fstab,
+-- shadow and home exist in the IMAGE only (mksquashfs pseudo files); this
+-- machine is never changed.
+
+Nul : constant Character := Character (0);
+Lf  : constant Character := Character (10);
+
+Version : constant Text := "0.1";
+Label   : constant Text := "ATHENADRIA";
+
+-- The options
+Work       : Text := "/var/tmp/athenadria-iso";
+Out_Path   : Text := "";
+Rice       : Text := "/home/athenadriauser/src/athenadria/rice/home";
+Dry_Run    : Boolean := False;
+Keep_Squash : Boolean := False;
+With_Ollama : Boolean := False;
+
+-- What this machine provides
+Kver           : Text := "";
+Kernel         : Text := "";
+Victoria       : constant Text := "/usr/local/lib/victoria/victoria.efi";
+Initramfs_Tool : Text := "/usr/local/sbin/vesta-initramfs";
+Early          : Text := "/usr/local/lib/vesta/vesta-early";
+Vesta_Src      : Text := "";     -- --vesta-src: a built vesta tree
+Vesta          : constant Text := "/usr/local/sbin/vesta";
+Installer      : constant Text := "/usr/local/sbin/athenadria-install";
+Installer_Program : constant Text := "/usr/local/lib/athenadria-installer/bin/athenadria-install";
+Drivers_Program : constant Text := "/usr/local/lib/athenadria-installer/bin/athenadria-drivers";
+Packages_Planner : constant Text := "/usr/local/lib/athenadria-installer/bin/athenadria-packages";
+
+------------------------------------------------------------------------------
+-- Saying things
+------------------------------------------------------------------------------
+
+procedure Step (Title : Text) is
+begin
+   Print ("");
+   Print ("=== " & Title & " ===");
+   Flush;
+end Step;
+
+procedure Say (Message : Text) is
+begin
+   Print ("  " & Message);
+   Flush;
+end Say;
+
+procedure Die (Message : Text) is
+begin
+   Flush;
+   Print_Error ("make-iso: " & Message);
+   Stop (1);
+end Die;
+
+function Item (S : Text) return Text is
+begin
+   return S & Nul;
+end Item;
+
+function Starts_With (T, Part : Text) return Boolean is
+begin
+   return Length (T) >= Length (Part) and then T (1 .. Length (Part)) = Part;
+end Starts_With;
+
+function Contains (T, Part : Text) return Boolean is
+begin
+   if Length (Part) = 0 then
+      return True;
+   end if;
+   for I in 1 .. Length (T) - Length (Part) + 1 loop
+      if T (I .. I + Length (Part) - 1) = Part then
+         return True;
+      end if;
+   end loop;
+   return False;
+end Contains;
+
+-- Two digits (or more), with a leading 0.
+function Two (N : Integer) return Text is
+begin
+   if N < 10 then
+      return "0" & Image (N);
+   end if;
+   return Image (N);
+end Two;
+
+-- A size in KiB, for people.
+function Human (Kib : Integer) return Text is
+begin
+   if Kib >= 1024 * 1024 then
+      return Image (Kib / (1024 * 1024)) & "." & Image ((Kib mod (1024 * 1024)) * 10 / (1024 * 1024)) & " GiB";
+   elsif Kib >= 1024 then
+      return Image (Kib / 1024) & " MiB";
+   end if;
+   return Image (Kib) & " KiB";
+end Human;
+
+------------------------------------------------------------------------------
+-- Files
+------------------------------------------------------------------------------
+
+type Chunk is array (0 .. 65_535) of U8;
+Buffer : Chunk;
+
+-- A whole (small) file as Text; "" if it cannot be read.
+function Read_All (Path : Text) return Text is
+   Fd : constant Integer := Open_File (Path);
+   Got : Integer;
+   Result : Text := "";
+begin
+   if Fd < 0 then
+      return "";
+   end if;
+   loop
+      Got := Read_Bytes (Fd, Buffer);
+      exit when Got <= 0;
+      for I in 0 .. Got - 1 loop
+         Result := Result & Character (Buffer (I));
+      end loop;
+   end loop;
+   Close_File (Fd);
+   return Result;
+end Read_All;
+
+-- Write Contents to Path (made or emptied). Stops the program if it can't.
+procedure Write_Whole (Path, Contents : Text; Mode : Natural) is
+   Fd : constant Integer := Create_File (Path, Mode);
+   R : Integer;
+begin
+   if Fd < 0 then
+      Die ("cannot write " & Path & ": " & Error_Message (Fd));
+   end if;
+   if Length (Contents) > 0 then
+      R := Unchecked_Syscall (1, Fd, Unchecked_Address (Contents) + 8, Length (Contents));
+      if R /= Length (Contents) then
+         Die ("cannot write " & Path);
+      end if;
+   end if;
+   Close_File (Fd);
+end Write_Whole;
+
+-- Line N (from 1) of T, without its end; "" past the last.
+function Line_Of (T : Text; N : Positive) return Text is
+   Count : Positive := 1;
+   From : Positive := 1;
+begin
+   for I in 1 .. Length (T) loop
+      if T (I) = Lf then
+         if Count = N then
+            return T (From .. I - 1);
+         end if;
+         Count := Count + 1;
+         From := I + 1;
+      end if;
+   end loop;
+   if Count = N and From <= Length (T) then
+      return T (From .. Length (T));
+   end if;
+   return "";
+end Line_Of;
+
+-- Make Path and every directory above it.
+procedure Make_Path (Path : Text) is
+   R : Integer;
+begin
+   for I in 2 .. Length (Path) loop
+      if Path (I) = '/' then
+         R := Make_Directory (Path (1 .. I - 1), 8#755#);
+      end if;
+   end loop;
+   R := Make_Directory (Path, 8#755#);
+   if not Is_Directory (Path) then
+      Die ("cannot make the directory " & Path);
+   end if;
+end Make_Path;
+
+type Stat_Words is array (0 .. 15) of Integer;
+Fs_Stat : Stat_Words;
+
+-- Free space (KiB) on the file system holding Path; -1 if unknown.
+function Free_Kib (Path : Text) return Integer is
+   P : constant Text := Path & Nul;
+   R : Integer;
+begin
+   R := Unchecked_Syscall (137, Unchecked_Address (P) + 8, Unchecked_Address (Fs_Stat));   -- statfs
+   if R < 0 then
+      return -1;
+   end if;
+   return Fs_Stat (4) * (Fs_Stat (1) / 1024);           -- f_bavail * f_bsize
+end Free_Kib;
+
+------------------------------------------------------------------------------
+-- Running programs
+------------------------------------------------------------------------------
+
+Base_Environment : constant Text := Item ("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+  & Item ("HOME=/root") & Item ("LANG=C") & Item ("LC_ALL=C");
+
+-- The first of these programs that is there, or "".
+function Find_Program (Name : Text) return Text is
+begin
+   if Is_Regular_File ("/usr/bin/" & Name) then
+      return "/usr/bin/" & Name;
+   elsif Is_Regular_File ("/usr/sbin/" & Name) then
+      return "/usr/sbin/" & Name;
+   elsif Is_Regular_File ("/usr/local/bin/" & Name) then
+      return "/usr/local/bin/" & Name;
+   elsif Is_Regular_File ("/usr/local/sbin/" & Name) then
+      return "/usr/local/sbin/" & Name;
+   end if;
+   return "";
+end Find_Program;
+
+-- Run Path with Arguments (a list: each followed by Nul, the first is the
+-- program's name) and wait. Its output goes to Output_File when that is
+-- not "" (errors too), else to ours. Gives back its exit code, -1 if it
+-- could not run or was killed.
+function Run_Full (Path, Arguments, Extra_Environment, Output_File : Text) return Integer is
+   Pid, Got, Fd, R : Integer;
+   Status : Integer := 0;
+begin
+   Pid := Fork;
+   if Pid < 0 then
+      return -1;
+   end if;
+   if Pid = 0 then
+      if Output_File /= "" then
+         Fd := Create_File (Output_File, 8#644#);
+         if Fd >= 0 then
+            R := Unchecked_Syscall (33, Fd, 1);           -- dup2
+            R := Unchecked_Syscall (33, Fd, 2);
+         end if;
+      end if;
+      R := Execute (Path, Arguments, Base_Environment & Extra_Environment);
+      Print_Error ("make-iso: cannot run " & Path & ": " & Error_Message (R));
+      Stop (127);
+   end if;
+   loop
+      Got := Wait_Any (Status);
+      exit when Got = Pid or Got < 0;
+   end loop;
+   if Got < 0 then
+      return -1;
+   end if;
+   return Exit_Code (Status);
+end Run_Full;
+
+function Run (Path, Arguments : Text) return Integer is
+begin
+   return Run_Full (Path, Arguments, "", "");
+end Run;
+
+-- Run it and give back what it wrote ("" if it failed).
+function Output_Of (Path, Arguments : Text) return Text is
+   File : constant Text := Work & "/output.tmp";
+   R : Integer;
+   Answer : Text;
+begin
+   R := Run_Full (Path, Arguments, "", File);
+   Answer := Read_All (File);
+   R := Remove_File (File);
+   return Answer;
+end Output_Of;
+
+-- Like Run, but stop the program if it fails.
+procedure Must (Path, Arguments, What : Text) is
+begin
+   if Run (Path, Arguments) /= 0 then
+      Die (What & " failed (" & Path & ")");
+   end if;
+end Must;
+
+------------------------------------------------------------------------------
+-- 0. Preflight
+------------------------------------------------------------------------------
+
+Mksquashfs, Unsquashfs, Xorriso, Mkfs_Fat, Mmd, Mcopy, Mount_Program, Umount_Program, Du, Sha256 : Text;
+
+procedure Need (Path, Why : Text) is
+begin
+   if Path = "" or else not Exists (Path) then
+      Die ("missing " & Why);
+   end if;
+end Need;
+
+procedure Read_Options is
+   I : Positive := 1;
+   A, Value : Text;
+begin
+   while I <= Argument_Count loop
+      A := Argument (I);
+      if A = "--dry-run" then
+         Dry_Run := True;
+      elsif A = "--keep-squashfs" then
+         Keep_Squash := True;
+      elsif A = "--with-ollama" then
+         With_Ollama := True;
+      elsif A in "--out" | "--work" | "--rice" | "--vesta-src" then
+         if I = Argument_Count then
+            Die (A & " needs a path");
+         end if;
+         I := I + 1;
+         Value := Argument (I);
+         if Length (Value) = 0 or else Value (1) /= '/' then
+            Die (A & " needs a full path (starting with /)");
+         end if;
+         if A = "--out" then
+            Out_Path := Argument (I);
+         elsif A = "--work" then
+            Work := Argument (I);
+         elsif A = "--vesta-src" then
+            Vesta_Src := Value;
+            Initramfs_Tool := Value & "/vesta-initramfs";
+            Early := Value & "/bin/vesta-early";
+         else
+            Rice := Argument (I);
+         end if;
+      elsif A in "-h" | "--help" then
+         Print ("make-iso " & Version & ": make an Athenadria install medium (UEFI)");
+         Print ("  make-iso --dry-run        check and measure, build nothing");
+         Print ("  make-iso [--out FILE] [--work DIR] [--rice DIR] [--vesta-src DIR]");
+         Print ("           [--keep-squashfs] [--with-ollama]");
+         Stop (0);
+      elsif A = "--version" then
+         Print ("make-iso " & Version);
+         Stop (0);
+      else
+         Die ("unknown argument: " & A & " (make-iso --help)");
+      end if;
+      I := I + 1;
+   end loop;
+   -- The work directory must stay out of what is squashed, or the build
+   -- feeds on itself: under /var/tmp (left out) or excluded by name below.
+   if Work = "/" or Work = "/var/tmp" then
+      Die ("--work must be a directory of its own");
+   end if;
+end Read_Options;
+
+procedure Preflight is
+   Kib : Integer;
+   Plan : Text;
+begin
+   Step ("0. preflight");
+   Mksquashfs := Find_Program ("mksquashfs");
+   Unsquashfs := Find_Program ("unsquashfs");
+   Xorriso := Find_Program ("xorriso");
+   Mkfs_Fat := Find_Program ("mkfs.fat");
+   Mmd := Find_Program ("mmd");
+   Mcopy := Find_Program ("mcopy");
+   Mount_Program := Find_Program ("mount");
+   Umount_Program := Find_Program ("umount");
+   Du := Find_Program ("du");
+   Sha256 := Find_Program ("sha256sum");
+   Need (Mksquashfs, "mksquashfs (squashfs-tools)");
+   Need (Unsquashfs, "unsquashfs (squashfs-tools)");
+   Need (Xorriso, "xorriso");
+   Need (Mkfs_Fat, "mkfs.fat (dosfstools)");
+   Need (Mmd, "mmd (mtools)");
+   Need (Mcopy, "mcopy (mtools)");
+   Need (Mount_Program, "mount");
+   Need (Umount_Program, "umount");
+   Need (Du, "du");
+   Need (Sha256, "sha256sum");
+
+   Kver := Line_Of (Read_All ("/proc/sys/kernel/osrelease"), 1);
+   Kernel := "/boot/athenadria/vmlinuz-" & Kver & ".efi";
+   Need (Kernel, "the running kernel's image " & Kernel);
+   Need (Victoria, "Victoria (the victoria package): " & Victoria);
+   Need (Initramfs_Tool, "vesta-initramfs (the vesta package): " & Initramfs_Tool);
+   Need (Early, "vesta-early (the vesta package): " & Early);
+   Need (Vesta, "Vesta (the vesta package)");
+   Need (Installer, "the installer (the athenadria-installer package)");
+   Need ("/usr/lib/modules/" & Kver, "the modules of " & Kver);
+   Need ("/var/cache/minerva/packages", "the package cache: the installer installs from it");
+   Need ("/var/lib/minerva/recipes", "the recipe store");
+   if not Is_Directory (Rice & "/.config") then
+      Die ("the home skeleton " & Rice & " has no .config (tools/export-home-rice.py --apply makes it)");
+   end if;
+   -- The medium's startup image needs a vesta-early that knows root=live:,
+   -- or the medium boots to a shell. (The installed system's own doesn't:
+   -- the installer makes the target's image for its disk.)
+   if not Contains (Read_All (Early), "mounted the live system from") then
+      Die (Early & " has no live mode (root=live:) - use a newer vesta, or --vesta-src DIR");
+   end if;
+   if not Contains (Read_All (Initramfs_Tool), "--live") then
+      Die (Initramfs_Tool & " has no --live - use a newer vesta, or --vesta-src DIR");
+   end if;
+
+   if Out_Path = "" then
+      Out_Path := Work & "/athenadria-" & Kver & ".iso";
+   end if;
+   Say ("kernel     " & Kernel);
+   Say ("victoria   " & Victoria);
+   Say ("startup    " & Initramfs_Tool & " with " & Early);
+   Say ("rice       " & Rice);
+   Say ("work       " & Work);
+   Say ("output     " & Out_Path);
+   Make_Path (Work);
+   -- Every installed package needs its archive in the cache, or the
+   -- installer refuses at stage 2 (laptop, third try: five rebuilt packages
+   -- were never exported). Ask the installer's own planner, before the long part.
+   Need (Packages_Planner, "the installer's package planner " & Packages_Planner);
+   Plan := Output_Of (Packages_Planner, Item (Packages_Planner) & Item ("--plan"));
+   if Plan = "" then
+      Die ("the package planner printed nothing (" & Packages_Planner & " --plan)");
+   end if;
+   if Contains (Plan, "cannot supply") then
+      Print (Plan);
+      Die ("installed packages have no archive in the cache - run  minerva export NAME...  for the ones listed above");
+   end if;
+   Say ("packages   every installed package has its archive");
+   Kib := Free_Kib (Work);
+   Say ("free       " & Human (Kib) & " where the work goes");
+   if Kib >= 0 and Kib < 40 * 1024 * 1024 then
+      Die ("need at least 40 GiB free in " & Work & " (the image and the ISO are both made there)");
+   end if;
+end Preflight;
+
+------------------------------------------------------------------------------
+-- 1. Measuring
+------------------------------------------------------------------------------
+
+-- du's size of Path in KiB (on its own file system only).
+function Size_Of (Path : Text) return Integer is
+   Out_Text : constant Text := Output_Of (Du, Item ("du") & Item ("-skx") & Item (Path));
+   N : Integer := 0;
+begin
+   for I in 1 .. Length (Out_Text) loop
+      exit when Out_Text (I) not in '0' .. '9';
+      N := N * 10 + (Integer (Out_Text (I)) - 48);
+   end loop;
+   return N;
+end Size_Of;
+
+procedure Measure is
+   Root, Boot, Cache, Home, Ollama : Integer;
+begin
+   Step ("1. what goes in");
+   Root := Size_Of ("/");
+   Boot := Size_Of ("/boot");
+   Cache := Size_Of ("/var/cache/minerva/packages");
+   Ollama := Size_Of ("/var/lib/ollama/models");
+   Home := Size_Of (Rice);
+   Say ("root file system   " & Human (Root) & "  (/home not counted: it is another subvolume)");
+   Say ("  package cache    " & Human (Cache) & "  already compressed, will not shrink");
+   if With_Ollama then
+      Say ("  ollama models    " & Human (Ollama) & "  kept (--with-ollama)");
+   else
+      Say ("  ollama models    " & Human (Ollama) & "  LEFT OUT (--with-ollama keeps them)");
+   end if;
+   Say ("/boot              " & Human (Boot));
+   Say ("home skeleton      " & Human (Home));
+   if not With_Ollama then
+      Root := Root - Ollama;
+   end if;
+   Say ("ESTIMATED ISO      ~" & Human (Cache + (Root - Cache) / 3 + Boot) & "  (a rough figure)");
+end Measure;
+
+------------------------------------------------------------------------------
+-- 2. The live startup image
+------------------------------------------------------------------------------
+
+procedure Make_Initramfs is
+   Image_Path : constant Text := Work & "/initramfs.img";
+   Listing : Text;
+begin
+   Step ("2. the live startup image");
+   if Run_Full (Initramfs_Tool, Item ("vesta-initramfs") & Item ("-o") & Item (Image_Path) & Item ("-k")
+                & Item (Kver) & Item ("--live") & Item ("--list"),
+                Item ("ALL_MICROCODE=1"), Work & "/initramfs.list") /= 0 then
+      Print (Read_All (Work & "/initramfs.list"));
+      Die ("vesta-initramfs failed");
+   end if;
+   Listing := Read_All (Work & "/initramfs.list");
+   -- what the live boot cannot do without (overlay is a module here)
+   if not Contains (Listing, "./init" & Lf) then
+      Die ("the startup image has no /init");
+   end if;
+   if not Contains (Listing, "/overlay.ko") then
+      Die ("the startup image has no overlay module: the live root could not be made");
+   end if;
+   if not Contains (Listing, "/usr/sbin/modprobe") then
+      Die ("the startup image has no modprobe");
+   end if;
+   Say ("made " & Image_Path & " (" & Human (File_Size (Image_Path) / 1024) & "), overlay and the medium drivers in it");
+end Make_Initramfs;
+
+------------------------------------------------------------------------------
+-- 3. The pseudo files: what exists in the IMAGE only
+------------------------------------------------------------------------------
+
+Pseudo : Text := "";
+Overlay : Text := "";      -- Work/overlay: the files the pseudo list points at
+
+-- A name as mksquashfs reads it: spaces escaped.
+function Escaped (Name : Text) return Text is
+   R : Text := "";
+begin
+   for I in 1 .. Length (Name) loop
+      if Name (I) = ' ' or Name (I) = '\' then
+         R := R & '\';
+      end if;
+      R := R & Name (I);
+   end loop;
+   return R;
+end Escaped;
+
+function Octal (N : Integer) return Text is
+begin
+   if N < 8 then
+      return Image (N);
+   end if;
+   return Octal (N / 8) & Image (N mod 8);
+end Octal;
+
+procedure Pseudo_Dir (Path : Text; Mode, Uid, Gid : Integer) is
+begin
+   Pseudo := Pseudo & Escaped (Path) & " d " & Octal (Mode) & " " & Image (Uid) & " " & Image (Gid) & Lf;
+end Pseudo_Dir;
+
+-- A file in the image whose contents come from Source (on this machine).
+procedure Pseudo_File (Path, Source : Text; Mode, Uid, Gid : Integer) is
+begin
+   if Contains (Source, "'") then
+      Die ("a file name with a ' in it cannot go in: " & Source);
+   end if;
+   Pseudo := Pseudo & Escaped (Path) & " f " & Octal (Mode) & " " & Image (Uid) & " " & Image (Gid)
+     & " cat '" & Source & "'" & Lf;
+end Pseudo_File;
+
+-- A file in the image with these contents (kept in Work/overlay).
+Overlay_Count : Natural := 0;
+procedure Pseudo_Text (Path, Contents : Text; Mode : Integer) is
+   Source : Text;
+begin
+   Overlay_Count := Overlay_Count + 1;
+   Source := Overlay & "/" & Image (Overlay_Count);
+   Write_Whole (Source, Contents, 8#600#);
+   Pseudo_File (Path, Source, Mode, 0, 0);
+end Pseudo_Text;
+
+-- Every file, link and directory under Dir, into the image under Into,
+-- owned by Uid:Gid. Directories first, as mksquashfs needs them.
+procedure Pseudo_Tree (Dir, Into : Text; Uid, Gid : Integer) is
+   Names : constant Text := Directory_Names (Dir);
+   From : Positive := 1;
+   Name, Source, Target : Text;
+   Info : File_Info;
+begin
+   for K in 1 .. Length (Names) loop
+      if Names (K) = Nul then
+         Name := Names (From .. K - 1);
+         From := K + 1;
+         if Name /= "." and Name /= ".." then
+            Source := Dir & "/" & Name;
+            Target := Into & "/" & Name;
+            if Get_File_Info (Source, False, Info) /= 0 then
+               Die ("cannot read " & Source);
+            end if;
+            if Info.Kind = Directory_File then
+               Pseudo_Dir (Target, Info.Mode and 8#7777#, Uid, Gid);
+               Pseudo_Tree (Source, Target, Uid, Gid);
+            elsif Info.Kind = Link_File then
+               Pseudo := Pseudo & Escaped (Target) & " s 777 " & Image (Uid) & " " & Image (Gid) & " "
+                 & Read_Link (Source) & Lf;
+            elsif Info.Kind = Regular_File then
+               Pseudo_File (Target, Source, Info.Mode and 8#7777#, Uid, Gid);
+            end if;
+         end if;
+      end if;
+   end loop;
+end Pseudo_Tree;
+
+-- /etc/shadow (or gshadow) with every password locked: the second field
+-- of each line becomes "!". The real hashes never reach the image.
+function Locked (Contents : Text) return Text is
+   R : Text := "";
+   Line : Text;
+   From : Positive := 1;
+   Colon, Rest : Natural;
+   Whole : constant Text := Contents & Lf;
+begin
+   for K in 1 .. Length (Whole) loop
+      if Whole (K) = Lf then
+         Line := Whole (From .. K - 1);
+         From := K + 1;
+         if Line = "" or else Line (1) = '#' then
+            -- comments and blank lines (the installer writes some): as they are
+            if K < Length (Whole) then
+               R := R & Line & Lf;
+            end if;
+         else
+            Colon := 0;
+            Rest := 0;
+            for I in 1 .. Length (Line) loop
+               if Line (I) = ':' then
+                  if Colon = 0 then
+                     Colon := I;
+                  elsif Rest = 0 then
+                     Rest := I;
+                  end if;
+               end if;
+            end loop;
+            if Colon = 0 or Rest = 0 then
+               Die ("a line of the shadow file is not name:password:...");
+            end if;
+            R := R & Line (1 .. Colon) & "!" & Line (Rest .. Length (Line)) & Lf;
+         end if;
+      end if;
+   end loop;
+   return R;
+end Locked;
+
+User_Id, Group_Id : Integer := 1001;
+
+procedure Make_Pseudo is
+   Info : File_Info;
+begin
+   Step ("3. what the image gets that this machine does not have");
+   Overlay := Work & "/overlay";
+   Make_Path (Overlay);
+   if Get_File_Info ("/home/athenadriauser", True, Info) = 0 then
+      User_Id := Info.Owner;
+      Group_Id := Info.Group;
+   end if;
+   -- The places the live system mounts on, and the left-out ones it expects
+   Pseudo_Dir ("/proc", 8#555#, 0, 0);
+   Pseudo_Dir ("/sys", 8#555#, 0, 0);
+   Pseudo_Dir ("/dev", 8#755#, 0, 0);
+   Pseudo_Dir ("/run", 8#755#, 0, 0);
+   Pseudo_Dir ("/tmp", 8#1777#, 0, 0);
+   Pseudo_Dir ("/mnt", 8#755#, 0, 0);
+   Pseudo_Dir ("/media", 8#755#, 0, 0);
+   Pseudo_Dir ("/root", 8#700#, 0, 0);
+   Pseudo_Dir ("/var/tmp", 8#1777#, 0, 0);
+   Pseudo_Dir ("/var/log", 8#755#, 0, 0);
+   Pseudo_Dir ("/var/log/vesta", 8#755#, 0, 0);
+   -- The marker that makes this a medium: Vesta starts the installer on the
+   -- first screen. NEVER written on this machine, or it would start an
+   -- installer at its next boot.
+   Pseudo_Text ("/etc/athenadria/live-installer",
+                "This system is an Athenadria install medium (make-iso " & Version & ")." & Lf, 8#644#);
+   -- This machine's fstab names its own disks: a live system has none.
+   Pseudo_Text ("/etc/fstab", "# Athenadria install medium: the root is the medium's image with a" & Lf
+                & "# layer in memory (vesta-early, root=live:). Nothing else to mount." & Lf, 8#644#);
+   Pseudo_Text ("/etc/crypttab", "", 8#600#);
+   Pseudo_Text ("/etc/machine-id", "", 8#444#);
+   Pseudo_Text ("/etc/shadow", Locked (Read_All ("/etc/shadow")), 8#600#);
+   Pseudo_Text ("/etc/gshadow", Locked (Read_All ("/etc/gshadow")), 8#600#);
+   -- --vesta-src: the medium's installer starter comes from that tree too
+   if Vesta_Src /= "" then
+      Need (Vesta_Src & "/installer", "the installer starter in " & Vesta_Src);
+      Pseudo_File ("/usr/local/lib/vesta/installer", Vesta_Src & "/installer", 8#755#, 0, 0);
+   end if;
+   -- The desktop rice, owned by the user: an allowlist, nothing else
+   Pseudo_Dir ("/home", 8#755#, 0, 0);
+   Pseudo_Dir ("/home/athenadriauser", 8#700#, User_Id, Group_Id);
+   Pseudo_Tree (Rice, "/home/athenadriauser", User_Id, Group_Id);
+   Write_Whole (Work & "/pseudo", Pseudo, 8#600#);
+   Say (Image (Line_Count (Pseudo)) & " pseudo definitions in " & Work & "/pseudo");
+end Make_Pseudo;
+
+function Line_Count (T : Text) return Natural is
+   N : Natural := 0;
+begin
+   for I in 1 .. Length (T) loop
+      if T (I) = Lf then
+         N := N + 1;
+      end if;
+   end loop;
+   return N;
+end Line_Count;
+
+------------------------------------------------------------------------------
+-- 4. The system image
+------------------------------------------------------------------------------
+
+Squash : Text := "";
+
+procedure Make_Squashfs is
+   Excludes : Text;
+   R : Integer;
+begin
+   Step ("4. the system image (squashfs; this is the long part)");
+   Squash := Work & "/iso/LiveOS/squashfs.img";
+   Make_Path (Work & "/iso/LiveOS");
+   if Keep_Squash and Is_Regular_File (Squash) then
+      Say ("reusing " & Squash & " (--keep-squashfs)");
+      return;
+   end if;
+   R := Remove_File (Squash);
+   -- Relative to /, as mksquashfs reads them (with -wildcards).
+   Excludes := Item ("proc") & Item ("sys") & Item ("dev") & Item ("run") & Item ("tmp") & Item ("mnt")
+     & Item ("media") & Item ("lost+found") & Item ("home") & Item ("root")
+     & Item ("var/tmp") & Item ("var/log") & Item ("var/cache/minerva/sources") & Item ("sources")
+     & Item (".cache") & Item (".ollama")
+     -- this machine's identity and secrets
+     & Item ("etc/ssh/ssh_host_*") & Item ("etc/wireguard") & Item ("etc/NetworkManager/system-connections")
+     & Item ("etc/wpa_supplicant/*.conf") & Item ("etc/opt/ivpn/mutable") & Item ("etc/sudoers.d/zz-npw-rule")
+     & Item ("var/lib/bluetooth/*") & Item ("var/lib/NetworkManager/*") & Item ("var/lib/ollama/.ollama")
+     & Item ("var/lib/sudo") & Item ("var/lib/systemd/random-seed") & Item ("var/lib/dhcpcd/*")
+     & Item ("etc/machine-id") & Item ("etc/shadow") & Item ("etc/shadow-") & Item ("etc/gshadow")
+     & Item ("etc/gshadow-") & Item ("etc/fstab") & Item ("etc/crypttab")
+     & Item ("etc/athenadria/live-installer")
+     -- this machine's boot menu (its disk's UUIDs); the installer writes the target's
+     & Item ("boot/athenadria/victoria.conf");
+   if Vesta_Src /= "" then
+      Excludes := Excludes & Item ("usr/local/lib/vesta/installer");
+   end if;
+   if not With_Ollama then
+      Excludes := Excludes & Item ("var/lib/ollama/models");
+   end if;
+   if not Starts_With (Work, "/var/tmp/") then
+      Excludes := Excludes & Item (Work (2 .. Length (Work)));
+   end if;
+   -- zstd 19 with 1 MiB blocks: small, and still quick to read at boot
+   if Run (Mksquashfs, Item ("mksquashfs") & Item ("/") & Item (Squash) & Item ("-comp") & Item ("zstd")
+           & Item ("-Xcompression-level") & Item ("19") & Item ("-b") & Item ("1M") & Item ("-noappend")
+           & Item ("-no-recovery") & Item ("-quiet") & Item ("-progress") & Item ("-wildcards")
+           & Item ("-pf") & Item (Work & "/pseudo") & Item ("-e") & Excludes) /= 0 then
+      Die ("mksquashfs failed");
+   end if;
+   Say ("made " & Squash & " (" & Human (File_Size (Squash) / 1024) & ")");
+end Make_Squashfs;
+
+------------------------------------------------------------------------------
+-- 5. Proving the image before it goes on the medium
+------------------------------------------------------------------------------
+
+Problems : Natural := 0;
+
+Grep : Text := "";
+Modules_Dir : Text := "";
+
+-- A driver the medium must carry: Name (with its leading /) in modules.dep
+-- or modules.builtin (btusb and r8169 are built in). grep looks, not
+-- Read_All: reading a 200 KB file into a Text one character at a time
+-- copied it on every character and ran the machine out of memory (30 GB).
+procedure Need_Driver (Name, What : Text) is
+begin
+   if Run (Grep, Item ("grep") & Item ("-qF") & Item (Name)
+           & Item (Modules_Dir & "/modules.dep") & Item (Modules_Dir & "/modules.builtin")) /= 0
+   then
+      Say ("MISSING driver " & Name & " (" & What & ")");
+      Problems := Problems + 1;
+   end if;
+end Need_Driver;
+
+procedure Expect (Root, Path, Why : Text) is
+begin
+   if not Exists (Root & Path) and not Is_Link (Root & Path) then
+      Say ("MISSING " & Path & ": " & Why);
+      Problems := Problems + 1;
+   end if;
+end Expect;
+
+procedure Forbid (Root, Path : Text) is
+begin
+   if Exists (Root & Path) or Is_Link (Root & Path) then
+      Say ("SECRET IN THE IMAGE: " & Path);
+      Problems := Problems + 1;
+   end if;
+end Forbid;
+
+procedure Prove_Image is
+   Check : constant Text := Work & "/check";
+   Names : Text;
+   R : Integer;
+   Info : File_Info;
+begin
+   Step ("5. prove the image");
+   Grep := Find_Program ("grep");
+   Make_Path (Check);
+   R := Run (Umount_Program, Item ("umount") & Item (Check));      -- a mount left by a stopped run
+   Must (Mount_Program, Item ("mount") & Item ("-t") & Item ("squashfs") & Item ("-o") & Item ("loop,ro")
+         & Item (Squash) & Item (Check), "mounting the image to look at it");
+   Expect (Check, "/usr/bin", "the system");
+   Expect (Check, "/etc/athenadria/live-installer", "the marker: without it the installer does not start");
+   Expect (Check, Vesta, "the init");
+   Expect (Check, Installer, "the installer");
+   Expect (Check, "/usr/local/lib/vesta/vesta-early", "the installer makes the target's startup image with it");
+   Expect (Check, Kernel, "the installer copies the kernel from here");
+   Expect (Check, Victoria, "the installer copies Victoria from here");
+   Expect (Check, "/usr/lib/modules/" & Kver & "/modules.dep", "the kernel's modules");
+   -- Every common WiFi, Bluetooth, Ethernet and sound chip family needs its
+   -- driver and its firmware on the medium (laptop, fifth try: no sound,
+   -- WiFi or Bluetooth on chips Athenadria had not run on before).
+   Modules_Dir := Check & "/usr/lib/modules/" & Kver;
+   Need_Driver ("/iwlmvm.ko", "Intel WiFi 6/6E");
+   Need_Driver ("/iwlmld.ko", "Intel WiFi 7");
+   Need_Driver ("/mt7921e.ko", "MediaTek WiFi 6");
+   Need_Driver ("/mt7925e.ko", "MediaTek WiFi 7");
+   Need_Driver ("/rtw88_8822ce.ko", "Realtek WiFi 5");
+   Need_Driver ("/rtw89_8852be.ko", "Realtek WiFi 6");
+   Need_Driver ("/ath11k_pci.ko", "Qualcomm WiFi 6");
+   Need_Driver ("/ath12k.ko", "Qualcomm WiFi 7");
+   Need_Driver ("/brcmfmac.ko", "Broadcom WiFi");
+   Need_Driver ("/btusb.ko", "USB Bluetooth (Intel, Realtek, MediaTek, Qualcomm)");
+   Need_Driver ("/hci_uart.ko", "serial Bluetooth");
+   Need_Driver ("/r8169.ko", "Realtek Ethernet");
+   Need_Driver ("/snd-hda-intel.ko", "HDA sound");
+   Need_Driver ("/snd-sof-pci-intel-mtl.ko", "Intel DSP sound (Meteor/Arrow Lake)");
+   Need_Driver ("/snd-hda-scodec-cs35l41-i2c.ko", "Cirrus laptop speaker amplifiers");
+   Need_Driver ("/snd-hda-scodec-tas2781-i2c.ko", "TI laptop speaker amplifiers");
+   Expect (Check, "/usr/lib/firmware/mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin", "MediaTek WiFi 7 firmware");
+   Expect (Check, "/usr/lib/firmware/rtl_bt", "Realtek Bluetooth firmware");
+   Expect (Check, "/usr/lib/firmware/qca", "Qualcomm Bluetooth firmware");
+   Expect (Check, "/usr/lib/firmware/cirrus", "Cirrus amplifier firmware");
+   Expect (Check, "/usr/lib/firmware/amdgpu", "AMD graphics firmware");
+   Expect (Check, "/usr/lib/firmware/intel/sof-ipc4", "Intel DSP sound firmware (sof-firmware)");
+   Expect (Check, "/usr/share/alsa/ucm2/ucm.conf", "the sound profiles (alsa-ucm-conf)");
+   -- a file, not the folder: an emptied folder was left behind once
+   Expect (Check, "/usr/lib/firmware/intel-ucode/06-55-04", "Intel CPU microcode (intel-ucode)");
+   Expect (Check, "/usr/lib/firmware/regulatory.db", "the WiFi regulatory database (wireless-regdb)");
+   -- The installer reads the kernel's build choices from /boot/config-VERSION;
+   -- without it every one read "not set" and an Intel laptop was refused.
+   Expect (Check, "/boot/config-" & Kver, "the kernel's config, which the installer's driver check reads");
+   -- And the installer's own verdict, for an Intel and an AMD machine.
+   if not Contains (Output_Of (Drivers_Program, Item (Drivers_Program) & Item ("--cpu") & Item ("intel")
+                     & Item ("--gpu") & Item ("intel,amd") & Item ("--kernel") & Item (Check & "/boot/config-" & Kver)),
+                    "every layer satisfied")
+     or else not Contains (Output_Of (Drivers_Program, Item (Drivers_Program) & Item ("--cpu") & Item ("amd")
+                     & Item ("--gpu") & Item ("amd") & Item ("--kernel") & Item (Check & "/boot/config-" & Kver)),
+                    "every layer satisfied")
+   then
+      Say ("WRONG athenadria-drivers does not pass an Intel or an AMD machine: the installer would refuse it");
+      Problems := Problems + 1;
+   end if;
+   Expect (Check, "/var/cache/minerva/packages", "the package cache: the installer installs from it");
+   Expect (Check, "/var/lib/minerva/recipes", "the recipe store");
+   Expect (Check, "/home/athenadriauser/.config", "the desktop rice");
+   Expect (Check, "/home/athenadriauser/Pictures/wallpapers/egypt_gold_lapis.png", "the wallpaper (without it the desktop is black)");
+   Expect (Check, "/home/athenadriauser/.config/i3/scripts/leaena-place.sh", "what puts Leaena in her corner on any screen size");
+   if not Contains (Read_All (Check & "/home/athenadriauser/.config/i3/config.day"), "leaena-place.sh")
+     or else not Contains (Read_All (Check & "/home/athenadriauser/.config/i3/config.night"), "leaena-place.sh")
+   then
+      Say ("WRONG the i3 day/night configs pin Leaena to a fixed spot: off a small screen she lands mid-screen");
+      Problems := Problems + 1;
+   end if;
+   Expect (Check, "/etc/fstab", "the live fstab");
+   Expect (Check, "/proc", "a place to mount /proc");
+   -- Vesta makes every service a session leader: a plain setsid forks and
+   -- returns, and the installer was started again and again (laptop, first try)
+   if not Contains (Read_All (Check & "/usr/local/lib/vesta/installer"), "setsid -w") then
+      Say ("WRONG the installer starter has no setsid -w: installers would pile up on tty1");
+      Problems := Problems + 1;
+   end if;
+   -- A package built from a stale recipe-store copy put old files back
+   -- (laptop, fourth try): the screens scrolled, Vesta talked over the
+   -- installer, the old WiFi starter looped. Look for the current ones.
+   if not Contains (Read_All (Check & Installer_Program), "def screen") then
+      Say ("WRONG the installer is an old one: its screens would scroll, not stay still");
+      Problems := Problems + 1;
+   end if;
+   if not Contains (Read_All (Check & "/usr/local/lib/vesta/wifi"), "wpa_supplicant -u") then
+      Say ("WRONG the WiFi starter is the old one (not wpa_supplicant for NetworkManager)");
+      Problems := Problems + 1;
+   end if;
+   if Contains (Read_All (Check & "/etc/vesta/vesta.conf"), Character (10) & "start net ") then
+      Say ("WRONG vesta.conf still starts vesta-net: it would fight NetworkManager");
+      Problems := Problems + 1;
+   end if;
+   if Run (Grep, Item ("grep") & Item ("-qaF") & Item ("/proc/cmdline") & Item (Check & Vesta)) /= 0 then
+      Say ("WRONG Vesta has no quiet mode: it would print over the installer");
+      Problems := Problems + 1;
+   end if;
+   Forbid (Check, "/etc/ssh/ssh_host_ed25519_key");
+   Forbid (Check, "/etc/ssh/ssh_host_rsa_key");
+   Forbid (Check, "/root/.ssh");
+   Forbid (Check, "/home/athenadriauser/.ssh");
+   Forbid (Check, "/home/athenadriauser/.claude");
+   Forbid (Check, "/home/athenadriauser/.config/mozilla");
+   Forbid (Check, "/home/athenadriauser/.mozilla");
+   Forbid (Check, "/etc/wireguard");
+   Forbid (Check, "/etc/sudoers.d/zz-npw-rule");
+   Forbid (Check, "/etc/opt/ivpn/mutable");
+   Forbid (Check, "/var/lib/NetworkManager/secret_key");
+   Forbid (Check, "/var/lib/ollama/.ollama/id_ed25519");
+   -- every wpa_supplicant configuration (they hold the WiFi keys)
+   Names := Directory_Names (Check & "/etc/wpa_supplicant");
+   for I in 1 .. Length (Names) - 4 loop
+      if Names (I .. I + 4) = ".conf" then
+         Say ("SECRET IN THE IMAGE: a wpa_supplicant .conf");
+         Problems := Problems + 1;
+         exit;
+      end if;
+   end loop;
+   -- no password hash: every account locked
+   if Contains (Read_All (Check & "/etc/shadow"), "$") then
+      Say ("SECRET IN THE IMAGE: /etc/shadow still holds a password hash");
+      Problems := Problems + 1;
+   end if;
+   if Get_File_Info (Check & "/home/athenadriauser", False, Info) /= 0 or else Info.Owner /= User_Id then
+      Say ("WRONG /home/athenadriauser is not the user's");
+      Problems := Problems + 1;
+   end if;
+   R := Run (Umount_Program, Item ("umount") & Item (Check));
+   if Problems > 0 then
+      Die (Image (Problems) & " problem(s) with the image: nothing written (" & Squash & " kept to look at)");
+   end if;
+   Say ("everything the medium needs is there, and no secret is");
+end Prove_Image;
+
+------------------------------------------------------------------------------
+-- 6. The EFI partition: Victoria, the kernel, the startup image, the menu
+------------------------------------------------------------------------------
+
+-- The ISO's file system UUID is made from the time it was made, so it is
+-- known now and the menu can name it (root=live:UUID=...).
+Stamp, Iso_Uuid : Text := "";
+
+procedure Make_Stamp is
+   T : constant Integer := Current_Time;
+   Days : constant Integer := T / 86_400;
+   Secs : constant Integer := T mod 86_400;
+   Z, Era, Doe, Yoe, Doy, Mp, D, M, Y : Integer;
+begin
+   -- days since 1970 to year, month, day (proleptic calendar, as the ISO
+   -- 9660 format stores it; it never shows anywhere but in the UUID)
+   Z := Days + 719_468;
+   Era := Z / 146_097;
+   Doe := Z - Era * 146_097;
+   Yoe := (Doe - Doe / 1460 + Doe / 36_524 - Doe / 146_096) / 365;
+   Y := Yoe + Era * 400;
+   Doy := Doe - (365 * Yoe + Yoe / 4 - Yoe / 100);
+   Mp := (5 * Doy + 2) / 153;
+   D := Doy - (153 * Mp + 2) / 5 + 1;
+   if Mp < 10 then
+      M := Mp + 3;
+   else
+      M := Mp - 9;
+   end if;
+   if M <= 2 then
+      Y := Y + 1;
+   end if;
+   Stamp := Image (Y) & Two (M) & Two (D) & Two (Secs / 3600) & Two ((Secs / 60) mod 60) & Two (Secs mod 60) & "00";
+   Iso_Uuid := Image (Y) & "-" & Two (M) & "-" & Two (D) & "-" & Two (Secs / 3600) & "-"
+     & Two ((Secs / 60) mod 60) & "-" & Two (Secs mod 60) & "-00";
+end Make_Stamp;
+
+Efi_Image : Text := "";
+
+procedure Make_Efi is
+   Conf : Text;
+   Options : Text;
+   Quiet : Text;
+   Kib : Integer;
+   R : Integer;
+begin
+   Step ("6. the EFI partition");
+   Make_Stamp;
+   Options := "root=live:UUID=" & Iso_Uuid & " rw console=tty0 init=/usr/local/sbin/vesta";
+   -- the installer's screen: no kernel messages printed over it
+   Quiet := " quiet loglevel=3";
+   Conf := "# Athenadria install medium (make-iso " & Version & ")" & Lf
+     & "timeout 5" & Lf
+     & "entry Install Athenadria" & Lf
+     & "linux \athenadria\vmlinuz.efi" & Lf
+     & "initrd \athenadria\initramfs.img" & Lf
+     & "options " & Options & Quiet & Lf
+     & "entry Install Athenadria (stop in a shell before starting)" & Lf
+     & "linux \athenadria\vmlinuz.efi" & Lf
+     & "initrd \athenadria\initramfs.img" & Lf
+     & "options " & Options & " rd.break" & Lf;
+   Write_Whole (Work & "/victoria.conf", Conf, 8#644#);
+   -- Inside the ISO's file system, not appended after it: a disc's
+   -- firmware sizes the boot image up to the end of that file system
+   -- (El Torito can't record more than 32 MiB), so an image past its end
+   -- reads as empty - the first build booted as a stick but not as a disc.
+   Make_Path (Work & "/iso/boot");
+   Efi_Image := Work & "/iso/boot/efi.img";
+   R := Remove_File (Efi_Image);
+   -- room for the four files, the FAT itself and some to spare
+   Kib := (File_Size (Kernel) + File_Size (Work & "/initramfs.img") + File_Size (Victoria)) / 1024 + 8 * 1024;
+   Kib := ((Kib + 1023) / 1024) * 1024;
+   Must (Mkfs_Fat, Item ("mkfs.fat") & Item ("-C") & Item ("-n") & Item ("ATHENA_EFI") & Item (Efi_Image)
+         & Item (Image (Kib)), "making the EFI partition");
+   Must (Mmd, Item ("mmd") & Item ("-i") & Item (Efi_Image) & Item ("::/EFI") & Item ("::/EFI/BOOT")
+         & Item ("::/athenadria"), "making its directories");
+   Must (Mcopy, Item ("mcopy") & Item ("-i") & Item (Efi_Image) & Item (Victoria) & Item ("::/EFI/BOOT/BOOTX64.EFI"),
+         "copying Victoria");
+   Must (Mcopy, Item ("mcopy") & Item ("-i") & Item (Efi_Image) & Item (Kernel) & Item ("::/athenadria/vmlinuz.efi"),
+         "copying the kernel");
+   Must (Mcopy, Item ("mcopy") & Item ("-i") & Item (Efi_Image) & Item (Work & "/initramfs.img")
+         & Item ("::/athenadria/initramfs.img"), "copying the startup image");
+   Must (Mcopy, Item ("mcopy") & Item ("-i") & Item (Efi_Image) & Item (Work & "/victoria.conf")
+         & Item ("::/athenadria/victoria.conf"), "copying the menu");
+   Say ("made " & Efi_Image & " (" & Human (Kib) & "); the medium's UUID will be " & Iso_Uuid);
+end Make_Efi;
+
+------------------------------------------------------------------------------
+-- 7. The ISO, and proving it
+------------------------------------------------------------------------------
+
+procedure Make_Iso is
+   R : Integer;
+   Report : Text;
+begin
+   Step ("7. the ISO");
+   R := Remove_File (Out_Path);
+   -- -iso-level 3: the system image is far over ISO 9660's 4 GiB per file.
+   -- boot/efi.img is the El Torito UEFI boot image (a disc's firmware
+   -- finds it) and, the same blocks, a GPT EFI partition (a USB stick's
+   -- does). No BIOS boot: Victoria is a UEFI program.
+   if Run (Xorriso, Item ("xorriso") & Item ("-as") & Item ("mkisofs") & Item ("-iso-level") & Item ("3")
+           & Item ("-rational-rock") & Item ("-volid") & Item (Label)
+           & Item ("-appid") & Item ("Athenadria install medium")
+           & Item ("-publisher") & Item ("The Athenadria Project")
+           & Item ("--modification-date=" & Stamp)
+           & Item ("-e") & Item ("boot/efi.img") & Item ("-no-emul-boot")
+           & Item ("-efi-boot-part") & Item ("--efi-boot-image")
+           & Item ("-o") & Item (Out_Path) & Item (Work & "/iso")) /= 0 then
+      Die ("xorriso failed");
+   end if;
+
+   Step ("8. prove the ISO");
+   Report := Output_Of (Xorriso, Item ("xorriso") & Item ("-indev") & Item (Out_Path) & Item ("-toc")
+                        & Item ("-report_el_torito") & Item ("plain") & Item ("-report_system_area") & Item ("plain"));
+   if not Contains (Report, "Volume id    : '" & Label & "'") then
+      Print (Report);
+      Die ("the volume id is not " & Label);
+   end if;
+   if not Contains (Report, "UEFI") then
+      Print (Report);
+      Die ("no UEFI boot image in the ISO: it would not boot");
+   end if;
+   -- the EFI System partition's type GUID, as xorriso prints it
+   if not Contains (Report, "28732ac11ff8d211ba4b00a0c93ec93b") then
+      Print (Report);
+      Die ("no GPT in the ISO: a USB stick's firmware would not find the EFI partition");
+   end if;
+   Say ("volume " & Label & ", UEFI boot image, GPT with the EFI partition: there");
+   R := Run_Full (Sha256, Item ("sha256sum") & Item (Out_Path), "", Out_Path & ".sha256");
+   Say ("size   " & Human (File_Size (Out_Path) / 1024));
+   Say ("sha256 in " & Out_Path & ".sha256");
+end Make_Iso;
+
+procedure Main is
+begin
+   Read_Options;
+   Preflight;
+   Measure;
+   if Dry_Run then
+      Print ("");
+      Print ("dry run: nothing was built. Without --dry-run (as root) it builds.");
+      return;
+   end if;
+   if Effective_User /= 0 then
+      Die ("building needs root (it mounts the image to prove it, and reads /etc/shadow)");
+   end if;
+   Make_Initramfs;
+   Make_Pseudo;
+   Make_Squashfs;
+   Prove_Image;
+   Make_Efi;
+   Make_Iso;
+   Print ("");
+   Print ("Done: " & Out_Path);
+   Print ("Boot test (nothing on this machine is touched): make-iso-test " & Out_Path);
+   Print ("Writing it to a stick erases the stick: check the device name twice.");
+end Main;

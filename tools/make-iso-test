@@ -1,0 +1,65 @@
+#!/bin/bash
+# make-iso-test: boot an Athenadria install medium in QEMU with UEFI
+# firmware (OVMF) and take pictures of the screen as it comes up. Nothing
+# on this machine is touched: the ISO is opened read-only, the firmware's
+# variables are a throwaway copy, and the VM has no network and no disk.
+#
+# Usage: make-iso-test ISO [usb|cd] [SECONDS]
+#   usb  the ISO as a USB stick (the GPT EFI partition path; default)
+#   cd   the ISO as a disc (the El Torito UEFI image path)
+# Pictures go to /root/make-iso-test/MODE-NNNs.png; it ends by itself.
+# It also USES the installer, as a person would: at 100 s it presses q
+# (Abort) and at 110 s Enter (start it again); the pictures at 105 s and
+# 115 s must show exactly that, once. (A screenshot-only test passed an
+# ISO whose installer was started over and over - several of them read
+# the keyboard at once, and the laptop was stuck.)
+set -u
+iso="$(realpath "${1:?usage: make-iso-test ISO [usb|cd] [SECONDS]}")"
+mode="${2:-usb}"
+secs="${3:-150}"
+[ -f "$iso" ] || { echo "no such ISO: $iso"; exit 1; }
+code=; vars=
+for d in /usr/share/qemu /usr/share/edk2/ovmf /usr/share/OVMF; do
+    [ -f "$d/edk2-x86_64-code.fd" ] && code="$d/edk2-x86_64-code.fd" && vars="$d/edk2-i386-vars.fd"
+done
+[ -n "$code" ] || { echo "no UEFI firmware for QEMU"; exit 1; }
+out=/root/make-iso-test
+mkdir -p "$out"; rm -f "$out/$mode"-*.png
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cp "$vars" "$work/vars.fd"
+
+case "$mode" in
+    usb) medium=(-drive file="$iso",if=none,id=stick,format=raw,readonly=on
+                 -device qemu-xhci -device usb-storage,drive=stick,removable=on) ;;
+    cd)  medium=(-drive file="$iso",if=none,id=disc,format=raw,media=cdrom,readonly=on
+                 -device ahci,id=ahci -device ide-cd,drive=disc,bus=ahci.0 -device qemu-xhci) ;;
+    *)   echo "mode is usb or cd"; exit 1 ;;
+esac
+
+qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp 4 -m 6144 -no-reboot \
+  -drive if=pflash,format=raw,readonly=on,file="$code" \
+  -drive if=pflash,format=raw,file="$work/vars.fd" \
+  "${medium[@]}" -device usb-kbd \
+  -vga std -display none -net none -monitor unix:"$work/mon",server=on,wait=off \
+  < /dev/null > "$work/qemu" 2>&1 &
+qemu=$!
+
+mon() { printf '%s\n' "$1" | timeout 5 socat - UNIX-CONNECT:"$work/mon" > /dev/null 2>&1 \
+        || python3 -I -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall((sys.argv[2]+"\n").encode()); s.recv(4096)' "$work/mon" "$1" 2>/dev/null; }
+shot() { mon "screendump $work/s.ppm"; sleep 1
+         [ -f "$work/s.ppm" ] && magick "$work/s.ppm" "$out/$mode-$(printf %03d "$1")s.png" && rm -f "$work/s.ppm"; }
+
+t=0
+for at in 3 8 20 40 60 90 100 105 110 115 150 200 250 300; do
+    [ "$at" -le "$secs" ] || break
+    sleep $((at - t)); t=$at
+    kill -0 $qemu 2>/dev/null || { echo "QEMU ended at ${t}s:"; cat "$work/qemu"; break; }
+    case $at in
+        100) mon "sendkey q"; sleep 1; mon "sendkey ret" ;;
+        110) mon "sendkey ret" ;;
+        *)   shot "$at" ;;
+    esac
+done
+mon "quit"; wait $qemu 2>/dev/null
+ls "$out/$mode"-*.png 2>/dev/null
