@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Swap the entire rice (colors, icons, GTK theme) between the "night"
 # (navy-dominant/gold-accent) and "day" (gold-dominant/navy-accent) variants.
 # Called from daynight.sh whenever the wallpaper mode changes.

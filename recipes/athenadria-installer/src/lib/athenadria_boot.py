@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Make the target bootable.
 
 Stage 4. Stage 1 made the filesystems, stage 2 installed the packages, 2b the

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Run every test program and compare everything it prints (output and
 # errors) and its exit status with NAME.expect next to it. If NAME.args
 # exists, the program is started with the arguments written in it.

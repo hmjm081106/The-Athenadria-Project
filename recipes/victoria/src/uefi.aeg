@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- The parts of the UEFI interface Victoria uses. Translated from
 -- uefi.ad[sb]. UEFI tables are arrays of function addresses; a function
 -- is called with Unchecked_Firmware_Call (the Microsoft calling

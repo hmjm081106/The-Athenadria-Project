@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """athenadria3d_voice - Leaena's voice inside Athenadria3D.
 
 The same voice as on the desktop: piper + en_GB-jenny_dioco, from the

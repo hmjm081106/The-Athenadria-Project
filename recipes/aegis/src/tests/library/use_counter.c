@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* Calls libcounter.so.1 (made by Aegis) the C way, linked normally and
    through dlvsym, from several threads at once. */
 #define _GNU_SOURCE

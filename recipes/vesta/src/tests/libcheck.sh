@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Inside the virtual machine: do programs get Athenadria's libudev and
 # libsystemd (bind-mounted over systemd's by vesta.conf's "libraries")?
 own=/usr/local/lib/vesta

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # GPU temperature in Fahrenheit for the conky SYSTEM widget.
 #
 # Delegates to gpu_temp_c.sh, which knows not to wake a suspended NVIDIA card

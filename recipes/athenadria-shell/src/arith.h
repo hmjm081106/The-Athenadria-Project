@@ -14,8 +14,8 @@
  * && || and ?: short-circuit: an assignment in the branch not taken does
  * not happen, and neither does its division by zero.
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #ifndef ASH_ARITH_H
 #define ASH_ARITH_H

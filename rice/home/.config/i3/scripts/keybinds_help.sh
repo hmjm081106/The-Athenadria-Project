@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Toggle the pinned keybindings cheat sheet ($mod+Shift+/).
 #
 # The sheet is a second conky instance using ~/.config/conky/keybinds.conf

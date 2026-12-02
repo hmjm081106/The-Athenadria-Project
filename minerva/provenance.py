@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Build provenance: a tamper-evident attestation of how a package was built.
 
 `attest()` gathers the inputs a build saw -- the recipe, the verified source

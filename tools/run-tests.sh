@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Run every test suite in the repo, and report repo-vs-installed drift.
 #
 #     bash tools/run-tests.sh

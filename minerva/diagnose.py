@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Turn a failed build's output into a diagnosis.
 
 Minerva could always tell you THAT a build failed - the last 25 lines were

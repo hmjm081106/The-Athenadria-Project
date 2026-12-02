@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Temporal Desktop -- data for the conky SKY panel. Every date is JULIAN.
 # Values come from jdate/jlib (Julian date), athenadria-sun (solar) and
 # orrery (planets); this script only surfaces them, it computes nothing.

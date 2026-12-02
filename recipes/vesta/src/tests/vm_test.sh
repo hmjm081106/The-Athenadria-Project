@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Boot THIS machine's own kernel and root file system in QEMU with Vesta as
 # process 1, without writing to the real disk: the root volume is opened
 # through a throwaway overlay (snapshot=on) and read uncached (cache=none,

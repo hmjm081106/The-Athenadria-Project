@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Remove the pacman-era debris still shipped inside athenadria-base.
 #
 # pacman itself is long gone and holds nothing: no pacman/pacman-key/makepkg/

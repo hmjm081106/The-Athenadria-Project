@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """athenadria-disk - build Athenadria's disk layout, or show what that means.
 
 Default is --plan, which prints every command and runs nothing. Destroying a

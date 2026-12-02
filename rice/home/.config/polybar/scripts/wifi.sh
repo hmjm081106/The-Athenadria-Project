@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 . ~/.config/polybar/scripts/palette.sh
 # Ethernet takes priority; fall back to wifi; else disconnected.
 #

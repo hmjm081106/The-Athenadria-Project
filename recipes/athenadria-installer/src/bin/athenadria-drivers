@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """athenadria-drivers - find the graphics and CPU hardware, say what it needs.
 
 WHY THIS REPORTS FOUR LAYERS AND NOT ONE

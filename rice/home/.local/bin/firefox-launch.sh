@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Athenadria: reliable Firefox launcher for the i3 keybind ($mod+b), the
 # rofi / "Leaena App Menu" click (firefox.desktop), and the day/night rice
 # switcher's restart (apply_rice_variant.sh).

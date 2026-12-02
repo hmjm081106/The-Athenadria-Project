@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Volume step with an upper clamp, for the polybar volume module's scroll
 # bindings and the XF86Audio keys.
 #

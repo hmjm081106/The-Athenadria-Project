@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for athenadria-dos's choice of which executable to run.
 
 A DOS game folder is a heap of programs with no marking to say which one is

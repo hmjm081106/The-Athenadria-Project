@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Shared Gold & Lapis palette, drifting continuously between noon and midnight.
 #
 # The rice ships a .day/.night copy of every themed script, which means a colour

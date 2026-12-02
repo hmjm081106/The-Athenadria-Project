@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Rofi-driven Bluetooth menu for the polybar bluetooth module (click-left).
 #
 # The rice's polybar config referenced this script but it was not included in

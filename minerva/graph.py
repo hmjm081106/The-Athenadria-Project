@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Questions only a measured dependency graph can answer.
 
 Minerva records what each package actually links against, read out of the ELF

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Lock screen, themed to match the rice.
 #
 # Installed ONLY when root has a usable password - see guard-lockscreen.sh.

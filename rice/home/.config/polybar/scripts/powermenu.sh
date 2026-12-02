@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Power menu for the bar's 󰐥 button. Referenced by config.ini but missing from
 # the rice package, so the button did nothing.
 #

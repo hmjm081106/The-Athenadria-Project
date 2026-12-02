@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Draw the app icons for orrery3d and minerva3d, in the gold-and-lapis rice.
 
 Each icon is a self-contained badge - it carries its own background - so it

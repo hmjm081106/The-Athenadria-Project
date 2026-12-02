@@ -17,8 +17,8 @@
  * Also here: the positional parameters ($0, $1 ... $#) and the shell
  * state the expander reads ($?, $$, $!).
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #ifndef ASH_VARS_H
 #define ASH_VARS_H

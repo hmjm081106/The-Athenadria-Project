@@ -23,8 +23,8 @@
  * glob(3): "a*" and a\* stay literal, $x holding a* expands. A pattern
  * that matches nothing stays as it is, as in bash.
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #include "expand.h"
 #include "arith.h"

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Shared GPU discovery for the conky widget scripts.
 #
 # the laptop is a hybrid laptop: Intel Arrow Lake iGPU drives the panel, the RTX 5060

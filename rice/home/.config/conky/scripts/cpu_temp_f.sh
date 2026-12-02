@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # CPU package temperature in Fahrenheit, plain text for conky.
 #
 # Delegates to cpu_temp_c.sh so the hwmon / thermal-zone probing lives in one

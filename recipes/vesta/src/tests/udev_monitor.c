@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* Listen for devices with libudev (both udev's messages and the kernel's),
    print what arrives in a fixed form, for comparing two libudevs.
    Usage: udev_monitor SUBSYSTEM SECONDS   (prints READY when listening) */

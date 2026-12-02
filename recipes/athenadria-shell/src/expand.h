@@ -19,8 +19,8 @@
  * Field splitting follows POSIX for all of $IFS (space, tab, newline by
  * default; IFS= turns splitting off).
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #ifndef ASH_EXPAND_H
 #define ASH_EXPAND_H

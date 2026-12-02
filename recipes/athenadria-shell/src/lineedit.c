@@ -21,8 +21,8 @@
  * column. That is the method of the small "linenoise" editors, written
  * fresh here.
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #define _DEFAULT_SOURCE
 #include "lineedit.h"

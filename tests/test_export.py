@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for minerva export. No framework, no dependencies, no root.
 
 Each test builds a small fake root and db in a temp directory, exports from

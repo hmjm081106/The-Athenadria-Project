@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # make-iso-test: boot an Athenadria install medium in QEMU with UEFI
 # firmware (OVMF) and take pictures of the screen as it comes up. Nothing
 # on this machine is touched: the ISO is opened read-only, the firmware's

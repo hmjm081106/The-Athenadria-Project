@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Commit 2026-11-20s work, one commit per piece. Run it yourself, as
 # athenadriauser, in the repo:   bash tools/commit-20261120.sh
 # (It leaves out older uncommitted work: recipes/athenutilis, gcc-ada,

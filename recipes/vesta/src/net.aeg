@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- What Athenadria's network programs share: talking to the kernel's
 -- sockets, building and reading packets byte by byte, IPv4 addresses
 -- as numbers, and looking a name up in the DNS.

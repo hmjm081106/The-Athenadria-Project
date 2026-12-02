@@ -1,4 +1,6 @@
 #!/usr/bin/python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Emit the day and night Firefox stylesheets from one template each.
 
 The rules live in the .in templates; only the nine colours differ between

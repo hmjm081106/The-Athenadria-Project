@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Minimal ELF reader for Minerva.
 
 Reads only what dependency measurement needs: the sonames a binary requires

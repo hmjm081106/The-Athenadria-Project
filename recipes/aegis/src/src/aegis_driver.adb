@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 --  The aegis command:  aegis build FILE.aeg  /  aegis run FILE.aeg
 --                      aegis build --uefi FILE.aeg  (makes FILE.efi)
 --                      aegis build --library libNAME.so.1 FILE.aeg

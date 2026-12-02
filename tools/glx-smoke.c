@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* glx-smoke - create a real GLX context and say which vendor served it.
  *
  *     gcc -O1 -o glx-smoke glx-smoke.c -lX11 -lGL && DISPLAY=:1 ./glx-smoke

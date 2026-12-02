@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # GPU temperature in Celsius for the conky SYSTEM widget.
 # Prefers the discrete NVIDIA GPU, falls back to the iGPU's hwmon.
 . ~/.config/conky/scripts/gpulib.sh

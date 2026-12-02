@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # The real gamemoded on Athenadria's libsystemd (bin/libsystemd.so.0) and
 # on systemd's, on a private session bus, as athenadriauser; a game (a
 # sleep) is registered, looked at and unregistered with dbus-send, and

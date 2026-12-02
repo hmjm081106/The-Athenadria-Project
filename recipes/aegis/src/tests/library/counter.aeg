@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- A small library for testing aegis build --library: C programs call it.
 Count    : Integer := 100;           -- set when the library is loaded
 Greeting : Text := "hello from Aegis";

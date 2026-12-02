@@ -6,8 +6,8 @@
  * is PARSE_INCOMPLETE rather than an error, so the interactive shell can
  * show its "> " prompt and read another line (`if true` <Enter> `then ...`).
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #include "parse.h"
 #include "vars.h"

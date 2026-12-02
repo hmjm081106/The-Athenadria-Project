@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Recolour Adwaita's non-application icons into the rice, as SVG.
 
 make_rice_icons.py handles APPLICATION icons, which are raster artwork. This

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Set the passwords and point Timeshift at the right disk.
 
 Stage 5, the last one. Stage 3 wrote /etc/shadow with every account locked,

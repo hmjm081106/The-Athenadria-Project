@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- Victoria, the Athenadria bootloader: a UEFI application. It shows a
 -- menu (from \athenadria\victoria.conf on the EFI partition, or two
 -- built-in entries), loads Athenadakernel from that partition, hands it

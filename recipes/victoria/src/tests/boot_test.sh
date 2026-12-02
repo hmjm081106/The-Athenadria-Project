@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Boot Victoria under QEMU with UEFI firmware (OVMF/edk2) and check that it
 # reads its configuration, shows its menu, loads Athenadakernel and starts
 # it (the kernel reaches its shell, on the serial line); that a missing

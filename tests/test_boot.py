@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for stage 4: making the target bootable. No root needed.
 
 Every problem this stage can cause is discovered at the same moment - the

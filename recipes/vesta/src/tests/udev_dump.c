@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* Ask libudev everything Athenadria's programs ask it, and print the
    answers in a fixed order, so two libudevs can be compared:
        cc -o udev_dump udev_dump.c -ludev

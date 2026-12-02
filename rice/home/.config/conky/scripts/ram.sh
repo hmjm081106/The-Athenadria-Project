@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # RAM usage for the conky SYSTEM widget, as "used / total GiB".
 # Referenced by conky.conf but never shipped in the rice package.
 #

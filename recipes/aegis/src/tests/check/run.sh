@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # aegis check (for editors): it finds problems, builds nothing, says each
 # in one tab-separated line with --brief, and reads unsaved text with
 # --stdin. Usage: tests/check/run.sh [AEGIS]

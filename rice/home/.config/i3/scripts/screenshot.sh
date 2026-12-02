@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Screenshots, bound to Print (full) and Shift+Print (area) in the i3 config.
 # Referenced but never shipped in the rice package.
 export DISPLAY="${DISPLAY:-:0}"

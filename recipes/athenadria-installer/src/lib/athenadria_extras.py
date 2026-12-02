@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Install the software no Minerva package contains.
 
 Stage 2b. Stage 2 installs the 299 exported packages; this installs what is

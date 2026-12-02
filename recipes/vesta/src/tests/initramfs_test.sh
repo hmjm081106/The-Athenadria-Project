@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Test Athenadria's initramfs (vesta-initramfs + vesta-early) in QEMU, the
 # way the real disk is laid out: a throwaway disk image with a GPT, its
 # second partition locked with LUKS2, inside it an LVM volume group, inside

@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* gl-smoke - does the installed mesa actually render on this machine?
  *
  *     gcc -O1 -o gl-smoke gl-smoke.c -lEGL -lGL && ./gl-smoke

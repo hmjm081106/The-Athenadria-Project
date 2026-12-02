@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Write the system identity into the target root.
 
 Stage 3 of the installer. Stage 1 made the filesystems, stage 2 filled them

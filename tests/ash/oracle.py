@@ -17,8 +17,8 @@ that fails a perfect shell is a broken checker, not a broken shell.
 
 Exit status: 0 if every gated case passes, 1 otherwise.
 
-Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
-No licence is granted; see LICENSE at the repository root.
+Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+Originally created by The Athenadria Project.
 """
 import argparse
 import os

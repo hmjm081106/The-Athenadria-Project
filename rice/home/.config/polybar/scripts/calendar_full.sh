@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Fullscreen calendar for the bar's date button. Toggles: a second click (or
 # Escape) closes the one already open rather than stacking another.
 export DISPLAY=${DISPLAY:-:0}

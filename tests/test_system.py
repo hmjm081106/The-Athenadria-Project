@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for stage 3: the system identity into the target. No root needed.
 
 The target gets none of this from the packages - every file stage 3 writes

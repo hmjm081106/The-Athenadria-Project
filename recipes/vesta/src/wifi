@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # wifi: wpa_supplicant for NetworkManager. One copy serves every WiFi card
 # on any machine (wlp6s0 here, wlp130s0 on the laptop): NetworkManager tells
 # it over D-Bus which cards to use and which networks to join, and keeps

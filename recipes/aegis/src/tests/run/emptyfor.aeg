@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- A loop over an empty range runs no times, even when its ends
 -- don't fit the counter's type.
 procedure Main is

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for stage 2b: the software no package contains. No root needed.
 
 This stage exists because "all the apps preinstalled" was not true without

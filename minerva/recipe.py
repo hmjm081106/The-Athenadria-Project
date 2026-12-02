@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Recipes: how Minerva is told to build a package.
 
 A recipe is a shell file. Metadata is plain variables; the work is done by

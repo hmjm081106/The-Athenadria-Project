@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Check mechanically what MAP.md claims: nothing imports anything above it.
 
 MAP.md opens by promising the package can be read top to bottom, because no

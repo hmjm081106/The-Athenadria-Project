@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Calendar dropdown, anchored under the bar, styled to match the rest of the rice.
 # Shows the current month only; year/month/today are read fresh on every
 # invocation (polybar runs this script from scratch on each click), so it

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # athenadria3d-hud - the i3 bar's widgets as plain text for Athenadria3D's HUD.
 #
 # Runs the bar's own scripts so the HUD can never disagree with the bar, then

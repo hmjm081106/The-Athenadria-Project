@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for stage 5: passwords and Timeshift's disk. No root needed.
 
 No real password appears anywhere in this file, and none is needed: every

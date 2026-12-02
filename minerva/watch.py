@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Finding out what upstream has released.
 
 Athenadria is its own distributor, so there is no repository database to sync

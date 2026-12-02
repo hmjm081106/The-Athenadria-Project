@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- vesta-net: brings Athenadria onto the network, in place of
 -- systemd-networkd and systemd-resolved. For each network device the
 -- configuration names it waits for a link (a cable, or wpa_supplicant

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """jdate - print or convert dates in the Julian calendar.
 
 Athenadria's `date`. Scripts call this instead of coreutils `date` when they

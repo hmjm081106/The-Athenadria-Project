@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Event-driven volume readout for the polybar volume module (tail = true).
 #
 # config.ini originally used `internal/pulseaudio`, but polybar on Athenadria

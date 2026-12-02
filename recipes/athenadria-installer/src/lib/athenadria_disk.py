@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """athenadria_disk - plan and build Athenadria's on-disk layout.
 
 WHY THE PLAN IS A PURE FUNCTION

@@ -1,2 +1,4 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 feh --no-fehbg --bg-fill '/home/athenadriauser/Pictures/wallpapers/egypt_gold_lapis.png' 

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Victoria starting Linux, the way Athenadria boots: UEFI firmware (OVMF)
 # runs Victoria from an EFI partition; Victoria starts the Linux kernel
 # (its EFI stub) with a command line and initrd=, the startup image

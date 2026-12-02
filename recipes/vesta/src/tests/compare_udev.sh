@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Compare what vesta-dev works out (--describe: nothing is changed) with
 # what udev recorded in /run/udev/data, device by device, for the
 # properties and links programs use. Run as root on a machine where udevd

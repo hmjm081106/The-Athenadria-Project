@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* Ask libsystemd what Athenadria's programs ask it. Part 1 (printed with
    "same") must match systemd's own library; part 2 ("vesta") is what a
    system without systemd's parts must answer.

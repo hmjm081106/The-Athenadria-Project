@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # CPU package temperature in Celsius, plain text for conky.
 #
 # The original script parsed `sensors -j` for a chip named k10temp, which is

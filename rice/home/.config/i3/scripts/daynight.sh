@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Switch between the day and night Egyptian wallpaper variants based on the
 # current hour. Day: 06:00-17:59, Night: 18:00-05:59.
 #

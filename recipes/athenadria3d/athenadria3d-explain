@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """athenadria3d-explain - what Leaena says about a package.
 
 Engineered, not invented: every word comes from this system. Minerva's own

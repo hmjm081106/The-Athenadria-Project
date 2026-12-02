@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Install Vesta and its helpers on Athenadria, from this build tree.
 #
 # What it changes (everything it replaces is saved first, and it writes

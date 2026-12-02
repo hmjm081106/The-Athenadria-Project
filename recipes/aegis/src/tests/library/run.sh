@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Build libcounter.so.1 from counter.aeg with aegis build --library, link
 # a C program against it (and against its symbol versions), and run it:
 # values both ways, C ints, Booleans, C strings, six values, dlvsym, and

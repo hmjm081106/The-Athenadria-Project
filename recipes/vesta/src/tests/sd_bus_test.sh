@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # sd-bus: tests/sd_bus_test.c as a server and a client, with dbus-send and
 # dbus-monitor looking on, on a private session bus - once on systemd's
 # libsystemd, once on Athenadria's (bin/libsystemd.so.0); then what each

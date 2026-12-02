@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # AMD support, the userspace half: firmware blobs and a mesa that can render.
 #
 #     sudo bash /home/athenadriauser/build-work/install-amd-userspace.sh

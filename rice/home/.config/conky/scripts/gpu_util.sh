@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # GPU utilisation for the conky SYSTEM widget. conky.conf appends the % sign,
 # so print a bare number. Never prints anything that isn't a number.
 . ~/.config/conky/scripts/gpulib.sh

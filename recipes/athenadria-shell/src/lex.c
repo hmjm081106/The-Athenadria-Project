@@ -19,8 +19,8 @@
  * counted, so a `case` pattern's unbalanced ')' inside $( ) confuses it.
  * Stage 4 (command substitution) is where that gets a real parser.
  *
- * Copyright (C) 2026 The Athenadria Project (Hmjm). All Rights Reserved.
- * No licence is granted; see LICENSE at the repository root.
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
  */
 #include "lex.h"
 

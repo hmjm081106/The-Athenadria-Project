@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 with Ada.Characters.Handling; use Ada.Characters.Handling;
 with Aegis.Diag;
 

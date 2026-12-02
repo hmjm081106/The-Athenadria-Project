@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Installs the archiver + image-viewer stack and fixes the PCManFM right-click
 # menu icons. Run as root:   sudo bash tools/install-archiver-viewer.sh
 #

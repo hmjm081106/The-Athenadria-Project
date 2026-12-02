@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Athenadria (Ryzen box): upgrade the 16 routine outdated packages.
 #
 #     sudo bash ~/build-work/update-20261023.sh

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Summon Leaena back into view. She withdrew her face on "leave me" but kept
 # watch; SIGUSR1 tells her to return. Bound to a key in i3 ($mod+c).
 pid=$(cat "${XDG_RUNTIME_DIR:-/tmp}/leaena.pid" 2>/dev/null) || exit 0

@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 --  The shape of an Aegis program (its syntax tree), and the parser that
 --  builds it from tokens.
 with Ada.Containers.Vectors;

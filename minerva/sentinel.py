@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Sentinel: the system reading itself, through its own package manager.
 
 Minerva is Athenadria's control plane, and this is where it stops being a tool

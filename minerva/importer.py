@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Converting PKGBUILDs into Minerva recipes.
 
 Athenadria's 210 adopted packages were built with makepkg before Minerva

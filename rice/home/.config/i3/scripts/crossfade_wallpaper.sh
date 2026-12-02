@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Transition the desktop wallpaper from $1 to $2 with a "light spreading"
 # radial reveal (centered on the sun for day, the bright star cluster for
 # night) instead of a flat crossfade, then leave feh showing $2.

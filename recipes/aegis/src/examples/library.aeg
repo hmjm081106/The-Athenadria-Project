@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- A small library: books on shelves, who has them, and what's overdue.
 
 type Status is (On_Shelf, Borrowed, Lost);

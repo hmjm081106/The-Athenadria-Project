@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 --  Turning a checked program into an x86-64 machine-code program: a
 --  static ELF executable that talks to the kernel directly, with no C
 --  library, assembler or linker involved; or (Uefi) a PE32+ UEFI

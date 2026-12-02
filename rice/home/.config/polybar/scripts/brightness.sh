@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 . ~/.config/polybar/scripts/palette.sh
 DEV=/sys/class/backlight/intel_backlight
 cur=$(cat "$DEV/brightness")

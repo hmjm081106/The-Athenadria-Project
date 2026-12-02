@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # victoria-install: put Victoria (from the victoria package) on the EFI
 # partition, as \EFI\athenadria\victoria.efi. Its menu,
 # \athenadria\victoria.conf, is the machine's own and is never changed;

@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 --  Making sure a program makes sense before it is turned into machine
 --  code: every name is known, every value has the right type.
 with Ada.Containers.Vectors;

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Clock for the centre of the bar, with the Julian Day beside it.
 #
 # The clock is an ordinary time of day - that part is the same in any

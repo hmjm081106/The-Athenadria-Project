@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # rebuild-all.sh - prove the repo can reconstruct every package ABOVE the
 # stage-0 seed: build each non-seed recipe from the committed recipe + its
 # pinned source, in dependency order, into throwaway directories.

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Carry everything that exists ONLY on this USB stick onto the installed
 # Athenadria, before the stick is wiped.
 #

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Click handler for the wifi module: scan, pick an SSID, join it.
 #
 # The rice left this module status-only because the Gentoo box it was authored on

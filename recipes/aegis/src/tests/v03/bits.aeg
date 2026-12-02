@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- and, or, xor and not on numbers work bit by bit
 procedure Main is
    Mode : Integer := 8#777#;

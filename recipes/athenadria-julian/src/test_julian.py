@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Conversion tests for jlib - and a record of one that was written wrong.
 
 Run: python3 /usr/local/lib/athenadria/test_julian.py

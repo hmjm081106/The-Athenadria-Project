@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Install Athenadria's package set into a target root.
 
 Stage 2 of the installer. The disk stage leaves a mounted btrfs tree at

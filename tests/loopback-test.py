@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """End-to-end test of the disk layout, against a loopback file. Needs root.
 
     sudo python3 tests/loopback-test.py

@@ -1,4 +1,6 @@
 #!/usr/bin/python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Point every Firefox profile at Athenadria's gold-and-lapis rice.
 
 Firefox has no system-wide userChrome.css. The stylesheet has to live inside

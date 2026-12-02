@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for Minerva's core: elf, db, pkg, index, deps, graph, version.
 
 Written before refactoring those modules, so the refactor has something to

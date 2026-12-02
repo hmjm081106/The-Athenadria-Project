@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- Packages: the same names in two packages don't clash; inside a package
 -- its own names come first, outside they need the package's name.
 package Cat is

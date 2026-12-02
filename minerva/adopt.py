@@ -1,3 +1,5 @@
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Adopting packages that another package manager installed.
 
 Athenadria's packages were installed by pacman before Minerva existed. Rather

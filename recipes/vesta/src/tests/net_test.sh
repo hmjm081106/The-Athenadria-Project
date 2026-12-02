@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # vesta-net against a real DHCP server (dnsmasq), without root and without
 # touching this machine's network: everything happens inside a private
 # network namespace, on a pair of virtual cables (v0, the server's end;

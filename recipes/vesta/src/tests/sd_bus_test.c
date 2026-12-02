@@ -1,3 +1,7 @@
+/*
+ * Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+ * Originally created by The Athenadria Project.
+ */
 /* sd-bus the way gamemoded uses it, as a server and as a client.
  *   sd_bus_test server   serve /org/athenadria/Test until Quit is called
  *   sd_bus_test client   call it, print what came back

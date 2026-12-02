@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # A whole Athenadria install into a disk image, then that image booted in a
 # virtual machine with UEFI firmware - the way a new machine would start:
 # firmware -> Victoria -> the Vesta startup image (passphrase) -> Vesta ->

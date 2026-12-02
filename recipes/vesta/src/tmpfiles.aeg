@@ -1,3 +1,5 @@
+-- Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+-- Originally created by The Athenadria Project.
 -- vesta-tmpfiles: makes the directories, links and files that programs
 -- expect at start-up and clears out what should not outlive a restart,
 -- following the tmpfiles.d files packages install (in place of

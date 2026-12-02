@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 """Tests for athenadria_disk. No framework, no dependencies, no root.
 
 Every test here is about something that would be expensive to learn on a real

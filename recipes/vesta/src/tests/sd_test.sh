@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Run sd_test (built against libsystemd) with systemd's libsystemd and with
 # LIB (Athenadria's), the way a service manager starts a program: once
 # plain, once with two sockets handed over (LISTEN_PID/LISTEN_FDS) and a

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
+# Originally created by The Athenadria Project.
 # Pin Leaena to the bottom-right corner of the screen she is on, whatever
 # its size and hers: 15 px in from the right edge, her bottom 30 px above
 # the screen's - lined up with the two widgets. On a 1920x1080 screen that is
