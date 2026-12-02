@@ -1,0 +1,25 @@
+name=newt
+version=0.52.25
+release=1
+summary="newt: text-mode windows on slang; what nmtui is drawn with"
+homepage=https://pagure.io/newt
+license="LGPL-2.0-only"
+
+# releases.pagure.org no longer serves the tarballs; this is the tag on the
+# maintainer's own GitHub copy (no configure in it: autogen.sh makes one)
+sources=(https://github.com/mlichvar/newt/archive/refs/tags/r0-52-25.tar.gz)
+sha256=(6984c9bd754be2fbcf896a0a8bd5b659cd231935a3cce7b8554bfc25ceac91e7)
+watch=github:mlichvar/newt
+
+
+build() {
+    cd newt-r0-52-25;
+    ./autogen.sh;
+    ./configure --prefix=/usr --without-tcl --without-python --with-gpm-support=no;
+    make
+}
+
+stage() {
+    cd newt-r0-52-25;
+    make DESTDIR="$STAGE" install
+}

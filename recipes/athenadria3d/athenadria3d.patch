@@ -1,0 +1,3207 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4ad8d04..1e0409d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -421,6 +421,8 @@ target_link_libraries(matrix PRIVATE
+   ${PROTOBUF_LIBRARIES}
+   zmq
+   xcb
++  X11
++  Xi
+   pixman-1
+   spdlog
+   fmt
+diff --git a/include/SQLiteCpp/Column.h b/include/SQLiteCpp/Column.h
+index 81af404..44e5255 100644
+--- a/include/SQLiteCpp/Column.h
++++ b/include/SQLiteCpp/Column.h
+@@ -10,6 +10,7 @@
+  */
+ #pragma once
+ 
++#include <cstdint>
+ #include <SQLiteCpp/SQLiteCppExport.h>
+ #include <SQLiteCpp/Statement.h>
+ #include <SQLiteCpp/Exception.h>
+diff --git a/include/SQLiteCpp/Statement.h b/include/SQLiteCpp/Statement.h
+index ba846a8..095a012 100644
+--- a/include/SQLiteCpp/Statement.h
++++ b/include/SQLiteCpp/Statement.h
+@@ -10,6 +10,7 @@
+  */
+ #pragma once
+ 
++#include <cstdint>
+ #include <SQLiteCpp/SQLiteCppExport.h>
+ #include <SQLiteCpp/Exception.h>
+ #include <SQLiteCpp/Utils.h> // SQLITECPP_PURE_FUNC
+diff --git a/include/TypedKeyOverlay.h b/include/TypedKeyOverlay.h
+index 1b19da0..ff74441 100644
+--- a/include/TypedKeyOverlay.h
++++ b/include/TypedKeyOverlay.h
+@@ -6,9 +6,29 @@
+ 
+ #include <glad/glad.h>
+ #include <xkbcommon/xkbcommon.h>
++#include <glm/glm.hpp>
+ 
+ class Shader;
+ 
++// Athenadria3D: re-read the volume now and update the HUD's "VOL" reading
++// (called after a volume key, so the HUD doesn't wait for its 3 s refresh).
++void hud_refresh_volume();
++
++// Athenadria3D: Leaena and the Minerva graph.
++// The package whose sphere is under the crosshair ("" if none).
++std::string minerva_looked_at(const glm::vec3& eye, const glm::vec3& front);
++// Ask Leaena about a package (runs athenadria3d-explain in the background).
++void leaena_say_about(const std::string& package);
++// True while she is speaking (her model plays "Talk").
++bool leaena_speaking();
++// Is the crosshair on Leaena herself? (where she stands: minerva/leaena.tsv)
++bool leaena_looked_at(const glm::vec3& eye, const glm::vec3& front);
++// Her menu: open it (greeting), is it open, choose 1..5, close (Esc).
++void leaena_open_menu();
++bool leaena_menu_open();
++void leaena_menu_choose(int choice);
++void leaena_menu_close();
++
+ class TypedKeyOverlay
+ {
+ public:
+@@ -20,6 +40,14 @@ public:
+               float screenWidth,
+               float screenHeight,
+               bool appFocused);
++  // Athenadria3D HUD: the bar's clock (centre) and widgets (left/right).
++  void renderClock(Shader* shader, float screenWidth, float screenHeight);
++  // Athenadria3D: name the Minerva package sphere under the crosshair
++  // (reads athenadria3d-minerva's nodes.tsv).
++  void renderLookAt(Shader* shader, float screenWidth, float screenHeight,
++                    const glm::vec3& eye, const glm::vec3& front);
++  // Athenadria3D: Leaena's speech panel (bottom centre)
++  void renderSpeech(Shader* shader, float screenWidth, float screenHeight);
+ 
+ private:
+   mutable std::mutex mutex;
+@@ -28,4 +56,17 @@ private:
+   GLuint texture = 0;
+   GLuint vao = 0;
+   GLuint vbo = 0;
++  struct HudSlot
++  {
++    GLuint texture = 0;
++    std::string text;
++    int width = 0;
++    int height = 0;
++  };
++  // 0 top-left, 1 top-centre, 2 top-right, 3 bottom-left, 4 bottom-right,
++  // 5 below the crosshair
++  HudSlot hudSlots[7];   // 5 = below the crosshair, 6 = Leaena's speech
++  void drawHudSlot(Shader* shader, HudSlot& slot, const std::string& text,
++                   size_t goldFrom, int anchor, float screenWidth,
++                   float screenHeight);
+ };
+diff --git a/include/camera.h b/include/camera.h
+index eb4879f..a5d2dd8 100644
+--- a/include/camera.h
++++ b/include/camera.h
+@@ -82,6 +82,8 @@ class Camera
+   float cameraSpeed = DEFAULT_CAMERA_SPEED;
+ 
+ public:
++  // Athenadria3D: 1 normally, more while sprinting (Shift).
++  float speedMultiplier = 1.0f;
+   glm::vec3 front;
+   glm::vec3 position;
+   Camera();
+diff --git a/include/controls.h b/include/controls.h
+index 0063da3..5648db8 100644
+--- a/include/controls.h
++++ b/include/controls.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <optional>
+ #include <functional>
+ #include <mutex>
+ #include <queue>
+@@ -78,6 +79,10 @@ class Controls
+   void handleSpawnTerminal();
+   void handleReloadConfig();
+   void handleFocus();
++  // Athenadria3D: hold G while looking at a window to carry it.
++  void handleGrab();
++  std::optional<entt::entity> grabbedApp;
++  float grabDistance = 2.0f;
+   bool handleUnfocusApp();
+   bool handleCloseFocusedApp();
+   void handleDMenu();
+@@ -137,6 +142,9 @@ public:
+   void clearMovementInput();
+   void applyLookDelta(double dx, double dy);
+   bool handlePointerButton(uint32_t button, bool pressed);
++  // Athenadria3D: the scroll wheel pushes a carried window away or pulls it
++  // closer. True when the scroll was used for that.
++  bool handleGrabScroll(double delta);
+   void disableKeys();
+   void enableKeys();
+   void triggerScreenshot();
+diff --git a/include/mesh.h b/include/mesh.h
+index 9b65372..02117c7 100644
+--- a/include/mesh.h
++++ b/include/mesh.h
+@@ -11,6 +11,9 @@ struct Vertex
+   glm::vec3 Position;
+   glm::vec2 TexCoords;
+   glm::vec3 Normal;
++  // Athenadria3D: skinning - up to 4 bones per vertex (all 0 = not skinned)
++  glm::ivec4 BoneIds = glm::ivec4(0);
++  glm::vec4 BoneWeights = glm::vec4(0.0f);
+ };
+ 
+ struct MeshTexture
+diff --git a/include/model.h b/include/model.h
+index 8f546a0..cc986db 100644
+--- a/include/model.h
++++ b/include/model.h
+@@ -7,9 +7,27 @@
+ #include <assimp/mesh.h>
+ #include <assimp/scene.h>
+ #include "entity.h"
++#include <map>
++#include <glm/gtc/quaternion.hpp>
++
++// Athenadria3D: skeletal animation data copied out of assimp's scene
++struct AnimNode
++{
++  std::string name;
++  glm::mat4 transform;
++  std::vector<int> children;
++};
++struct AnimChannel
++{
++  std::vector<double> posT, rotT, sclT;
++  std::vector<glm::vec3> pos, scl;
++  std::vector<glm::quat> rot;
++};
+ 
+ unsigned int
+ TextureFromFile(const char* path, const string& directory, bool gamma = false);
++unsigned int
++TextureFromEmbedded(const aiTexture* tex);
+ 
+ struct Positionable
+ {
+@@ -49,11 +67,40 @@ public:
+ 
+   BoundingSphere getBoundingSphere(float scale);
+ 
++  // Athenadria3D: skeletal animation (models that carry bones)
++  static const int MAX_BONES = 200;   // keep in step with the vertex shaders
++  bool skinned = false;
++  void animate(double seconds);
++  // switch to the clip whose name contains `name` (no-op if absent)
++  void useClip(const std::string& name);
++  const std::vector<glm::mat4>& boneMatrices() const { return bones; }
++
+ private:
++  std::vector<AnimNode> animNodes;
++  std::map<std::string, int> boneIndex;
++  std::vector<glm::mat4> boneOffsets;
++  std::vector<glm::mat4> bones;
++  std::map<std::string, AnimChannel> channels;
++  double animDuration = 0.0;
++  double animTicksPerSecond = 25.0;
++  struct Clip
++  {
++    std::string name;
++    std::map<std::string, AnimChannel> channels;
++    double duration = 0.0, ticksPerSecond = 25.0;
++  };
++  std::vector<Clip> clips;
++  int currentClip = -1;
++  double lastAnimated = -1.0;
++  glm::mat4 globalInverse = glm::mat4(1.0f);
++  int copyNodes(aiNode* node);
++  void poseNode(int index, const glm::mat4& parent, double ticks);
++
+   // model data
+   vector<Mesh> meshes;
+   vector<MeshTexture> textures_loaded;
+   string directory;
++  const aiScene* currentScene = nullptr;
+ 
+   vector<Vertex> getAllVertices();
+   void loadModel(string path);
+diff --git a/include/time_utils.h b/include/time_utils.h
+index 12df543..99350f1 100644
+--- a/include/time_utils.h
++++ b/include/time_utils.h
+@@ -1,3 +1,34 @@
+ #pragma once
+ 
+ double nowSeconds();
++
++#include <cstdio>
++#include <ctime>
++#include <string>
++
++// Athenadria3D: Athenadria shows Julian dates only. The Julian calendar date
++// of the local day, e.g. "Julian 14 Nov 2026 10-55-00", safe in file names.
++inline std::string
++julianStamp()
++{
++  std::time_t t = std::time(nullptr);
++  std::tm tm = *std::localtime(&t);
++  // local (proleptic Gregorian) civil date -> Julian Day Number
++  long y = tm.tm_year + 1900, m = tm.tm_mon + 1, d = tm.tm_mday;
++  long a = (14 - m) / 12, yy = y + 4800 - a, mm = m + 12 * a - 3;
++  long jdn = d + (153 * mm + 2) / 5 + 365 * yy + yy / 4 - yy / 100 + yy / 400 - 32045;
++  // Julian Day Number -> Julian calendar date
++  long c = jdn + 32082;
++  long dd = (4 * c + 3) / 1461;
++  long e = c - 1461 * dd / 4;
++  long mo = (5 * e + 2) / 153;
++  long day = e - (153 * mo + 2) / 5 + 1;
++  long month = mo + 3 - 12 * (mo / 10);
++  long year = dd - 4800 + mo / 10;
++  static const char* names[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
++                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
++  char buf[64];
++  std::snprintf(buf, sizeof buf, "Julian %ld %s %ld %02d-%02d-%02d", day,
++                names[month - 1], year, tm.tm_hour, tm.tm_min, tm.tm_sec);
++  return buf;
++}
+diff --git a/include/wayland/wlr_compositor.h b/include/wayland/wlr_compositor.h
+index df4fd27..108d34e 100644
+--- a/include/wayland/wlr_compositor.h
++++ b/include/wayland/wlr_compositor.h
+@@ -19,6 +19,7 @@ class WaylandApp;
+ 
+ struct wl_display;
+ struct wlr_backend;
++struct wlr_session;
+ struct wlr_renderer;
+ struct wlr_allocator;
+ struct wlr_output;
+@@ -191,6 +192,9 @@ struct WlrServer {
+   bool start();
+   wl_display* display = nullptr;
+   wlr_backend* backend = nullptr;
++  // Athenadria3D: the seat session (seatd) when running on the GPU directly;
++  // used for Ctrl+Alt+F<n> console switching. Null when nested.
++  wlr_session* session = nullptr;
+   wlr_renderer* renderer = nullptr;
+   wlr_allocator* allocator = nullptr;
+   wl_listener new_output;
+diff --git a/include/wayland/x11_raw_input.h b/include/wayland/x11_raw_input.h
+new file mode 100644
+index 0000000..1fd63f9
+--- /dev/null
++++ b/include/wayland/x11_raw_input.h
+@@ -0,0 +1,20 @@
++#pragma once
++// Athenadria3D: when running nested inside an X11 desktop (i3), the wlroots
++// x11 backend only reports absolute pointer positions, which stop at the screen
++// edge. That caps how far the camera can turn and gives games (pointer lock /
++// relative-pointer) no motion. This reads raw mouse motion from the host X
++// server with XInput2, only while the Athenadria3D window is the active one.
++#include <cstdint>
++
++struct WlrServer;
++struct wl_event_loop;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++void x11_raw_input_remember_host_display();
++void x11_raw_input_start(struct WlrServer* server, struct wl_event_loop* loop);
++bool x11_raw_input_active();
++#ifdef __cplusplus
++}
++#endif
+diff --git a/shaders/depthVertex.glsl b/shaders/depthVertex.glsl
+index fe81d9a..427a7a6 100644
+--- a/shaders/depthVertex.glsl
++++ b/shaders/depthVertex.glsl
+@@ -1,7 +1,19 @@
+ #version 330 core
+ layout (location = 0) in vec3 position;
++// Athenadria3D: skinned models cast moving shadows
++layout (location = 5) in ivec4 boneIds;
++layout (location = 6) in vec4 boneWeights;
++const int MAX_BONES = 200;
++uniform mat4 bones[MAX_BONES];
++uniform bool isSkinned;
+ uniform mat4 model;
+ void main() {
+-  gl_Position = model * vec4(position, 1.0);
++  vec4 pos = vec4(position, 1.0);
++  float wsum = boneWeights.x + boneWeights.y + boneWeights.z + boneWeights.w;
++  if (isSkinned && wsum > 0.001) {
++    mat4 skin = bones[boneIds.x] * boneWeights.x + bones[boneIds.y] * boneWeights.y +
++                bones[boneIds.z] * boneWeights.z + bones[boneIds.w] * boneWeights.w;
++    pos = (skin / wsum) * pos;
++  }
++  gl_Position = model * pos;
+ }
+-
+diff --git a/shaders/fragment.glsl b/shaders/fragment.glsl
+index ba4ee48..d3d57b7 100644
+--- a/shaders/fragment.glsl
++++ b/shaders/fragment.glsl
+@@ -22,6 +22,9 @@ uniform bool isMesh;
+ uniform float uAmbientStrength;
+ uniform bool isDynamicObject;
+ uniform bool isLight;
++// Athenadria3D: the Minerva graph and its strange light
++uniform bool isStrange;
++uniform vec3 strangeColor;
+ uniform bool appTransparent;
+ uniform bool directRender;
+ uniform bool isVoxel;
+@@ -38,6 +41,17 @@ uniform vec3 lightPos[MAX_LIGHTS];
+ uniform vec3 lightColor[MAX_LIGHTS];
+ uniform vec3 viewPos;
+ uniform float far_plane[MAX_LIGHTS];
++// Athenadria3D: 0 = sunlight (reaches everywhere), >0 = fire (fades with distance)
++uniform float lightAtten[MAX_LIGHTS];
++// Athenadria3D: day and night - set every frame from the time of day
++uniform vec3 uSkyColor;
++uniform vec3 uAmbientSky;
++uniform vec3 uAmbientGround;
++// Athenadria3D: shadowless fires (torches) - light falls off, no shadow
++const int MAX_GLOWS = 8;
++uniform int numGlows;
++uniform vec3 glowPos[MAX_GLOWS];
++uniform vec3 glowColor[MAX_GLOWS];
+ 
+ struct Material {
+ 	vec3 ambient;
+@@ -99,56 +113,83 @@ vec4 debugTexcoordColor(vec2 coord) {
+ }
+ 
+ 
+-float ShadowCalculation(samplerCube depthMap, vec3 fragPos, vec3 norm, vec3 lightDir, int lightIndex)
++// Athenadria3D: soft shadow edges - average 20 nearby samples of the shadow
++// map instead of one (percentage-closer filtering), so edges are not jagged.
++const vec3 shadowSampleDirs[20] = vec3[](
++	vec3( 1,  1,  1), vec3( 1, -1,  1), vec3(-1, -1,  1), vec3(-1,  1,  1),
++	vec3( 1,  1, -1), vec3( 1, -1, -1), vec3(-1, -1, -1), vec3(-1,  1, -1),
++	vec3( 1,  1,  0), vec3( 1, -1,  0), vec3(-1, -1,  0), vec3(-1,  1,  0),
++	vec3( 1,  0,  1), vec3(-1,  0,  1), vec3( 1,  0, -1), vec3(-1,  0, -1),
++	vec3( 0,  1,  1), vec3( 0, -1,  1), vec3( 0, -1, -1), vec3( 0,  1, -1)
++);
++
++float ShadowCalculation(samplerCube depthMap, vec3 fragPos, vec3 norm, vec3 lightDir, int lightIndex, int samples)
+ {
+-	// get vector between fragment position and light position
+ 	vec3 fragToLight = fragPos - lightPos[lightIndex];
+-	// use the light to fragment vector to sample from the depth map
+-	float closestDepth = texture(depthMap, fragToLight).r;
+-	// it is currently in linear range between [0,1]. Re-transform back to original value
+-	closestDepth *= far_plane[lightIndex];
+-	// now get current linear depth as the length between the fragment and light position
+ 	float currentDepth = length(fragToLight);
+-	// now test for shadows
+ 	float bias = max(0.1 * (1.0 - dot(norm, lightDir)), 0.6);
+-	float shadow = currentDepth -  bias > closestDepth ? 1.0 : 0.0;
++	float viewDistance = length(viewPos - fragPos);
++	float diskRadius = 0.12 + 0.25 * viewDistance / far_plane[lightIndex];
++	float shadow = 0.0;
++	for (int k = 0; k < samples; ++k) {
++		float closestDepth = texture(depthMap, fragToLight + shadowSampleDirs[k] * diskRadius).r;
++		closestDepth *= far_plane[lightIndex];
++		if (currentDepth - bias > closestDepth) {
++			shadow += 1.0;
++		}
++	}
++	return shadow / float(samples);
++}
+ 
+-	return shadow;
++// Athenadria3D: light from the sky above and warm sand bounce below,
++// instead of a flat ambient added once per light.
++vec3 SkyGroundAmbient(vec3 norm) {
++	return mix(uAmbientGround, uAmbientSky, norm.y * 0.5 + 0.5);
++}
++
++vec3 Glow(int g) {
++	vec3 norm = normalize(Normal);
++	vec3 toFire = glowPos[g] - FragPos;
++	float dist = length(toFire);
++	float att = 1.0 / (1.0 + 0.12 * dist * dist);
++	if (att < 0.02) {
++		return vec3(0.0);
++	}
++	float ndl = dot(norm, toFire / dist);
++	float diff = clamp((ndl + 0.15) / 1.15, 0.0, 1.0);
++	return diff * glowColor[g] * att;
+ }
+ 
+ vec4 Light(int i, samplerCube depthMap) {
+-	// ambient
+-	//if(uAmbientStrength > 0.0011) {
+-	//float ambientStrength = uAmbientStrength; // much lighter
+-	//} else {
+-	// strong visual attenuation in range [0.1,0.15] 
+-	float ambientStrength = 0.20; // lighter 
+-				      //}
+-	vec3 ambient = ambientStrength * lightColor[i];
+-
+-	// diffuse
+ 	vec3 norm = normalize(Normal);
+ 	vec3 lightDir = normalize(lightPos[i] - FragPos);
+ 
+-	float diff = max(dot(norm, lightDir), 0.0);
+-	vec3 diffuse = diff * lightColor[i];
++	// firelight fades with distance; far from a fire, skip it entirely
++	float lightDist = length(lightPos[i] - FragPos);
++	float att = 1.0 / (1.0 + lightAtten[i] * lightDist * lightDist);
++	if (att < 0.02) {
++		return vec4(0.0);
++	}
++
++	// slightly wrapped diffuse: softer turn from lit to shaded on round shapes
++	float ndl = dot(norm, lightDir);
++	float diff = clamp((ndl + 0.15) / 1.15, 0.0, 1.0);
++	vec3 diffuse = diff * lightColor[i] * att;
+ 
+ 	float specularStrength = 0.04;
+ 	float shininess = 32.0;
+ 	vec3 viewDir = normalize(viewPos - FragPos);
+ 	vec3 reflectDir = reflect(-lightDir, norm);
+ 	float spec = pow(max(dot(viewDir, reflectDir), 0.0), shininess);
+-	vec3 specular = specularStrength * spec * lightColor[i];
+-
+-	// calculate shadow
+-	float shadow = 0.0; 
++	vec3 specular = specularStrength * spec * lightColor[i] * att;
+ 
++	float shadow = 0.0;
+ 	if(SHADOWS_ENABLED) {
+-		shadow = ShadowCalculation(depthMap, FragPos, norm, lightDir, i);                      
++		// the sun gets the full 20-sample soft edge; fires 8, to stay fast
++		shadow = ShadowCalculation(depthMap, FragPos, norm, lightDir, i,
++		                           lightAtten[i] > 0.0 ? 8 : 20);
+ 	}
+-	//float shadow = 0.0;
+-	//vec3 lighting = (ambient + (1.0 - shadow) * (diffuse + specular)) * color;
+-	return vec4(ambient + (1.0-shadow) * diffuse + specular, 1.0);
++	return vec4((1.0 - shadow) * (diffuse + specular), 1.0);
+ }
+ 
+ void main()
+@@ -169,7 +210,13 @@ void main()
+ 	} else if (isModel) {
+ 
+ 		if(isLight) {
+-			FragColor = vec4(lightColor[0], 1.0);
++			// Athenadria3D: a light's own model glows with its texture (the
++			// orrery Sun) instead of a flat colour.
++			FragColor = vec4(min(texture(texture_diffuse1, TexCoord).rgb * 1.25, vec3(1.0)), 1.0);
++			if (isStrange) {
++				// the graph's links burn in the strange light's colour
++				FragColor = vec4(min(FragColor.rgb * 0.35 + strangeColor * 0.8, vec3(1.0)), 1.0);
++			}
+ 		} else {
+ 			vec3 lightOutput = vec3(0.0,0.0,0.0);
+ 
+@@ -197,7 +244,19 @@ void main()
+ 			}
+ 
+ 
+-			FragColor = vec4(lightOutput,1.0) * texture(texture_diffuse1, TexCoord);
++			for (int g = 0; g < numGlows; ++g) {
++				lightOutput += Glow(g);
++			}
++			lightOutput += SkyGroundAmbient(normalize(Normal));
++			vec4 lit = vec4(lightOutput, 1.0) * texture(texture_diffuse1, TexCoord);
++			// desert haze: distant things fade a little toward the sky colour
++			float dist = length(viewPos - FragPos);
++			float haze = (1.0 - exp(-dist * 0.003)) * 0.30;
++			FragColor = vec4(mix(lit.rgb, uSkyColor, haze), lit.a);
++			if (isStrange) {
++				// the package spheres glow from within
++				FragColor.rgb += strangeColor * 0.45 * texture(texture_diffuse1, TexCoord).rgb + strangeColor * 0.12;
++			}
+ 		}
+ 	} else if (isLine) {
+ 		FragColor = vec4(lineColor, 1.0);
+diff --git a/shaders/vertex.glsl b/shaders/vertex.glsl
+index 7540dd9..87bc570 100644
+--- a/shaders/vertex.glsl
++++ b/shaders/vertex.glsl
+@@ -3,6 +3,12 @@ layout (location = 0) in vec3 position;
+ // For lines this is a color, for other geometry it carries texcoords (z unused).
+ layout (location = 1) in vec3 attr1;
+ layout (location = 2) in vec3 normal;
++// Athenadria3D: skinning (Leaena)
++layout (location = 5) in ivec4 boneIds;
++layout (location = 6) in vec4 boneWeights;
++const int MAX_BONES = 200;
++uniform mat4 bones[MAX_BONES];
++uniform bool isSkinned;
+ layout (location = 7) in vec3 barycentric;
+ layout (location = 8) in vec3 voxelColorIn;
+ 
+@@ -43,10 +49,20 @@ void main()
+     }
+     TexCoord = attr1.xy;
+   } else if(isModel) {
+-    gl_Position = projection * view * model * vec4(position, 1.0);
+-    FragPos = vec3(model * vec4(position, 1.0));
++    vec4 pos = vec4(position, 1.0);
++    vec3 nrm = normal;
++    float wsum = boneWeights.x + boneWeights.y + boneWeights.z + boneWeights.w;
++    if (isSkinned && wsum > 0.001) {
++      mat4 skin = bones[boneIds.x] * boneWeights.x + bones[boneIds.y] * boneWeights.y +
++                  bones[boneIds.z] * boneWeights.z + bones[boneIds.w] * boneWeights.w;
++      skin /= wsum;
++      pos = skin * pos;
++      nrm = mat3(skin) * nrm;
++    }
++    gl_Position = projection * view * model * pos;
++    FragPos = vec3(model * pos);
+     TexCoord = attr1.xy;
+-    Normal = normalMatrix * normal;
++    Normal = normalMatrix * nrm;
+     Barycentric = vec3(0.0);
+   } else if(isVoxel && voxelsEnabled) {
+     vec4 worldPosition = model * vec4(position, 1.0);
+diff --git a/src/MultiPlayer/WebGui.cpp b/src/MultiPlayer/WebGui.cpp
+index f61ff64..8f66338 100644
+--- a/src/MultiPlayer/WebGui.cpp
++++ b/src/MultiPlayer/WebGui.cpp
+@@ -81,11 +81,19 @@ namespace MultiPlayer {
+ 			 return crow::response{ss.str()};
+ 			 });
+ 		serverThread = std::thread([this](){
+-				app.port(port).multithreaded().run();
++				app.bindaddr("127.0.0.1").port(port).multithreaded().run();
+ 				});
+ 	}
+ 
+-	WebGui::~WebGui() {}
++	// Athenadria3D: stop the web server and wait for its thread. Leaving it
++	// joinable made every exit end in std::terminate ("terminate called
++	// without an active exception").
++	WebGui::~WebGui() {
++		app.stop();
++		if (serverThread.joinable()) {
++			serverThread.join();
++		}
++	}
+ 
+ 	void WebGui::Render() {}
+ }
+diff --git a/src/TypedKeyOverlay.cpp b/src/TypedKeyOverlay.cpp
+index 31bef2f..6d27b65 100644
+--- a/src/TypedKeyOverlay.cpp
++++ b/src/TypedKeyOverlay.cpp
+@@ -8,7 +8,21 @@
+ #include <array>
+ #include <cctype>
+ #include <cmath>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <ctime>
+ #include <string>
++#include <thread>
++#include <signal.h>
++#include <fcntl.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#include <sys/stat.h>
++#include <cstdlib>
++
++extern char** environ;
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -72,6 +86,14 @@ glyph_rows(char ch)
+     {'?', {"01110", "10001", "00001", "00010", "00100", "00000", "00100"}},
+     {'!', {"00100", "00100", "00100", "00100", "00100", "00000", "00100"}},
+     {' ', {"00000", "00000", "00000", "00000", "00000", "00000", "00000"}},
++    {'%', {"11001", "11010", "00010", "00100", "01000", "01011", "10011"}},
++    {'_', {"00000", "00000", "00000", "00000", "00000", "00000", "11111"}},
++    // Athenadria3D: Leaena speaks in brackets, arrows and apostrophes too
++    {'(', {"00010", "00100", "01000", "01000", "01000", "00100", "00010"}},
++    {')', {"01000", "00100", "00010", "00010", "00010", "00100", "01000"}},
++    {'>', {"10000", "01000", "00100", "00010", "00100", "01000", "10000"}},
++    {'<', {"00001", "00010", "00100", "01000", "00100", "00010", "00001"}},
++    {'\'', {"00100", "00100", "01000", "00000", "00000", "00000", "00000"}},
+   };
+   static const GlyphRows kUnknown = {
+     "11111", "10001", "00010", "00100", "00100", "00000", "00100"
+@@ -203,6 +225,219 @@ join_tokens(const std::vector<std::string>& tokens)
+   return text;
+ }
+ 
++// Athenadria3D clock HUD -------------------------------------------------
++
++// Same text as the polybar clock + date modules: Julian-calendar date (never
++// Gregorian), 12-hour time, and the Julian Day to three decimals computed
++// exactly like ~/.config/polybar/scripts/time.sh.
++std::string
++hud_clock_text(size_t& goldFrom)
++{
++  static const char* kDays[] = { "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN" };
++  static const char* kMonths[] = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
++                                   "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
++  std::time_t now = std::time(nullptr);
++  std::tm lt{};
++  localtime_r(&now, &lt);
++
++  // local civil date -> Julian Day Number
++  long y = lt.tm_year + 1900, m = lt.tm_mon + 1, d = lt.tm_mday;
++  long a = (14 - m) / 12, yy = y + 4800 - a, mm = m + 12 * a - 3;
++  long jdn = d + (153 * mm + 2) / 5 + 365 * yy + yy / 4 - yy / 100 + yy / 400 - 32045;
++  // Julian Day Number -> Julian calendar month/day
++  long c = jdn + 32082, dd = (4 * c + 3) / 1461, e = c - 1461 * dd / 4;
++  long m2 = (5 * e + 2) / 153;
++  long jday = e - (153 * m2 + 2) / 5 + 1;
++  long jmon = m2 + 3 - 12 * (m2 / 10);
++
++  int hour12 = lt.tm_hour % 12 == 0 ? 12 : lt.tm_hour % 12;
++  long long jdm = (static_cast<long long>(now) * 1000 + 43200) / 86400 + 2440587500LL;
++
++  char buf[96];
++  int n = std::snprintf(buf, sizeof(buf), "%s, %s %ld   %d:%02d:%02d %s   ",
++                        kDays[jdn % 7], kMonths[jmon - 1], jday, hour12,
++                        lt.tm_min, lt.tm_sec, lt.tm_hour < 12 ? "AM" : "PM");
++  goldFrom = static_cast<size_t>(n);
++  std::snprintf(buf + n, sizeof(buf) - n, "JD %lld.%03lld", jdm / 1000, jdm % 1000);
++  return buf;
++}
++
++std::vector<unsigned char>
++rasterize_hud_text(const std::string& text, size_t goldFrom, int& outWidth,
++                   int& outHeight, int scale = 3, bool goldLabels = false)
++{
++  constexpr int glyphWidth = 5;
++  constexpr int glyphHeight = 7;
++  const int pad = 3 * scale;
++  const int lineGap = 3 * scale;
++  const int advance = (glyphWidth + 1) * scale;
++  std::vector<std::string> lines;
++  size_t start = 0;
++  while (true) {
++    size_t nl = text.find('\n', start);
++    lines.push_back(text.substr(start, nl - start));
++    if (nl == std::string::npos) break;
++    start = nl + 1;
++  }
++  size_t widest = 0;
++  for (const auto& l : lines) widest = std::max(widest, l.size());
++  const int n = static_cast<int>(lines.size());
++  outWidth = static_cast<int>(widest) * advance - scale + pad * 2;
++  outHeight = n * glyphHeight * scale + (n - 1) * lineGap + pad * 2;
++  std::vector<unsigned char> px(static_cast<size_t>(outWidth * outHeight * 4));
++  for (size_t i = 0; i < px.size(); i += 4) {  // lapis backing
++    px[i] = 14; px[i + 1] = 30; px[i + 2] = 61; px[i + 3] = 170;
++  }
++  for (int li = 0; li < n; ++li) {
++    const std::string& line = lines[li];
++    const size_t labelEnd = goldLabels ? line.find(' ') : 0;
++    const int baseY = pad + li * (glyphHeight * scale + lineGap);
++    for (size_t i = 0; i < line.size(); ++i) {
++      const GlyphRows& rows = glyph_rows(line[i]);
++      const bool gold = goldLabels ? i < labelEnd : i >= goldFrom;
++      for (int gy = 0; gy < glyphHeight; ++gy) {
++        for (int gx = 0; gx < glyphWidth; ++gx) {
++          if (rows[gy][gx] != '1') continue;
++          for (int sy = 0; sy < scale; ++sy) {
++            for (int sx = 0; sx < scale; ++sx) {
++              int x = pad + static_cast<int>(i) * advance + gx * scale + sx;
++              int yv = baseY + gy * scale + sy;
++              size_t idx =
++                static_cast<size_t>(((outHeight - 1 - yv) * outWidth + x) * 4);
++              px[idx + 0] = gold ? 212 : 240;
++              px[idx + 1] = gold ? 175 : 232;
++              px[idx + 2] = gold ? 55 : 208;
++              px[idx + 3] = 255;
++            }
++          }
++        }
++      }
++    }
++  }
++  return px;
++}
++
++// Widgets come from $B/athenadria3d-hud (the bar's own scripts), polled on a
++// background thread every 3 s so the render loop never waits on a shell.
++std::mutex gWidgetMutex;
++std::string gWidgetTL = "SYSTEM";
++std::string gWidgetBL;  // empty = hidden (no i3 -> no workspaces)
++std::string gWidgetBR = "...";
++std::once_flag gWidgetThreadOnce;
++
++void
++widget_poller()
++{
++  // The launcher sets ATHENADRIA3D_HUD; otherwise use the installed one.
++  const char* hud = std::getenv("ATHENADRIA3D_HUD");
++  std::string cmd = hud ? std::string(hud)
++                        : std::string("/usr/local/lib/athenadria3d/athenadria3d-hud");
++  for (;;) {
++    // posix_spawn (not popen) so the script starts with an empty signal mask
++    // and can be stopped normally.
++    std::string out;
++    int fds[2];
++    if (pipe(fds) == 0) {
++      posix_spawn_file_actions_t fa;
++      posix_spawn_file_actions_init(&fa);
++      posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++      posix_spawn_file_actions_addclose(&fa, fds[0]);
++      posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
++      posix_spawnattr_t attr;
++      posix_spawnattr_init(&attr);
++      sigset_t none;
++      sigemptyset(&none);
++      posix_spawnattr_setsigmask(&attr, &none);
++      posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
++      char* argv[] = { const_cast<char*>(cmd.c_str()), nullptr };
++      pid_t pid = 0;
++      int rc = posix_spawn(&pid, cmd.c_str(), &fa, &attr, argv, environ);
++      posix_spawn_file_actions_destroy(&fa);
++      posix_spawnattr_destroy(&attr);
++      close(fds[1]);
++      if (rc == 0) {
++        char buf[512];
++        ssize_t n;
++        while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
++          out.append(buf, static_cast<size_t>(n));
++        }
++        int status;
++        waitpid(pid, &status, 0);
++      }
++      close(fds[0]);
++    }
++    // lines are "TL ...", "BL ...", "BR ..."; TL may repeat (a panel)
++    std::string tl, bl, br;
++    size_t pos = 0;
++    while (pos < out.size()) {
++      size_t nl = out.find('\n', pos);
++      std::string line = out.substr(pos, nl == std::string::npos ? nl : nl - pos);
++      pos = nl == std::string::npos ? out.size() : nl + 1;
++      for (char& ch : line) {
++        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
++      }
++      if (line.size() < 3) continue;
++      std::string tag = line.substr(0, 3), body = line.substr(3);
++      if (tag == "TL ") tl += (tl.empty() ? "" : "\n") + body;
++      else if (tag == "BL ") bl = body;  // stays empty without i3
++      else if (tag == "BR ") br = body;
++    }
++    {
++      std::lock_guard<std::mutex> lock(gWidgetMutex);
++      if (!tl.empty()) gWidgetTL = tl;
++      gWidgetBL = bl;  // no i3 -> empty -> strip hidden
++      if (!br.empty()) gWidgetBR = br;
++    }
++    std::this_thread::sleep_for(std::chrono::seconds(3));
++  }
++}
++
++} // namespace
++
++void
++hud_refresh_volume()
++{
++  auto run = [](const char* cmd) {
++    std::string out;
++    if (FILE* f = popen(cmd, "r")) {
++      char buf[256];
++      while (std::fgets(buf, sizeof(buf), f)) out += buf;
++      pclose(f);
++    }
++    return out;
++  };
++  std::string muted = run("pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null");
++  std::string vol = run("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null");
++  std::string reading = "--";
++  if (muted.find("yes") != std::string::npos) {
++    reading = "MUTED";
++  } else {
++    size_t pct = vol.find('%');
++    if (pct != std::string::npos) {
++      size_t start = vol.find_last_not_of("0123456789", pct - 1);
++      start = start == std::string::npos ? 0 : start + 1;
++      reading = vol.substr(start, pct - start + 1);
++    }
++  }
++  std::lock_guard<std::mutex> lock(gWidgetMutex);
++  size_t at = gWidgetBR.find("VOL ");
++  if (at != std::string::npos) {
++    gWidgetBR = gWidgetBR.substr(0, at + 4) + reading;
++  }
++}
++
++namespace {
++
++bool
++show_clock_hud_enabled()
++{
++  try {
++    return Config::singleton()->get<bool>("show_clock_hud");
++  } catch (...) {
++    return true;
++  }
++}
++
+ bool
+ show_key_press_overlay_enabled()
+ {
+@@ -339,3 +574,667 @@ TypedKeyOverlay::render(Shader* shader,
+     glEnable(GL_DEPTH_TEST);
+   }
+ }
++
++void
++TypedKeyOverlay::drawHudSlot(Shader* shader, HudSlot& slot,
++                             const std::string& text, size_t goldFrom,
++                             int anchor, float screenWidth, float screenHeight)
++{
++  if (text.empty()) {
++    return;
++  }
++  if (slot.texture == 0) {
++    glGenTextures(1, &slot.texture);
++  }
++  glActiveTexture(GL_TEXTURE0);
++  glBindTexture(GL_TEXTURE_2D, slot.texture);
++  if (text != slot.text) {  // re-rasterize only when the text changes
++    slot.text = text;
++    std::vector<unsigned char> pixels =
++      rasterize_hud_text(text, goldFrom, slot.width, slot.height,
++                         anchor == 1 ? 3 : 2, anchor == 0);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, slot.width, slot.height, 0,
++                 GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++  }
++  if (slot.width <= 0 || slot.height <= 0) {
++    return;
++  }
++  float w = static_cast<float>(slot.width);
++  float h = static_cast<float>(slot.height);
++  const float margin = 12.0f;
++  // anchors: 0 top-left, 1 top-centre, 2 top-right, 3 bottom-left,
++  // 4 bottom-right
++  float originX = (anchor == 0 || anchor == 3)   ? margin
++                  : (anchor == 2 || anchor == 4) ? screenWidth - w - margin
++                                                 : (screenWidth - w) * 0.5f;
++  float originY = anchor == 5 ? screenHeight * 0.5f + 18.0f
++                  : anchor >= 3 ? screenHeight - h - margin : margin;
++  if (anchor == 5) {
++    originX = (screenWidth - w) * 0.5f;
++  }
++  if (anchor == 6) {   // Leaena's speech: bottom centre, above the strips
++    originX = (screenWidth - w) * 0.5f;
++    originY = screenHeight - h - 64.0f;
++  }
++  float yFlipped = screenHeight - originY - h;
++  float left = originX / screenWidth * 2.0f - 1.0f;
++  float right = (originX + w) / screenWidth * 2.0f - 1.0f;
++  float top = 1.0f - yFlipped / screenHeight * 2.0f;
++  float bottom = 1.0f - (yFlipped + h) / screenHeight * 2.0f;
++  float verts[] = {
++    left,  bottom, 0.0f, 0.0f, 1.0f, right, bottom, 0.0f, 1.0f, 1.0f,
++    right, top,    0.0f, 1.0f, 0.0f, left,  top,    0.0f, 0.0f, 0.0f,
++    left,  bottom, 0.0f, 0.0f, 1.0f, right, top,    0.0f, 1.0f, 0.0f
++  };
++  glBindVertexArray(vao);
++  glBindBuffer(GL_ARRAY_BUFFER, vbo);
++  glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
++  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)0);
++  glEnableVertexAttribArray(0);
++  glVertexAttribPointer(
++    1, 2, GL_FLOAT, GL_FALSE, 5 * sizeof(float), (void*)(3 * sizeof(float)));
++  glEnableVertexAttribArray(1);
++  glDrawArrays(GL_TRIANGLES, 0, 6);
++}
++
++void
++TypedKeyOverlay::renderClock(Shader* shader, float screenWidth, float screenHeight)
++{
++  if (shader == nullptr || !show_clock_hud_enabled()) {
++    return;
++  }
++  std::call_once(gWidgetThreadOnce, [] { std::thread(widget_poller).detach(); });
++
++  size_t goldFrom = 0;
++  std::string clock = hud_clock_text(goldFrom);
++  std::string tl, bl, br;
++  {
++    std::lock_guard<std::mutex> lock(gWidgetMutex);
++    tl = gWidgetTL;
++    bl = gWidgetBL;
++    br = gWidgetBR;
++  }
++
++  if (vao == 0) {
++    glGenVertexArrays(1, &vao);
++  }
++  if (vbo == 0) {
++    glGenBuffers(1, &vbo);
++  }
++  shader->use();
++  GLboolean depthEnabled = glIsEnabled(GL_DEPTH_TEST);
++  GLboolean blendEnabled = glIsEnabled(GL_BLEND);
++  glDisable(GL_DEPTH_TEST);
++  glEnable(GL_BLEND);
++  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++
++  const size_t none = std::string::npos;
++  drawHudSlot(shader, hudSlots[0], tl, none, 0, screenWidth, screenHeight);
++  drawHudSlot(shader, hudSlots[1], clock, goldFrom, 1, screenWidth, screenHeight);
++  drawHudSlot(shader, hudSlots[3], bl, none, 3, screenWidth, screenHeight);
++  drawHudSlot(shader, hudSlots[4], br, none, 4, screenWidth, screenHeight);
++
++  if (!blendEnabled) {
++    glDisable(GL_BLEND);
++  }
++  if (depthEnabled) {
++    glEnable(GL_DEPTH_TEST);
++  }
++}
++
++// ---------------------------------------------------------------------------
++// Athenadria3D: Minerva's package graph stands in the world (written by
++// athenadria3d-minerva). Look at a sphere and its name appears under the
++// crosshair. The table is re-read when the file changes.
++namespace {
++struct MinervaNode
++{
++  std::string name;
++  std::string label;
++  glm::vec3 pos;
++  float radius;
++};
++std::vector<MinervaNode> gMinervaNodes;
++time_t gMinervaMtime = 0;
++double gMinervaChecked = -10.0;
++
++std::string
++minerva_nodes_path()
++{
++  const char* dir = std::getenv("ATHENADRIA3D_MINERVA_DIR");
++  if (dir && *dir) {
++    return std::string(dir) + "/nodes.tsv";
++  }
++  const char* home = std::getenv("HOME");
++  return std::string(home ? home : "") +
++         "/.local/share/athenadria3d/minerva/nodes.tsv";
++}
++
++void
++minerva_reload_if_changed(double now)
++{
++  if (now - gMinervaChecked < 2.0) {
++    return;
++  }
++  gMinervaChecked = now;
++  struct stat st;
++  const std::string path = minerva_nodes_path();
++  if (stat(path.c_str(), &st) != 0) {
++    gMinervaNodes.clear();
++    gMinervaMtime = 0;
++    return;
++  }
++  if (st.st_mtime == gMinervaMtime) {
++    return;
++  }
++  gMinervaMtime = st.st_mtime;
++  gMinervaNodes.clear();
++  FILE* f = std::fopen(path.c_str(), "r");
++  if (!f) {
++    return;
++  }
++  char line[512];
++  while (std::fgets(line, sizeof(line), f)) {
++    if (line[0] == '#') {
++      continue;
++    }
++    // name x y z radius linked_by links_to role version
++    std::vector<std::string> col;
++    std::string cur;
++    for (char* c = line; *c && *c != '\n'; ++c) {
++      if (*c == '\t') {
++        col.push_back(cur);
++        cur.clear();
++      } else {
++        cur += *c;
++      }
++    }
++    col.push_back(cur);
++    if (col.size() < 9) {
++      continue;
++    }
++    MinervaNode n;
++    n.pos = glm::vec3(std::atof(col[1].c_str()), std::atof(col[2].c_str()),
++                      std::atof(col[3].c_str()));
++    n.radius = static_cast<float>(std::atof(col[4].c_str()));
++    n.name = col[0];
++    n.label = col[0] + " " + col[8] + "\n" + col[7] + "  linked by " + col[5] +
++              "  links to " + col[6];
++    // the HUD font has capitals only (lower case drew as ?)
++    for (char& c : n.label) {
++      c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++    }
++    gMinervaNodes.push_back(std::move(n));
++  }
++  std::fclose(f);
++}
++} // namespace
++
++void
++TypedKeyOverlay::renderLookAt(Shader* shader, float screenWidth,
++                              float screenHeight, const glm::vec3& eye,
++                              const glm::vec3& front)
++{
++  if (shader == nullptr || !show_clock_hud_enabled()) {
++    return;
++  }
++  const double now = std::chrono::duration<double>(
++                       std::chrono::steady_clock::now().time_since_epoch())
++                       .count();
++  minerva_reload_if_changed(now);
++  const glm::vec3 dir = glm::normalize(front);
++  const MinervaNode* best = nullptr;
++  float bestT = 60.0f;   // only things within 60 m
++  for (const auto& n : gMinervaNodes) {
++    const glm::vec3 to = n.pos - eye;
++    const float t = glm::dot(to, dir);
++    if (t <= 0.0f || t >= bestT) {
++      continue;
++    }
++    const float miss = glm::length(to - dir * t);
++    // a little slack so small spheres can be picked from afar
++    if (miss <= std::max(n.radius * 1.25f, t * 0.006f)) {
++      best = &n;
++      bestT = t;
++    }
++  }
++  if (best == nullptr) {
++    return;
++  }
++  if (vao == 0) {
++    glGenVertexArrays(1, &vao);
++  }
++  if (vbo == 0) {
++    glGenBuffers(1, &vbo);
++  }
++  shader->use();
++  GLboolean depthEnabled = glIsEnabled(GL_DEPTH_TEST);
++  GLboolean blendEnabled = glIsEnabled(GL_BLEND);
++  glDisable(GL_DEPTH_TEST);
++  glEnable(GL_BLEND);
++  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++  drawHudSlot(shader, hudSlots[5], best->label, std::string::npos, 5,
++              screenWidth, screenHeight);
++  if (!blendEnabled) {
++    glDisable(GL_BLEND);
++  }
++  if (depthEnabled) {
++    glEnable(GL_DEPTH_TEST);
++  }
++}
++
++// ---------------------------------------------------------------------------
++// Athenadria3D: Leaena explains a package (patch 34)
++namespace {
++const MinervaNode*
++minerva_pick(const glm::vec3& eye, const glm::vec3& front)
++{
++  const glm::vec3 dir = glm::normalize(front);
++  const MinervaNode* best = nullptr;
++  float bestT = 60.0f;
++  for (const auto& n : gMinervaNodes) {
++    const glm::vec3 to = n.pos - eye;
++    const float t = glm::dot(to, dir);
++    if (t <= 0.0f || t >= bestT) {
++      continue;
++    }
++    const float miss = glm::length(to - dir * t);
++    if (miss <= std::max(n.radius * 1.25f, t * 0.006f)) {
++      best = &n;
++      bestT = t;
++    }
++  }
++  return best;
++}
++
++std::mutex gSpeechMutex;
++std::string gSpeech;
++double gSpeechUntil = 0.0;
++std::atomic<bool> gSpeechBusy{ false };
++double gTalkUntil = 0.0;      // she talks (animation) until then
++bool gMenuOpen = false;       // her menu is waiting for 1-5 / Esc
++std::string gMenuText;        // the 1-5 lines, shown again under every answer
++void leaena_answer(const std::string& topic, bool keepMenu);   // patch 35, below
++
++double
++speech_now()
++{
++  return std::chrono::duration<double>(
++           std::chrono::steady_clock::now().time_since_epoch())
++    .count();
++}
++
++// her helpers print "@talk SECONDS" (or "@talk -") as their first line:
++// take it off the words and return the seconds, or -1 when she was silent
++double
++take_talk(std::string& out)
++{
++  if (out.rfind("@talk", 0) != 0) {
++    return -1.0;
++  }
++  size_t nl = out.find('\n');
++  std::string head = out.substr(0, nl);
++  out = nl == std::string::npos ? std::string() : out.substr(nl + 1);
++  double s = -1.0;
++  if (std::sscanf(head.c_str(), "@talk %lf", &s) != 1 || s <= 0.0) {
++    return -1.0;
++  }
++  return std::min(s, 60.0);
++}
++
++std::string
++run_explain(const std::string& package)
++{
++  const char* tool = std::getenv("ATHENADRIA3D_EXPLAIN");
++  std::string cmd = tool && *tool
++                      ? std::string(tool)
++                      : std::string("/usr/local/lib/athenadria3d/athenadria3d-explain");
++  std::string out;
++  int fds[2];
++  if (pipe(fds) != 0) {
++    return out;
++  }
++  posix_spawn_file_actions_t fa;
++  posix_spawn_file_actions_init(&fa);
++  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++  posix_spawn_file_actions_addclose(&fa, fds[0]);
++  posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
++  posix_spawnattr_t attr;
++  posix_spawnattr_init(&attr);
++  sigset_t none;
++  sigemptyset(&none);
++  posix_spawnattr_setsigmask(&attr, &none);
++  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
++  char* argv[] = { const_cast<char*>(cmd.c_str()),
++                   const_cast<char*>(package.c_str()), nullptr };
++  pid_t pid = 0;
++  int rc = posix_spawn(&pid, cmd.c_str(), &fa, &attr, argv, environ);
++  posix_spawn_file_actions_destroy(&fa);
++  posix_spawnattr_destroy(&attr);
++  close(fds[1]);
++  if (rc == 0) {
++    char buf[512];
++    ssize_t n;
++    while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
++      out.append(buf, static_cast<size_t>(n));
++    }
++    int status;
++    waitpid(pid, &status, 0);
++  }
++  close(fds[0]);
++  while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) {
++    out.pop_back();
++  }
++  return out;
++}
++} // namespace
++
++std::string
++minerva_looked_at(const glm::vec3& eye, const glm::vec3& front)
++{
++  minerva_reload_if_changed(speech_now());
++  const MinervaNode* n = minerva_pick(eye, front);
++  return n ? n->name : std::string();
++}
++
++void
++leaena_say_about(const std::string& package)
++{
++  if (package.empty() || gSpeechBusy.exchange(true)) {
++    return;   // one question at a time
++  }
++  std::thread([package] {
++    std::string words = run_explain(package);
++    const double voiced = take_talk(words);
++    if (words.empty()) {
++      words = "I couldn't read anything about " + package + ".";
++    }
++    for (char& c : words) {
++      c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++    }
++    {
++      std::lock_guard<std::mutex> lock(gSpeechMutex);
++      gSpeech = "LEAENA:\n" + words;
++      // long enough to read: 6 s plus a little per character
++      gSpeechUntil = speech_now() + 6.0 + 0.045 * static_cast<double>(words.size());
++      gTalkUntil = speech_now() + (voiced > 0.0 ? voiced
++                                   : std::min(12.0, 2.0 + 0.035 * static_cast<double>(words.size())));
++      gMenuOpen = false;
++    }
++    gSpeechBusy = false;
++  }).detach();
++}
++
++bool
++leaena_speaking()
++{
++  std::lock_guard<std::mutex> lock(gSpeechMutex);
++  return speech_now() < gTalkUntil;
++}
++
++void
++TypedKeyOverlay::renderSpeech(Shader* shader, float screenWidth,
++                              float screenHeight)
++{
++  if (shader == nullptr) {
++    return;
++  }
++  // dev switch: ATHENADRIA3D_SAY=<package> speaks 2 s after start
++  static const double started = speech_now();
++  static bool said = false;
++  static int devChoice = 0;
++  if (devChoice != 0 && !gSpeechBusy.load() && leaena_menu_open()) {
++    leaena_menu_choose(devChoice);
++    devChoice = 0;
++  }
++  if (!said && speech_now() - started > 2.0) {
++    said = true;
++    const char* say = std::getenv("ATHENADRIA3D_SAY");
++    if (say && *say) {
++      leaena_say_about(say);
++    }
++    const char* ask = std::getenv("ATHENADRIA3D_ASK");
++    if (ask && *ask) {
++      const std::string a(ask);
++      if (a == "menu") {
++        leaena_open_menu();
++      } else if (a.size() == 1 && a[0] >= '1' && a[0] <= '5') {
++        // ATHENADRIA3D_ASK=1..5: open her menu, then "press" that number
++        leaena_open_menu();
++        devChoice = a[0] - '0';
++      } else {
++        leaena_answer(ask, false);
++      }
++    }
++  }
++  std::string text;
++  {
++    std::lock_guard<std::mutex> lock(gSpeechMutex);
++    if (speech_now() >= gSpeechUntil) {
++      return;
++    }
++    text = gSpeech;
++  }
++  if (vao == 0) {
++    glGenVertexArrays(1, &vao);
++  }
++  if (vbo == 0) {
++    glGenBuffers(1, &vbo);
++  }
++  shader->use();
++  GLboolean depthEnabled = glIsEnabled(GL_DEPTH_TEST);
++  GLboolean blendEnabled = glIsEnabled(GL_BLEND);
++  glDisable(GL_DEPTH_TEST);
++  glEnable(GL_BLEND);
++  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
++  // light text on lapis, like the rest of the HUD
++  drawHudSlot(shader, hudSlots[6], text, std::string::npos, 6, screenWidth,
++              screenHeight);
++  if (!blendEnabled) {
++    glDisable(GL_BLEND);
++  }
++  if (depthEnabled) {
++    glEnable(GL_DEPTH_TEST);
++  }
++}
++
++// ---------------------------------------------------------------------------
++// Athenadria3D: talk to Leaena (patch 35)
++namespace {
++// where she stands (written by athenadria3d-minerva): x z y_bottom y_top radius
++float gLeaena[5] = { 0, 0, 0, 0, 0 };
++bool gLeaenaKnown = false;
++double gLeaenaChecked = -10.0;
++
++std::string
++leaena_tool()
++{
++  const char* t = std::getenv("ATHENADRIA3D_LEAENA_ASK");
++  return t && *t ? std::string(t)
++                 : std::string("/usr/local/lib/athenadria3d/athenadria3d-leaena");
++}
++
++void
++leaena_where()
++{
++  double now = speech_now();
++  if (now - gLeaenaChecked < 5.0) {
++    return;
++  }
++  gLeaenaChecked = now;
++  std::string path = minerva_nodes_path();
++  path = path.substr(0, path.find_last_of('/')) + "/leaena.tsv";
++  FILE* f = std::fopen(path.c_str(), "r");
++  gLeaenaKnown = false;
++  if (!f) {
++    return;
++  }
++  char line[256];
++  while (std::fgets(line, sizeof(line), f)) {
++    if (line[0] == '#') {
++      continue;
++    }
++    gLeaenaKnown = std::sscanf(line, "%f %f %f %f %f", &gLeaena[0], &gLeaena[1],
++                               &gLeaena[2], &gLeaena[3], &gLeaena[4]) == 5;
++    break;
++  }
++  std::fclose(f);
++}
++
++// run her tool with one argument in the background, then show the words;
++// she talks for a few seconds (scaled by length), the words stay to be read
++void
++leaena_answer(const std::string& topic, bool keepMenu)
++{
++  if (gSpeechBusy.exchange(true)) {
++    return;
++  }
++  std::thread([topic, keepMenu] {
++    std::string cmd = leaena_tool();
++    std::string out;
++    int fds[2];
++    if (pipe(fds) == 0) {
++      posix_spawn_file_actions_t fa;
++      posix_spawn_file_actions_init(&fa);
++      posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++      posix_spawn_file_actions_addclose(&fa, fds[0]);
++      posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
++      posix_spawnattr_t attr;
++      posix_spawnattr_init(&attr);
++      sigset_t none;
++      sigemptyset(&none);
++      posix_spawnattr_setsigmask(&attr, &none);
++      posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
++      char* argv[] = { const_cast<char*>(cmd.c_str()),
++                       const_cast<char*>(topic.c_str()), nullptr };
++      pid_t pid = 0;
++      int rc = posix_spawn(&pid, cmd.c_str(), &fa, &attr, argv, environ);
++      posix_spawn_file_actions_destroy(&fa);
++      posix_spawnattr_destroy(&attr);
++      close(fds[1]);
++      if (rc == 0) {
++        char buf[512];
++        ssize_t n;
++        while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
++          out.append(buf, static_cast<size_t>(n));
++        }
++        int status;
++        waitpid(pid, &status, 0);
++      }
++      close(fds[0]);
++    }
++    while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) {
++      out.pop_back();
++    }
++    const double voiced = take_talk(out);
++    if (out.empty()) {
++      out = "I could not answer: my tool did not run.";
++    }
++    for (char& c : out) {
++      c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
++    }
++    {
++      std::lock_guard<std::mutex> lock(gSpeechMutex);
++      const double now = speech_now();
++      if (topic == "menu") {
++        // remember the numbered lines (everything after her greeting)
++        size_t nl = out.find('\n');
++        gMenuText = nl == std::string::npos ? std::string() : out.substr(nl + 1);
++        gSpeech = "LEAENA:\n" + out;
++      } else if (keepMenu && !gMenuText.empty()) {
++        // answer, then the numbers again: ask another or 5 / Esc to leave
++        gSpeech = "LEAENA:\n" + out + "\n\n" + gMenuText;
++      } else {
++        gSpeech = "LEAENA:\n" + out;
++      }
++      gMenuOpen = keepMenu;
++      // the menu waits (2 min) for the next number; an answer stays long enough to read
++      gSpeechUntil = now + (keepMenu ? 120.0 : 8.0 + 0.05 * out.size());
++      gTalkUntil = now + (voiced > 0.0 ? voiced : std::min(12.0, 2.0 + 0.035 * out.size()));
++    }
++    gSpeechBusy = false;
++  }).detach();
++}
++} // namespace
++
++bool
++leaena_looked_at(const glm::vec3& eye, const glm::vec3& front)
++{
++  leaena_where();
++  if (!gLeaenaKnown) {
++    return false;
++  }
++  const glm::vec3 dir = glm::normalize(front);
++  // march along the crosshair ray: inside her standing cylinder within 8 m?
++  for (float t = 0.3f; t < 8.0f; t += 0.05f) {
++    glm::vec3 p = eye + dir * t;
++    float dx = p.x - gLeaena[0], dz = p.z - gLeaena[1];
++    if (dx * dx + dz * dz < gLeaena[4] * gLeaena[4] && p.y > gLeaena[2] &&
++        p.y < gLeaena[3]) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void
++leaena_open_menu()
++{
++  leaena_answer("menu", true);
++}
++
++bool
++leaena_menu_open()
++{
++  std::lock_guard<std::mutex> lock(gSpeechMutex);
++  return gMenuOpen && speech_now() < gSpeechUntil;
++}
++
++void
++leaena_menu_choose(int choice)
++{
++  static const char* topics[] = { "health", "updates", "changes", "orphans" };
++  if (choice >= 1 && choice <= 4) {
++    if (gSpeechBusy.load()) {
++      return;   // still answering the last one; "ONE MOMENT" is on screen
++    }
++    {
++      // show at once that she heard (the answer takes a few seconds)
++      std::lock_guard<std::mutex> lock(gSpeechMutex);
++      gSpeech = "LEAENA:\nONE MOMENT...\n\n" + gMenuText;
++      gSpeechUntil = speech_now() + 120.0;
++    }
++    leaena_answer(topics[choice - 1], true);
++  } else {
++    leaena_menu_close();
++  }
++}
++
++void
++leaena_menu_close()
++{
++  // "athenadria3d-leaena stop" ends her sentence (in the background)
++  std::thread([] {
++    std::string cmd = leaena_tool();
++    char stop[] = "stop";
++    char* argv[] = { const_cast<char*>(cmd.c_str()), stop, nullptr };
++    posix_spawn_file_actions_t fa;
++    posix_spawn_file_actions_init(&fa);
++    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
++    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
++    pid_t pid = 0;
++    if (posix_spawn(&pid, cmd.c_str(), &fa, nullptr, argv, environ) == 0) {
++      int status;
++      waitpid(pid, &status, 0);
++    }
++    posix_spawn_file_actions_destroy(&fa);
++  }).detach();
++  std::lock_guard<std::mutex> lock(gSpeechMutex);
++  gMenuOpen = false;
++  gSpeechUntil = 0.0;
++  gTalkUntil = 0.0;
++}
+diff --git a/src/WindowManager/WindowManager.cpp b/src/WindowManager/WindowManager.cpp
+index c2d199f..e5f8e0a 100644
+--- a/src/WindowManager/WindowManager.cpp
++++ b/src/WindowManager/WindowManager.cpp
+@@ -614,6 +614,17 @@ entt::entity WindowManager::registerWaylandApp(std::shared_ptr<WaylandApp> app,
+   if (!app || !registry) {
+     return entt::null;
+   }
++  // Athenadria3D: an X11 override-redirect window with no parent (rofi and
++  // other launchers/menus) is not a popup of anything, so there is nowhere to
++  // draw it "relative to its parent" and it stayed invisible. Place it in
++  // front of the camera like a window and give it the keyboard, as is done
++  // for layer-shell menus below.
++  bool standaloneMenu = false;
++  if (accessory && parent == entt::null && !layerShell) {
++    accessory = false;
++    spawnAtCamera = true;
++    standaloneMenu = true;
++  }
+   WL_WM_LOG("WM: registerWaylandApp size=%dx%d spawnAtCamera=%d accessory=%d parent=%d offset=(%d,%d)\n",
+             app->getWidth(),
+             app->getHeight(),
+@@ -642,7 +653,7 @@ entt::entity WindowManager::registerWaylandApp(std::shared_ptr<WaylandApp> app,
+   }
+ 
+   // Layer-shell menus should take focus immediately so they receive keystrokes.
+-  if (layerShell) {
++  if (layerShell || standaloneMenu) {
+     auto focused = getCurrentlyFocusedApp();
+     // bool allowFocus = (action.parent_surface != nullptr) ||
+     // action.menu_surface;
+diff --git a/src/camera.cpp b/src/camera.cpp
+index da8a4b1..24dea11 100644
+--- a/src/camera.cpp
++++ b/src/camera.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstdio>
+ #include "camera.h"
+ #include "screen.h"
+ #include <glm/glm.hpp>
+@@ -28,6 +30,19 @@ Camera::Camera()
+                 // results in a direction vector pointing to the right so we
+                 // initially rotate a bit to the left.
+   pitch = 0.0f;
++  // Athenadria3D: ATHENADRIA3D_CAMERA="x,y,z,yaw,pitch" starts the camera
++  // somewhere else (yaw -90 = looking into the temple).
++  if (const char* cam = std::getenv("ATHENADRIA3D_CAMERA")) {
++    float x, y, z, yw, pt;
++    if (std::sscanf(cam, "%f,%f,%f,%f,%f", &x, &y, &z, &yw, &pt) == 5) {
++      position = glm::vec3(x, y, z);
++      yaw = yw;
++      pitch = pt;
++      front = glm::normalize(glm::vec3(cos(glm::radians(yaw)) * cos(glm::radians(pitch)),
++                                       sin(glm::radians(pitch)),
++                                       sin(glm::radians(yaw)) * cos(glm::radians(pitch))));
++    }
++  }
+   lastX = 800.0f / 2.0;
+   lastY = 600.0 / 2.0;
+   viewUpdated = true;
+@@ -54,6 +69,7 @@ Camera::setInvertY(bool invert)
+ void
+ Camera::handleTranslateForce(bool up, bool down, bool left, bool right, bool zPlus, bool zMinus)
+ {
++  const float cameraSpeed = this->cameraSpeed * speedMultiplier;
+   if (up)
+     position += cameraSpeed * front;
+   if (down)
+@@ -62,12 +78,18 @@ Camera::handleTranslateForce(bool up, bool down, bool left, bool right, bool zPl
+     position -= glm::normalize(glm::cross(front, this->up)) * cameraSpeed;
+   if (right)
+     position += glm::normalize(glm::cross(front, this->up)) * cameraSpeed;
++  // Athenadria3D: zPlus/zMinus fly straight up and down (they used to move
++  // sideways, duplicating left/right).
+   if (zPlus)
+-    position += glm::normalize(glm::cross(this->up, front)) * cameraSpeed;
++    position += glm::vec3(0.0f, 1.0f, 0.0f) * cameraSpeed;
+   if (zMinus)
+-    position -= glm::normalize(glm::cross(this->up, front)) * cameraSpeed;
++    position -= glm::vec3(0.0f, 1.0f, 0.0f) * cameraSpeed;
+   viewUpdated = true;
+-  if (up || down || left || right) {
++  static const bool cameraDebug = [] {
++    const char* dbg = std::getenv("ATHENADRIA3D_DEBUG");
++    return dbg && *dbg && *dbg != '0';
++  }();
++  if (cameraDebug && (up || down || left || right)) {
+     FILE* f = std::fopen("/tmp/camera-move.log", "a");
+     if (f) {
+       std::fprintf(f,
+diff --git a/src/components/Light.cpp b/src/components/Light.cpp
+index 7e9dabf..478dd37 100644
+--- a/src/components/Light.cpp
++++ b/src/components/Light.cpp
+@@ -11,7 +11,7 @@ unsigned int Light::nextTextureUnit = 20;
+ Light::Light(glm::vec3 color): color(color) {
+   textureUnit = nextTextureUnit++;
+   std::cout << "textureUnit: " << textureUnit << std::endl;
+-  farPlane = 50.0f;
++  farPlane = 150.0f; // Athenadria3D: temple-sized world
+   nearPlane = 0.02f;
+ 
+   glGenFramebuffers(1, &depthMapFBO);
+diff --git a/src/controls.cpp b/src/controls.cpp
+index 2c772f4..5b76ff0 100644
+--- a/src/controls.cpp
++++ b/src/controls.cpp
+@@ -1,3 +1,5 @@
++#include <algorithm>
++#include <cstdlib>
+ #include "world.h"
+ #include <glad/glad.h>
+ #include <array>
+@@ -42,7 +44,12 @@ is_configured_or_fallback_pressed(ControlMappings& controlMappings,
+ {
+   int mapped = controlMappings.getKey(fn);
+   if (mapped != -1) {
+-    return pressed.count(static_cast<xkb_keysym_t>(mapped)) > 0;
++    // Athenadria3D: with Caps Lock on, W arrives as XKB_KEY_W, not w.
++    // A movement key is the same key in either case.
++    const auto key = static_cast<xkb_keysym_t>(mapped);
++    return pressed.count(key) > 0 ||
++           pressed.count(xkb_keysym_to_lower(key)) > 0 ||
++           pressed.count(xkb_keysym_to_upper(key)) > 0;
+   }
+   return pressed.count(fallbackLower) > 0 || pressed.count(fallbackUpper) > 0;
+ }
+@@ -211,6 +218,15 @@ log_controls(const char* fmt, ...)
+ 
+ void
+ Controls::poll() {
++  // Athenadria3D: ATHENADRIA3D_SHOT_AFTER=<seconds> takes one screenshot
++  // that long after start (for pictures from a run with no screen).
++  static const char* shotAfter = std::getenv("ATHENADRIA3D_SHOT_AFTER");
++  static const double started = nowSeconds();
++  static bool shotTaken = false;
++  if (shotAfter && !shotTaken && wm && nowSeconds() - started > std::atof(shotAfter)) {
++    shotTaken = true;
++    wm->requestScreenshot();
++  }
+   runQueuedActions();
+   pollPressedKeys();
+   handleKeys();
+@@ -246,6 +262,7 @@ void Controls::handleKeys() {
+ 
+   // Finally, handle standard wm keys
+   handleMovement();
++  handleGrab();
+   handleToggleApp();
+   handleSpawnTerminal();
+   handleReloadConfig();
+@@ -378,10 +395,8 @@ Controls::handleSave()
+ {
+   bool shouldSave = isPressedEither(XKB_KEY_l, XKB_KEY_L);
+   if (shouldSave && debounce(lastKeyPressTime)) {
+-    auto t = std::time(nullptr);
+-    auto tm = *std::localtime(&t);
+     stringstream filenameSS;
+-    filenameSS << "saves/" << std::put_time(&tm, "%Y-%m-%d:%H-%M-%S.save");
++    filenameSS << "saves/" << julianStamp() << ".save";
+     world->save(filenameSS.str());
+     log_controls("controls: save %s\n", filenameSS.str().c_str());
+   }
+@@ -414,11 +429,98 @@ Controls::handleFocus()
+   }
+ }
+ 
++// Athenadria3D: grab and carry a window.
++//
++// Look at a window and hold G: it stays in front of you at the distance it
++// had, turned to face you, while you walk and look around. Let go of G and
++// it stays where you put it. The placement is the same rule HackMatrix uses
++// to open a new window in front of the camera, applied every frame.
++void
++Controls::handleGrab()
++{
++  const bool held = isPressedEither(XKB_KEY_g, XKB_KEY_G);
++
++  if (!held) {
++    if (grabbedApp) {
++      if (registry->valid(*grabbedApp)) {
++        if (auto* p = registry->try_get<Positionable>(*grabbedApp)) {
++          p->isDragging = false;
++          p->damage();
++        }
++      }
++      grabbedApp.reset();
++    }
++    return;
++  }
++
++  if (!grabbedApp) {
++    auto looked = windowManagerSpace ? windowManagerSpace->getLookedAtApp()
++                                     : std::nullopt;
++    if (!looked || !registry->valid(*looked)) {
++      return;
++    }
++    auto* p = registry->try_get<Positionable>(*looked);
++    if (!p) {
++      return;
++    }
++    grabbedApp = *looked;
++    grabDistance = std::max(0.5f, glm::length(p->pos - camera->position));
++    p->isDragging = true;
++  }
++
++  if (!registry->valid(*grabbedApp)) {
++    grabbedApp.reset();
++    return;
++  }
++  auto* p = registry->try_get<Positionable>(*grabbedApp);
++  if (!p) {
++    grabbedApp.reset();
++    return;
++  }
++
++  glm::quat yawRotation = glm::angleAxis(
++    glm::radians(90 + camera->getYaw()), glm::vec3(0.0f, -1.0f, 0.0f));
++  glm::quat pitchRotation = glm::angleAxis(
++    glm::radians(camera->getPitch()), glm::vec3(1.0f, 0.0f, 0.0f));
++  glm::quat finalRotation = yawRotation * pitchRotation;
++  p->rotate = glm::degrees(glm::eulerAngles(finalRotation));
++  p->pos = camera->position + finalRotation * glm::vec3(0, 0, -grabDistance);
++  p->damage();
++}
++
++bool
++Controls::handleGrabScroll(double delta)
++{
++  if (!grabbedApp) {
++    return false;
++  }
++  // Shift+wheel resizes the carried window instead: each notch 10%.
++  if (isPressedEither(XKB_KEY_Shift_L, XKB_KEY_Shift_R)) {
++    if (registry->valid(*grabbedApp)) {
++      if (auto* p = registry->try_get<Positionable>(*grabbedApp)) {
++        const float factor = delta < 0 ? 1.1f : 1.0f / 1.1f;
++        p->scale = std::clamp(p->scale * factor, 0.25f, 6.0f);
++        p->damage();
++      }
++    }
++    return true;
++  }
++  // One wheel notch (delta 15) moves the window a quarter of a unit:
++  // scrolling down/towards you pulls it closer, up/away pushes it away.
++  grabDistance = std::clamp(grabDistance - static_cast<float>(delta) / 60.0f,
++                            0.5f, 25.0f);
++  return true;
++}
++
+ void
+ Controls::handleMovement()
+ {
+-  bool zPlus = pressed.count(XKB_KEY_e) > 0;
+-  bool zNegative = pressed.count(XKB_KEY_e) > 0;
++  // Athenadria3D: Space flies up, C flies down, Shift sprints. (Both used
++  // to be E, which is also "use window", so E moved the camera sideways.)
++  bool zPlus = pressed.count(XKB_KEY_space) > 0;
++  bool zNegative = isPressedEither(XKB_KEY_c, XKB_KEY_C);
++  camera->speedMultiplier =
++    isPressedEither(XKB_KEY_Shift_L, XKB_KEY_Shift_R) ? 3.0f : 1.0f;
+   bool up = is_configured_or_fallback_pressed(
+     controlMappings, pressed, "move_forward", XKB_KEY_w, XKB_KEY_W);
+   bool down = is_configured_or_fallback_pressed(
+@@ -599,6 +701,19 @@ Controls::handlePointerButton(uint32_t button, bool pressed)
+         goToApp(app.value());
+         return true;
+       }
++      // Athenadria3D: a click on Leaena opens her menu
++      if (camera && leaena_looked_at(camera->position, camera->front)) {
++        leaena_open_menu();
++        return true;
++      }
++      // Athenadria3D: a click on a package sphere asks Leaena about it
++      if (camera) {
++        std::string pkg = minerva_looked_at(camera->position, camera->front);
++        if (!pkg.empty()) {
++          leaena_say_about(pkg);
++          return true;
++        }
++      }
+       world->action(PLACE_VOXEL);
+       return true;
+     }
+@@ -646,6 +761,39 @@ Controls::handleKeySym(xkb_keysym_t sym,
+     lastShiftPressTime = nowSeconds();
+   }
+ 
++  // Athenadria3D: while Leaena's menu is open, 1-5 choose and Esc closes
++  if (!modifierHeld && leaena_menu_open() &&
++      !(wm && wm->hasCurrentOrPendingFocus())) {
++    // top row 1-5, or the number pad (Num Lock on: KP_1..5, off: End/Down/...)
++    int choice = 0;
++    if (sym >= XKB_KEY_1 && sym <= XKB_KEY_5) {
++      choice = static_cast<int>(sym - XKB_KEY_1) + 1;
++    } else if (sym >= XKB_KEY_KP_1 && sym <= XKB_KEY_KP_5) {
++      choice = static_cast<int>(sym - XKB_KEY_KP_1) + 1;
++    } else {
++      switch (sym) {
++        case XKB_KEY_KP_End: choice = 1; break;
++        case XKB_KEY_KP_Down: choice = 2; break;
++        case XKB_KEY_KP_Next: choice = 3; break;
++        case XKB_KEY_KP_Left: choice = 4; break;
++        case XKB_KEY_KP_Begin: choice = 5; break;
++        default: break;
++      }
++    }
++    if (choice != 0) {
++      if (is_pressed) {
++        leaena_menu_choose(choice);
++      }
++      return key_handled_by_wm();
++    }
++    if (sym == XKB_KEY_Escape) {
++      if (is_pressed) {
++        leaena_menu_close();
++      }
++      return key_handled_by_wm();
++    }
++  }
++
+   ControlResponse key_not_handled_by_wm;
+   const bool waylandFocusActive = wm->hasCurrentOrPendingFocus();
+   const bool superKey = is_super_keysym(sym);
+@@ -682,7 +830,10 @@ Controls::handleKeySym(xkb_keysym_t sym,
+     }
+   }
+ 
+-  if (matches_configured_or_fallback_key(
++  // Athenadria3D: as the whole desktop, a lone Esc must not end the session.
++  // Quitting takes Alt+Shift+Esc (Alt = the configured super_modifier).
++  if (modifierHeld && shiftHeld &&
++      matches_configured_or_fallback_key(
+         controlMappings, sym, "quit", XKB_KEY_Escape, XKB_KEY_Escape)) {
+     if (is_pressed && typedKeyOverlay) {
+       typedKeyOverlay->recordKeysym(sym);
+diff --git a/src/dynamicObject.cpp b/src/dynamicObject.cpp
+index c31cec9..e0242db 100644
+--- a/src/dynamicObject.cpp
++++ b/src/dynamicObject.cpp
+@@ -306,7 +306,9 @@ DynamicObjectSpace::getObjectIds()
+ {
+   vector<int> rv;
+   shared_lock<shared_mutex> lock(readWriteMutex);
+-  for (auto object : objects) {
++  rv.reserve(objects.size());
++  // by reference: copying each shared_ptr cost an atomic count up and down
++  for (const auto& object : objects) {
+     if (object != NULL && !queuedRemovalIds.contains(object->id())) {
+       rv.push_back(object->id());
+     }
+diff --git a/src/engine.cpp b/src/engine.cpp
+index e251bb7..9c7619e 100644
+--- a/src/engine.cpp
++++ b/src/engine.cpp
+@@ -237,6 +237,31 @@ Engine::frame()
+   TracyGpuCollect;
+   FrameMark;
+ 
++  // Athenadria3D: ATHENADRIA3D_FPS=1 prints the real frame rate (frames
++  // actually finished per second) and the slowest frame, every 2 seconds.
++  {
++    static const bool fpsLog = [] {
++      const char* v = std::getenv("ATHENADRIA3D_FPS");
++      return v && v[0] == '1';
++    }();
++    if (fpsLog) {
++      static double windowStart = currentTimeSeconds();
++      static double lastFrameEnd = windowStart;
++      static double worst = 0.0;
++      static int frames = 0;
++      double now = currentTimeSeconds();
++      worst = std::max(worst, now - lastFrameEnd);
++      lastFrameEnd = now;
++      frames++;
++      if (now - windowStart >= 2.0) {
++        std::fprintf(stderr, "A3D-FPS %.1f fps, slowest frame %.1f ms\n",
++                     frames / (now - windowStart), worst * 1000.0);
++        windowStart = now;
++        worst = 0.0;
++        frames = 0;
++      }
++    }
++  }
+   frameTimes[frameIndex] = currentTimeSeconds() - frameStart;
+   frameIndex = (frameIndex + 1) % frameTimes.size();
+   if (frameIndex == 0 && frameTimes.size() > 0) {
+diff --git a/src/mesh.cpp b/src/mesh.cpp
+index 26fe26c..7dde9b0 100644
+--- a/src/mesh.cpp
++++ b/src/mesh.cpp
+@@ -53,6 +53,14 @@ Mesh::setupMesh()
+   glVertexAttribPointer(
+     2, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, Normal));
+ 
++  // Athenadria3D: bone ids (5) and weights (6) for skinned models
++  glEnableVertexAttribArray(5);
++  glVertexAttribIPointer(
++    5, 4, GL_INT, sizeof(Vertex), (void*)offsetof(Vertex, BoneIds));
++  glEnableVertexAttribArray(6);
++  glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex),
++                        (void*)offsetof(Vertex, BoneWeights));
++
+   glBindVertexArray(0);
+ }
+ 
+diff --git a/src/model.cpp b/src/model.cpp
+index ed5f877..114cd15 100644
+--- a/src/model.cpp
++++ b/src/model.cpp
+@@ -13,6 +13,9 @@
+ 
+ #include "glm/ext/matrix_transform.hpp"
+ #include <glm/gtc/quaternion.hpp>
++#include <glm/gtc/type_ptr.hpp>
++#include <algorithm>
++#include <cmath>
+ 
+ using namespace std;
+ 
+@@ -28,16 +31,86 @@ Model::loadModel(string path)
+ {
+   Assimp::Importer import;
+   const aiScene* scene =
+-    import.ReadFile(path, aiProcess_Triangulate | aiProcess_FlipUVs);
++    import.ReadFile(path,
++                    aiProcess_Triangulate | aiProcess_FlipUVs |
++                      aiProcess_GenSmoothNormals |
++                      aiProcess_LimitBoneWeights);
+ 
+   if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE ||
+       !scene->mRootNode) {
+     cout << "ERROR::ASSIMP::" << import.GetErrorString() << endl;
+     return;
+   }
++  // Athenadria3D: a model with bones keeps its skeleton and animation; any
++  // other model has each node's placement baked into its vertices (glTF/GLB
++  // scenes are built from many positioned parts) - static, as before.
++  bool hasBones = false;
++  for (unsigned int i = 0; i < scene->mNumMeshes; i++) {
++    hasBones = hasBones || scene->mMeshes[i]->HasBones();
++  }
++  if (!hasBones) {
++    scene = import.ApplyPostProcessing(aiProcess_PreTransformVertices);
++    if (!scene) {
++      cout << "ERROR::ASSIMP::" << import.GetErrorString() << endl;
++      return;
++    }
++  } else {
++    skinned = true;
++    globalInverse = glm::inverse(glm::transpose(
++      glm::make_mat4(&scene->mRootNode->mTransformation.a1)));
++    animNodes.clear();
++    copyNodes(scene->mRootNode);
++    // every clip in the file; "Idle" (or the first) plays to begin with
++    for (unsigned int a = 0; a < scene->mNumAnimations; a++) {
++      const aiAnimation* anim = scene->mAnimations[a];
++      channels.clear();
++      animDuration = anim->mDuration;
++      animTicksPerSecond =
++        anim->mTicksPerSecond > 0.0 ? anim->mTicksPerSecond : 25.0;
++      for (unsigned int c = 0; c < anim->mNumChannels; c++) {
++        const aiNodeAnim* ch = anim->mChannels[c];
++        AnimChannel out;
++        for (unsigned int k = 0; k < ch->mNumPositionKeys; k++) {
++          const auto& v = ch->mPositionKeys[k];
++          out.posT.push_back(v.mTime);
++          out.pos.push_back(glm::vec3(v.mValue.x, v.mValue.y, v.mValue.z));
++        }
++        for (unsigned int k = 0; k < ch->mNumRotationKeys; k++) {
++          const auto& v = ch->mRotationKeys[k];
++          out.rotT.push_back(v.mTime);
++          out.rot.push_back(
++            glm::quat(v.mValue.w, v.mValue.x, v.mValue.y, v.mValue.z));
++        }
++        for (unsigned int k = 0; k < ch->mNumScalingKeys; k++) {
++          const auto& v = ch->mScalingKeys[k];
++          out.sclT.push_back(v.mTime);
++          out.scl.push_back(glm::vec3(v.mValue.x, v.mValue.y, v.mValue.z));
++        }
++        channels[ch->mNodeName.C_Str()] = std::move(out);
++      }
++      cout << "Athenadria3D: animated model " << path << ": clip "
++           << anim->mName.C_Str() << ", " << channels.size() << " channels, "
++           << animDuration / animTicksPerSecond << " s" << endl;
++      clips.push_back(Clip{ anim->mName.C_Str(), channels, animDuration,
++                            animTicksPerSecond });
++    }
++    currentClip = -1;
++    for (size_t i = 0; i < clips.size(); i++) {
++      if (currentClip < 0 || clips[i].name.find("Idle") != std::string::npos) {
++        currentClip = static_cast<int>(i);
++      }
++    }
++    if (currentClip >= 0) {
++      channels = clips[currentClip].channels;
++      animDuration = clips[currentClip].duration;
++      animTicksPerSecond = clips[currentClip].ticksPerSecond;
++    }
++  }
+   directory = path.substr(0, path.find_last_of('/'));
+ 
++  currentScene = scene;
+   processNode(scene->mRootNode, scene);
++  currentScene = nullptr;
+ }
+ 
+ void
+@@ -93,6 +166,38 @@ Model::processMesh(aiMesh* mesh, const aiScene* scene)
+       indices.push_back(face.mIndices[j]);
+   }
+ 
++  // Athenadria3D: bone weights (up to 4 per vertex after LimitBoneWeights)
++  for (unsigned int b = 0; b < mesh->mNumBones; b++) {
++    const aiBone* bone = mesh->mBones[b];
++    std::string name = bone->mName.C_Str();
++    int id;
++    auto found = boneIndex.find(name);
++    if (found == boneIndex.end()) {
++      id = static_cast<int>(boneOffsets.size());
++      if (id >= MAX_BONES) {
++        continue;
++      }
++      boneIndex[name] = id;
++      boneOffsets.push_back(
++        glm::transpose(glm::make_mat4(&bone->mOffsetMatrix.a1)));
++    } else {
++      id = found->second;
++    }
++    for (unsigned int w = 0; w < bone->mNumWeights; w++) {
++      Vertex& v = vertices[bone->mWeights[w].mVertexId];
++      for (int s = 0; s < 4; s++) {
++        if (v.BoneWeights[s] == 0.0f) {
++          v.BoneIds[s] = id;
++          v.BoneWeights[s] = bone->mWeights[w].mWeight;
++          break;
++        }
++      }
++    }
++  }
++  if (skinned) {
++    bones.assign(boneOffsets.size(), glm::mat4(1.0f));
++  }
++
+   if (mesh->mMaterialIndex >= 0) {
+     aiMaterial* material = scene->mMaterials[mesh->mMaterialIndex];
+     vector<MeshTexture> diffuseMaps =
+@@ -106,6 +211,110 @@ Model::processMesh(aiMesh* mesh, const aiScene* scene)
+   return Mesh(vertices, indices, textures);
+ }
+ 
++// ---------------------------------------------------------------------------
++// Athenadria3D: skeletal animation
++int
++Model::copyNodes(aiNode* node)
++{
++  int index = static_cast<int>(animNodes.size());
++  animNodes.push_back(AnimNode{ node->mName.C_Str(),
++                                glm::transpose(glm::make_mat4(
++                                  &node->mTransformation.a1)),
++                                {} });
++  for (unsigned int i = 0; i < node->mNumChildren; i++) {
++    int child = copyNodes(node->mChildren[i]);
++    animNodes[index].children.push_back(child);
++  }
++  return index;
++}
++
++namespace {
++template<typename T, typename F>
++T
++sampleKeys(const std::vector<double>& times, const std::vector<T>& values,
++           double t, F mix)
++{
++  if (values.size() == 1 || t <= times.front()) {
++    return values.front();
++  }
++  if (t >= times.back()) {
++    return values.back();
++  }
++  size_t i = std::upper_bound(times.begin(), times.end(), t) - times.begin();
++  size_t a = i - 1;
++  float f = static_cast<float>((t - times[a]) / (times[i] - times[a]));
++  return mix(values[a], values[i], f);
++}
++} // namespace
++
++void
++Model::poseNode(int index, const glm::mat4& parent, double ticks)
++{
++  const AnimNode& node = animNodes[index];
++  glm::mat4 local = node.transform;
++  auto ch = channels.find(node.name);
++  if (ch != channels.end()) {
++    const AnimChannel& c = ch->second;
++    glm::vec3 p = c.pos.empty() ? glm::vec3(local[3])
++                  : sampleKeys(c.posT, c.pos, ticks,
++                               [](glm::vec3 a, glm::vec3 b, float f) {
++                                 return glm::mix(a, b, f);
++                               });
++    glm::quat r = c.rot.empty() ? glm::quat_cast(glm::mat3(local))
++                  : sampleKeys(c.rotT, c.rot, ticks,
++                               [](glm::quat a, glm::quat b, float f) {
++                                 return glm::slerp(a, b, f);
++                               });
++    glm::vec3 s = c.scl.empty() ? glm::vec3(1.0f)
++                  : sampleKeys(c.sclT, c.scl, ticks,
++                               [](glm::vec3 a, glm::vec3 b, float f) {
++                                 return glm::mix(a, b, f);
++                               });
++    local = glm::translate(glm::mat4(1.0f), p) * glm::mat4_cast(r) *
++            glm::scale(glm::mat4(1.0f), s);
++  }
++  glm::mat4 global = parent * local;
++  auto bone = boneIndex.find(node.name);
++  if (bone != boneIndex.end() && bone->second < (int)bones.size()) {
++    bones[bone->second] = globalInverse * global * boneOffsets[bone->second];
++  }
++  for (int child : node.children) {
++    poseNode(child, global, ticks);
++  }
++}
++
++void
++Model::useClip(const std::string& name)
++{
++  if (currentClip >= 0 && clips[currentClip].name.find(name) != std::string::npos) {
++    return;
++  }
++  for (size_t i = 0; i < clips.size(); i++) {
++    if (clips[i].name.find(name) != std::string::npos) {
++      currentClip = static_cast<int>(i);
++      channels = clips[i].channels;
++      animDuration = clips[i].duration;
++      animTicksPerSecond = clips[i].ticksPerSecond;
++      lastAnimated = -1.0;
++      return;
++    }
++  }
++}
++
++void
++Model::animate(double seconds)
++{
++  if (!skinned || animNodes.empty() || seconds == lastAnimated) {
++    return;
++  }
++  lastAnimated = seconds;
++  double ticks = seconds * animTicksPerSecond;
++  if (animDuration > 0.0) {
++    ticks = std::fmod(ticks, animDuration);
++  }
++  poseNode(0, glm::mat4(1.0f), ticks);
++}
++
+ vector<Vertex>
+ Model::getAllVertices()
+ {
+@@ -140,7 +349,11 @@ Model::loadMaterialTextures(aiMaterial* mat,
+     }
+     if (!skip) { // if texture hasn't been loaded already, load it
+       MeshTexture texture;
+-      texture.id = TextureFromFile(str.C_Str(), directory);
++      // Athenadria3D: GLB files carry their textures inside ("*0", ...).
++      const aiTexture* embedded =
++        currentScene ? currentScene->GetEmbeddedTexture(str.C_Str()) : nullptr;
++      texture.id = embedded ? TextureFromEmbedded(embedded)
++                            : TextureFromFile(str.C_Str(), directory);
+       texture.type = typeName;
+       texture.path = str.C_Str();
+       textures.push_back(texture);
+@@ -184,6 +397,63 @@ Model::getBoundingSphere(float scale)
+   return BoundingSphere{ center, radius };
+ }
+ 
++static unsigned int
++uploadTexture(unsigned char* data, int width, int height, int nrComponents,
++              bool bgra = false)
++{
++  unsigned int textureID;
++  glGenTextures(1, &textureID);
++  GLenum format = GL_RGBA;
++  if (nrComponents == 1)
++    format = GL_RED;
++  else if (nrComponents == 3)
++    format = GL_RGB;
++  GLenum srcFormat = bgra ? GL_BGRA : format;
++  glBindTexture(GL_TEXTURE_2D, textureID);
++  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++  glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, srcFormat,
++               GL_UNSIGNED_BYTE, data);
++  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++  glGenerateMipmap(GL_TEXTURE_2D);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
++  glTexParameteri(
++    GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
++  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++  return textureID;
++}
++
++unsigned int
++TextureFromEmbedded(const aiTexture* tex)
++{
++  if (tex->mHeight == 0) {
++    // compressed image (png/jpg) stored as mWidth bytes
++    int width, height, nrComponents;
++    stbi_set_flip_vertically_on_load(false);
++    unsigned char* data =
++      stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(tex->pcData),
++                            static_cast<int>(tex->mWidth),
++                            &width,
++                            &height,
++                            &nrComponents,
++                            0);
++    stbi_set_flip_vertically_on_load(true);
++    if (!data) {
++      std::cout << "Embedded texture failed to decode" << std::endl;
++      return 0;
++    }
++    unsigned int id = uploadTexture(data, width, height, nrComponents);
++    stbi_image_free(data);
++    return id;
++  }
++  // raw aiTexel array (b,g,r,a bytes)
++  return uploadTexture(reinterpret_cast<unsigned char*>(tex->pcData),
++                       tex->mWidth,
++                       tex->mHeight,
++                       4,
++                       true);
++}
++
+ unsigned int
+ TextureFromFile(const char* path, const string& directory, bool gamma)
+ {
+diff --git a/src/renderer.cpp b/src/renderer.cpp
+index 5cbb61f..610758a 100644
+--- a/src/renderer.cpp
++++ b/src/renderer.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "IndexPool.h"
+ #include "glm/ext/matrix_transform.hpp"
+ #include "model.h"
+@@ -58,6 +59,142 @@ wlroots_renderer_log()
+ #include <iomanip>
+ #include <cstring>
+ #include <cstdio>
++#include <fstream>
++
++// Athenadria3D: day and night, and firelight.
++//
++// The sky, the sunlight and the ambient light follow the real time of day,
++// using today's sunrise and sunset from ~/.cache/athenadria/sun - the same
++// file the desktop's own day/night switch uses. ATHENADRIA3D_TIME=HH:MM pins
++// the clock (to see the temple at night in the middle of the day).
++//
++// Lights high in the sky (the orrery Sun) are the sunlight. Lights near the
++// ground are fire: they flicker and fade with distance.
++namespace {
++
++const float SKY_LIGHT_HEIGHT = 25.0f;
++const int MAX_GLOWS = 8; // keep in step with fragment.glsl
++
++struct SkyState
++{
++  glm::vec3 sky;           // sky and haze colour
++  glm::vec3 ambientSky;    // soft light from above
++  glm::vec3 ambientGround; // warm bounce from the sand
++  float day;               // 0 = night, 1 = day
++  float golden;            // 0..1, strongest at sunrise and sunset
++};
++
++float
++smooth01(float a, float b, float x)
++{
++  float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
++  return t * t * (3.0f - 2.0f * t);
++}
++
++// sunrise and sunset in minutes after midnight; read at most once a minute
++void
++sunTimes(float& rise, float& set)
++{
++  static double lastRead = -1e9;
++  static float cRise = 360.0f, cSet = 1080.0f; // 06:00 and 18:00
++  double now = nowSeconds();
++  if (now - lastRead > 60.0) {
++    lastRead = now;
++    const char* home = std::getenv("HOME");
++    if (home) {
++      std::ifstream f(std::string(home) + "/.cache/athenadria/sun");
++      std::string date, r, s;
++      if (std::getline(f, date) && std::getline(f, r) && std::getline(f, s)) {
++        try {
++          float nr = std::stof(r), ns = std::stof(s);
++          if (nr >= 0 && ns > nr && ns <= 1440) {
++            cRise = nr;
++            cSet = ns;
++          }
++        } catch (...) {
++          // "polar" or anything unreadable: keep what we had
++        }
++      }
++    }
++  }
++  rise = cRise;
++  set = cSet;
++}
++
++float
++minutesNow()
++{
++  if (const char* pin = std::getenv("ATHENADRIA3D_TIME")) {
++    int h = 0, m = 0;
++    if (std::sscanf(pin, "%d:%d", &h, &m) == 2) {
++      return h * 60.0f + m;
++    }
++  }
++  std::time_t t = std::time(nullptr);
++  std::tm tm = *std::localtime(&t);
++  return tm.tm_hour * 60.0f + tm.tm_min + tm.tm_sec / 60.0f;
++}
++
++SkyState
++skyNow()
++{
++  float rise, set;
++  sunTimes(rise, set);
++  float m = minutesNow();
++  SkyState s;
++  s.day = smooth01(rise - 30, rise + 30, m) * (1.0f - smooth01(set - 30, set + 30, m));
++  float gr = (m - rise) / 50.0f, gs = (m - set) / 50.0f;
++  s.golden = std::min(1.0f, std::exp(-gr * gr) + std::exp(-gs * gs));
++  const glm::vec3 daySky(0.55f, 0.74f, 0.90f);
++  const glm::vec3 duskSky(0.88f, 0.55f, 0.36f);
++  const glm::vec3 nightSky(0.02f, 0.03f, 0.09f);
++  s.sky = glm::mix(nightSky, glm::mix(daySky, duskSky, s.golden), s.day);
++  s.ambientSky = glm::mix(glm::vec3(0.09f, 0.10f, 0.17f), glm::vec3(0.25f, 0.25f, 0.28f), s.day);
++  s.ambientGround = glm::mix(glm::vec3(0.05f, 0.05f, 0.08f), glm::vec3(0.22f, 0.16f, 0.10f), s.day);
++  return s;
++}
++
++glm::vec3
++sunlight(const glm::vec3& base, const SkyState& s)
++{
++  glm::vec3 warm = base * glm::vec3(1.0f, 0.62f, 0.40f);
++  glm::vec3 lit = glm::mix(base, warm, s.golden) * s.day;
++  const glm::vec3 moon(0.14f, 0.16f, 0.26f);
++  return lit + moon * (1.0f - s.day);
++}
++
++float
++flicker(double t, int i)
++{
++  float p = 1.7f * i;
++  return 0.84f + 0.08f * std::sin(t * 7.3 + p) + 0.05f * std::sin(t * 13.1 + 2 * p) +
++         0.03f * std::sin(t * 23.7 + 3 * p);
++}
++
++// Athenadria3D: the strange light over the library table. Not fire: its
++// colour drifts through spectral teal, violet and ghostly blue-white (~21 s),
++// it breathes, and every so often it surges.
++glm::vec3
++strangeLight(double t)
++{
++  const glm::vec3 teal(0.20f, 1.00f, 0.85f);
++  const glm::vec3 violet(0.75f, 0.30f, 1.20f);
++  const glm::vec3 pale(0.78f, 0.92f, 1.15f);   // ghostly blue-white
++  double ph = std::fmod(t / 7.0, 3.0);   // 0..3 across the three colours
++  float f = static_cast<float>(ph - std::floor(ph));
++  f = f * f * (3.0f - 2.0f * f);          // linger on each colour
++  glm::vec3 c = ph < 1.0 ? glm::mix(teal, violet, f)
++                : ph < 2.0 ? glm::mix(violet, pale, f)
++                           : glm::mix(pale, teal, f);
++  float breathe = 0.80f + 0.20f * static_cast<float>(std::sin(t * 1.34));
++  // surges: two slow waves only line up now and then
++  float s = static_cast<float>(std::sin(t * 0.91) * std::sin(t * 0.37 + 1.3));
++  float surge = s > 0.82f ? 1.0f + (s - 0.82f) * 5.0f : 1.0f;
++  float shimmer = 1.0f + 0.04f * static_cast<float>(std::sin(t * 17.0));
++  return c * breathe * surge * shimmer;
++}
++
++} // namespace
+ 
+ static bool
+ gl_version_at_least(int wantMajor, int wantMinor)
+@@ -381,6 +518,11 @@ Renderer::Renderer(shared_ptr<EntityRegistry> registry,
+     std::pair<string, Texture*>("allBlocks", new Texture(images, GL_TEXTURE0)));
+   cameraShader = new Shader("shaders/vertex.glsl", "shaders/fragment.glsl");
+   shadowsEnabled = gl_version_at_least(3, 2);
++  // Athenadria3D: ATHENADRIA3D_SHADOWS=0 turns shadows off (each light
++  // redraws the whole world into 6 cube faces every frame).
++  if (const char* sh = std::getenv("ATHENADRIA3D_SHADOWS"); sh && sh[0] == '0') {
++    shadowsEnabled = false;
++  }
+   if (!shadowsEnabled) {
+     logger->warn("Disabling shadows: GL version too low for geometry shader");
+   } else {
+@@ -410,12 +552,17 @@ Renderer::Renderer(shared_ptr<EntityRegistry> registry,
+   shader->setBool("voxelsEnabled", voxelsEnabled);
+   shader->setFloat("uAmbientStrength", 0.001);
+ 
+-  voxelSpace.add(glm::vec3(0, 4, 4), voxelSize);
+-  voxelSpace.add(glm::vec3(voxelSize, 4, 4), voxelSize);
+-  voxelSpace.add(glm::vec3(-voxelSize, 4, 4), voxelSize);
+-  voxelSpace.add(glm::vec3(0, 4 + voxelSize, 4), voxelSize);
+-  voxelSpace.add(glm::vec3(0, 4 - voxelSize, 4), voxelSize);
+-  voxelMesh = voxelSpace.render();
++  // Athenadria3D: HackMatrix's five glowing demo voxels sit by the start
++  // point; keep them with the demo colour cube behind ATHENADRIA3D_COLOR_CUBE.
++  const char* demoVoxels = std::getenv("ATHENADRIA3D_COLOR_CUBE");
++  if (demoVoxels && std::string(demoVoxels) == "1") {
++    voxelSpace.add(glm::vec3(0, 4, 4), voxelSize);
++    voxelSpace.add(glm::vec3(voxelSize, 4, 4), voxelSize);
++    voxelSpace.add(glm::vec3(-voxelSize, 4, 4), voxelSize);
++    voxelSpace.add(glm::vec3(0, 4 + voxelSize, 4), voxelSize);
++    voxelSpace.add(glm::vec3(0, 4 - voxelSize, 4), voxelSize);
++    voxelMesh = voxelSpace.render();
++  }
+ 
+   if (!is_gles()) {
+     if (isWireframe) {
+@@ -424,7 +571,7 @@ Renderer::Renderer(shared_ptr<EntityRegistry> registry,
+       glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); //  normal
+     }
+   }
+-  glClearColor(163.0 / 255.0, 163.0 / 255.0, 167.0 / 255.0, 1.0f);
++  glClearColor(0.55f, 0.74f, 0.90f, 1.0f); // Athenadria3D: desert sky
+   if (!is_gles()) {
+     glLineWidth(10.0);
+   } else {
+@@ -787,10 +934,8 @@ Renderer::screenshotFromCurrentFramebuffer(int width, int height, unsigned int f
+ #endif
+   }
+ 
+-  auto t = std::time(nullptr);
+-  auto tm = *std::localtime(&t);
+   stringstream filenameSS;
+-  filenameSS << "screenshots/" << std::put_time(&tm, "%d-%m-%Y %H-%M-%S.png");
++  filenameSS << "screenshots/" << julianStamp() << ".png";
+ 
+   string filename = filenameSS.str();
+ 
+@@ -1228,16 +1373,22 @@ Renderer::lightUniforms(RenderPerspective perspective,
+   auto lightView = registry->view<Light, Positionable>();
+   int lightIndex = 0;
+   int lastTextureUnit;
++  const SkyState sky = skyNow();
++  const double t = nowSeconds();
+   for (auto [entity, light, positionable] : lightView.each()) {
+     shader->setVec3("lightPos[" + std::to_string(lightIndex) + "]",
+                     positionable.pos);
++    const bool isSun = positionable.pos.y > SKY_LIGHT_HEIGHT;
+     shader->setVec3("lightColor[" + std::to_string(lightIndex) + "]",
+-                    light.color);
++                    isSun ? sunlight(light.color, sky)
++                          : light.color * flicker(t, lightIndex) *
++                              (1.0f - 0.6f * sky.day)); // fire fades in daylight
++    shader->setFloat("lightAtten[" + std::to_string(lightIndex) + "]",
++                     isSun ? 0.0f : 0.12f);
+     shader->setFloat("far_plane[" + std::to_string(lightIndex) + "]",
+                      light.farPlane);
+     if (perspective == LIGHT && fromLight == entity) {
+       shader->setInt("fromLightIndex", lightIndex);
+-      cout << "lightIndex: " << lightIndex << endl;
+       for (unsigned int i = 0; i < 6; ++i) {
+         shader->setMatrix4("shadowMatrices[" + std::to_string(i) + "]",
+                            light.shadowTransforms[i]);
+@@ -1257,6 +1408,45 @@ Renderer::lightUniforms(RenderPerspective perspective,
+     lightIndex++;
+   }
+   shader->setInt("numLights", lightIndex);
++  // shadowless fires: flame models without a Light of their own
++  const glm::vec3 glowFire(1.6f, 0.85f, 0.35f);
++  int glows = 0;
++  auto flameView = registry->view<Positionable, Model>();
++  for (auto [entity, p, m] : flameView.each()) {
++    if (glows >= MAX_GLOWS) {
++      break;
++    }
++    if (m.path.find("/flame.obj") == std::string::npos ||
++        registry->all_of<Light>(entity)) {
++      continue;
++    }
++    shader->setVec3("glowPos[" + std::to_string(glows) + "]", p.pos);
++    shader->setVec3("glowColor[" + std::to_string(glows) + "]",
++                    glowFire * flicker(t, 10 + glows) * (1.0f - 0.6f * sky.day));
++    glows++;
++  }
++  {
++    // the strange light: at the Minerva graph's centre (its links' model)
++    const glm::vec3 strange = strangeLight(t);
++    shader->setVec3("strangeColor", strange);
++    for (auto [entity, p, m] : flameView.each()) {
++      if (glows >= MAX_GLOWS) {
++        break;
++      }
++      if (m.path.find("/minerva/edges") == std::string::npos) {
++        continue;
++      }
++      shader->setVec3("glowPos[" + std::to_string(glows) + "]", p.pos);
++      shader->setVec3("glowColor[" + std::to_string(glows) + "]",
++                      strange * 2.4f * (1.0f - 0.45f * sky.day));
++      glows++;
++      break;
++    }
++  }
++  shader->setInt("numGlows", glows);
++  shader->setVec3("uSkyColor", sky.sky);
++  shader->setVec3("uAmbientSky", sky.ambientSky);
++  shader->setVec3("uAmbientGround", sky.ambientGround);
+ }
+ 
+ void
+@@ -1297,16 +1487,47 @@ Renderer::renderModels(RenderPerspective perspective)
+         shouldDraw = false;
+       }
+     }
++    // Athenadria3D: the sky orrery's orbit rings glow gold and take no part
++    // in shadows (planets would otherwise shadow their own rings).
++    if (m.path.find("/sky/orbit_") != std::string::npos ||
++        m.path.find("/minerva/edges") != std::string::npos ||
++        m.path.find("/flame.obj") != std::string::npos) {
++      shader->setBool("isLight", true);
++      if (perspective == LIGHT) {
++        shouldDraw = false;
++      }
++    }
++    const bool strange = m.path.find("/minerva/") != std::string::npos;
++    shader->setBool("isStrange", strange);
+     auto normalMatrix = p.normalMatrix;
+     auto modelMatrix = p.modelMatrix;
+     shader->setMatrix3("normalMatrix", normalMatrix);
+     shader->setMatrix4("model", modelMatrix);
+ 
++    // Athenadria3D: pose a skinned model's skeleton for this moment
++    if (shouldDraw && m.skinned && !m.boneMatrices().empty()) {
++      // Leaena talks while her words are on screen
++      if (m.path.find("leaena") != std::string::npos) {
++        m.useClip(leaena_speaking() ? "Talk" : "Idle");
++      }
++      m.animate(nowSeconds());
++      const auto& b = m.boneMatrices();
++      GLint loc = glGetUniformLocation(shader->ID, "bones");
++      if (loc >= 0) {
++        glUniformMatrix4fv(loc,
++                           static_cast<GLsizei>(std::min<size_t>(b.size(), Model::MAX_BONES)),
++                           GL_FALSE, glm::value_ptr(b[0]));
++      }
++      shader->setBool("isSkinned", true);
++    }
++
+     if (shouldDraw) {
+       count++;
+       m.Draw(*shader);
+     }
++    shader->setBool("isSkinned", false);
+     shader->setBool("isLight", false);
++    shader->setBool("isStrange", false);
+   }
+   if (count != lastCount) {
+     stringstream countSS;
+@@ -1335,6 +1556,10 @@ Renderer::render(RenderPerspective perspective,
+                     comp.app ? comp.app->getTextureId() : -1,
+                     comp.app ? (void*)comp.app->getSurface() : nullptr);
+   });
++  if (perspective == CAMERA) {
++    const glm::vec3 skyColor = skyNow().sky;
++    glClearColor(skyColor.r, skyColor.g, skyColor.b, 1.0f);
++  }
+   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+   GLint boundFbo = 0;
+   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &boundFbo);
+@@ -1368,6 +1593,12 @@ Renderer::render(RenderPerspective perspective,
+                               SCREEN_WIDTH,
+                               SCREEN_HEIGHT,
+                               wm && wm->hasCurrentOrPendingFocus());
++      typedKeyOverlay->renderClock(cursorShader, SCREEN_WIDTH, SCREEN_HEIGHT);
++      if (camera && !(wm && wm->hasCurrentOrPendingFocus())) {
++        typedKeyOverlay->renderLookAt(cursorShader, SCREEN_WIDTH, SCREEN_HEIGHT,
++                                      camera->position, camera->front);
++      }
++      typedKeyOverlay->renderSpeech(cursorShader, SCREEN_WIDTH, SCREEN_HEIGHT);
+     }
+   }
+   //renderChunkMesh();
+diff --git a/src/wayland/WaylandApp.cpp b/src/wayland/WaylandApp.cpp
+index 4a6065f..2cfbdf5 100644
+--- a/src/wayland/WaylandApp.cpp
++++ b/src/wayland/WaylandApp.cpp
+@@ -184,7 +184,9 @@ void WaylandApp::unfocus() {
+         wlr_xdg_surface_schedule_configure(xdg_surface);
+       }
+     }
+-    if (xwayland_surface) {
++    // Athenadria3D: override-redirect windows (menus like rofi) manage
++    // their own stacking and focus; wlroots asserts if they are restacked.
++    if (xwayland_surface && !xwayland_surface->override_redirect) {
+       wlr_xwayland_surface_activate(xwayland_surface, false);
+     }
+     wlr_seat_keyboard_notify_clear_focus(seat);
+@@ -274,7 +276,7 @@ WaylandApp::takeInputFocus()
+       wlr_xdg_surface_schedule_configure(xdg_surface);
+     }
+   }
+-  if (xwayland_surface) {
++  if (xwayland_surface && !xwayland_surface->override_redirect) {
+     wlr_xwayland_surface_activate(xwayland_surface, true);
+     wlr_xwayland_surface_restack(xwayland_surface, nullptr, XCB_STACK_MODE_ABOVE);
+     wlr_xwayland_surface_offer_focus(xwayland_surface);
+diff --git a/src/wayland/keyboard.cpp b/src/wayland/keyboard.cpp
+index a2642c9..33026bc 100644
+--- a/src/wayland/keyboard.cpp
++++ b/src/wayland/keyboard.cpp
+@@ -1,6 +1,13 @@
++#include "TypedKeyOverlay.h"
++#include <unistd.h>
++#include <sys/wait.h>
++#include <thread>
++#include <string>
++#include <cstdlib>
+ #include "engine.h"
+ 
+ extern "C" {
++    #include <wlr/backend/session.h>
+     #include <wlr/types/wlr_keyboard.h>
+     #include <wlr/types/wlr_seat.h>
+ }
+@@ -22,6 +29,70 @@ handle_keyboard_destroy(wl_listener* listener, void* data)
+   delete handle;
+ }
+ 
++// Athenadria3D system keys: what i3 and the bar did, so they keep working
++// when Athenadria3D is the whole desktop. They work even while a window has
++// focus. Commands run detached (fork resets the signal mask, patch 17).
++static void
++athenadria3d_run(const std::string& cmd, bool volume = false)
++{
++  pid_t pid = fork();
++  if (pid == 0) {
++    setsid();
++    execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
++    _exit(127);
++  }
++  if (pid > 0) {
++    // reap without blocking the compositor: a grandchild does the work
++    std::thread([pid, volume] {
++      int st;
++      waitpid(pid, &st, 0);
++      if (volume) {
++        hud_refresh_volume();  // show the new volume straight away
++      }
++    }).detach();
++  }
++}
++
++static bool
++athenadria3d_system_key(xkb_keysym_t sym, bool pressed, bool modifierHeld)
++{
++  const char* home = std::getenv("HOME");
++  std::string bar = std::string(home ? home : "") + "/.config/polybar/scripts/";
++  std::string cmd;
++  switch (sym) {
++    case XKB_KEY_XF86AudioRaiseVolume: cmd = bar + "volume_set.sh up"; break;
++    case XKB_KEY_XF86AudioLowerVolume: cmd = bar + "volume_set.sh down"; break;
++    case XKB_KEY_XF86AudioMute: cmd = bar + "volume_set.sh mute"; break;
++    case XKB_KEY_XF86AudioMicMute:
++      cmd = "pactl set-source-mute @DEFAULT_SOURCE@ toggle"; break;
++    case XKB_KEY_XF86MonBrightnessUp: cmd = bar + "brightness_set.sh up"; break;
++    case XKB_KEY_XF86MonBrightnessDown: cmd = bar + "brightness_set.sh down"; break;
++    // This keyboard (SIGMACHIP) sends plain F2/F3/F4 from its volume keys,
++    // so Alt+F2/F3/F4 are volume down/up/mute as well.
++    case XKB_KEY_F2:
++      if (!modifierHeld) return false;
++      cmd = bar + "volume_set.sh down"; break;
++    case XKB_KEY_F3:
++      if (!modifierHeld) return false;
++      cmd = bar + "volume_set.sh up"; break;
++    case XKB_KEY_F4:
++      if (!modifierHeld) return false;
++      cmd = bar + "volume_set.sh mute"; break;
++    case XKB_KEY_n: case XKB_KEY_N:
++      if (!modifierHeld) return false;
++      cmd = bar + "wifi_menu.sh"; break;
++    case XKB_KEY_b: case XKB_KEY_B:
++      if (!modifierHeld) return false;
++      cmd = bar + "bluetooth_menu.sh"; break;
++    default:
++      return false;
++  }
++  if (pressed) {
++    athenadria3d_run(cmd, cmd.find("volume_set.sh") != std::string::npos);
++  }
++  return true;  // consume press and release
++}
++
+ void
+ process_key_sym(WlrServer* server,
+                 wlr_keyboard* keyboard,
+@@ -45,6 +116,20 @@ process_key_sym(WlrServer* server,
+   bool modifierHeld = (mods & server->hotkeyModifierMask);
+   bool shiftHeld = (mods & WLR_MODIFIER_SHIFT);
+ 
++  // Ctrl+Alt+F<n>: with seatd the kernel no longer switches consoles itself;
++  // the desktop has to ask (as sway does).
++  if (sym >= XKB_KEY_XF86Switch_VT_1 && sym <= XKB_KEY_XF86Switch_VT_12) {
++    if (pressed && server->session) {
++      wlr_session_change_vt(server->session,
++                            static_cast<unsigned>(sym - XKB_KEY_XF86Switch_VT_1 + 1));
++    }
++    return;
++  }
++
++  if (athenadria3d_system_key(sym, pressed, modifierHeld)) {
++    return;
++  }
++
+   // Controls decides whether the WM owns this key event and whether it
+   // requests compositor shutdown.
+   auto resp = controls->handleKeySym(sym, pressed, modifierHeld, shiftHeld);
+diff --git a/src/wayland/pointer.cpp b/src/wayland/pointer.cpp
+index bceeecb..cbef4e0 100644
+--- a/src/wayland/pointer.cpp
++++ b/src/wayland/pointer.cpp
+@@ -13,6 +13,7 @@ extern "C" {
+ #include <wlr/types/wlr_output_layout.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
+ #include <wlr/types/wlr_pointer_constraints_v1.h>
++#include "wayland/x11_raw_input.h"
+ #include <linux/input-event-codes.h>
+ }
+ 
+@@ -537,7 +538,9 @@ handle_pointer_motion_abs(wl_listener* listener, void* data)
+   auto* handle = wl_container_of(
+     listener, static_cast<WlrPointerHandle*>(nullptr), motion_abs);
+   auto* event = static_cast<wlr_pointer_motion_absolute_event*>(data);
+-  if (handle->server->input.have_abs) {
++  // Athenadria3D: raw host motion (x11_raw_input) already feeds the look
++  // deltas; absolute positions stop at the screen edge, so don't add them too.
++  if (handle->server->input.have_abs && !x11_raw_input_active()) {
+     // Wayland absolute motion arrives normalized to [0,1]. Scale it back into
+     // output-space units so nested sessions don't feel like they only have a
+     // fraction of the normal mouse range.
+@@ -559,7 +562,7 @@ handle_pointer_motion_abs(wl_listener* listener, void* data)
+   handle->server->input.have_abs = true;
+   handle->server->input.last_abs_x = event->x;
+   handle->server->input.last_abs_y = event->y;
+-  if (handle->server->cursor) {
++  if (handle->server->cursor && !wayland_pointer_locked(handle->server)) {
+     wlr_cursor_warp_absolute(handle->server->cursor,
+                              handle->server->last_pointer_device,
+                              event->x,
+@@ -601,6 +604,16 @@ handle_pointer_axis(wl_listener* listener, void* data)
+   auto* handle =
+     wl_container_of(listener, static_cast<WlrPointerHandle*>(nullptr), axis);
+   auto* event = static_cast<wlr_pointer_axis_event*>(data);
++  // Athenadria3D: while a window is being carried (G held), the vertical
++  // wheel moves it nearer or further instead of scrolling an app.
++  if (event->orientation == WL_POINTER_AXIS_VERTICAL_SCROLL &&
++      handle->server && handle->server->engine) {
++    if (Controls* controls = handle->server->engine->getControls()) {
++      if (controls->handleGrabScroll(event->delta)) {
++        return;
++      }
++    }
++  }
+   wlr_surface* preferred_surface = nullptr;
+   if (handle->server && handle->server->seat &&
+       handle->server->seat->pointer_state.focused_surface) {
+diff --git a/src/wayland/wlr_compositor.cpp b/src/wayland/wlr_compositor.cpp
+index 9cd62aa..848c59c 100644
+--- a/src/wayland/wlr_compositor.cpp
++++ b/src/wayland/wlr_compositor.cpp
+@@ -1,3 +1,5 @@
++#include <pthread.h>
++#include <signal.h>
+ #define WLR_USE_UNSTABLE 1
+ 
+ #include <csignal>
+@@ -46,6 +48,7 @@ extern "C" {
+ #include <xdg-shell-client-protocol.h>
+ #include <wlr/types/wlr_pointer_constraints_v1.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
++#include "wayland/x11_raw_input.h"
+ #include <wlr/util/log.h>
+ #include "backend/wayland.h"
+ #include "backend/x11.h"
+@@ -165,6 +168,9 @@ request_x11_output_fullscreen(wlr_output* output)
+   if (!output || !wlr_output_is_x11(output)) {
+     return;
+   }
++  // Athenadria3D: a fixed title, so i3 can send the window to its own
++  // workspace (for_window [title="^Athenadria3D$"]).
++  wlr_x11_output_set_title(output, "Athenadria3D");
+ 
+   auto* x11_output = wl_container_of(output, static_cast<wlr_x11_output*>(nullptr), wlr_output);
+   if (!x11_output || !x11_output->x11 || !x11_output->x11->xcb) {
+@@ -946,6 +952,14 @@ handle_output_destroy(wl_listener* listener, void* data)
+   (void)data;
+   auto* handle =
+     wl_container_of(listener, static_cast<WlrOutputHandle*>(nullptr), destroy);
++  // Athenadria3D: running as a window inside another desktop (x11 or
++  // wayland backend), closing that window must quit - otherwise the program
++  // keeps running with nothing on screen. A real screen (DRM) going away is
++  // left alone.
++  const bool nestedWindowClosed =
++    handle->output &&
++    (wlr_output_is_x11(handle->output) || wlr_output_is_wl(handle->output));
++  WlrServer* server = handle->server;
+   if (handle->server && handle->server->output_layout && handle->output) {
+     wlr_output_layout_remove(handle->server->output_layout, handle->output);
+   }
+@@ -961,6 +975,18 @@ handle_output_destroy(wl_listener* listener, void* data)
+     handle->depth_rbo = 0;
+   }
+   delete handle;
++  if (nestedWindowClosed && server && server->display) {
++    wl_display_terminate(server->display);
++  }
++}
++
++// Athenadria3D: SIGTERM / SIGINT / SIGHUP end the event loop cleanly.
++static int
++handle_quit_signal(int signal_number, void* data)
++{
++  (void)signal_number;
++  wl_display_terminate(static_cast<wl_display*>(data));
++  return 0;
+ }
+ 
+ void
+@@ -1211,6 +1237,30 @@ handle_output_frame(wl_listener* listener, void* data)
+       }
+     }
+   }
++  // Athenadria3D: a small crosshair in the middle while walking, showing
++  // exactly which window G (carry) and E (use) will act on. Gold on lapis.
++  if (server->engine && !cursorVisibleOverride &&
++      !wayland_pointer_focus_requested(server)) {
++    auto wm = server->engine->getWindowManager();
++    if (!(wm && wm->getCurrentlyFocusedApp().has_value())) {
++      GLfloat oldClear[4];
++      glGetFloatv(GL_COLOR_CLEAR_VALUE, oldClear);
++      const GLboolean hadScissor = glIsEnabled(GL_SCISSOR_TEST);
++      glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++      glEnable(GL_SCISSOR_TEST);
++      const int cx = width / 2, cy = height / 2;
++      glScissor(cx - 4, cy - 4, 8, 8);
++      glClearColor(0.11f, 0.20f, 0.45f, 1.0f);   // lapis
++      glClear(GL_COLOR_BUFFER_BIT);
++      glScissor(cx - 2, cy - 2, 4, 4);
++      glClearColor(0.83f, 0.69f, 0.22f, 1.0f);   // gold
++      glClear(GL_COLOR_BUFFER_BIT);
++      if (!hadScissor) {
++        glDisable(GL_SCISSOR_TEST);
++      }
++      glClearColor(oldClear[0], oldClear[1], oldClear[2], oldClear[3]);
++    }
++  }
+   if (!pointerLocked &&
+       server->engine &&
+       (wayland_pointer_focus_requested(server) || cursorVisibleOverride)) {
+@@ -1337,8 +1387,25 @@ handle_new_output(wl_listener* listener, void* data)
+   struct wlr_output_state state;
+   wlr_output_state_init(&state);
+   wlr_output_state_set_enabled(&state, true);
+-  if (wlr_output_mode* mode = wlr_output_preferred_mode(output)) {
+-    wlr_output_state_set_mode(&state, mode);
++  // Athenadria3D: same resolution as the monitor's preferred mode, but the
++  // fastest refresh it offers (DP-1 does 120 Hz; preferred is 60).
++  wlr_output_mode* preferred = wlr_output_preferred_mode(output);
++  wlr_output_mode* chosen = preferred;
++  if (preferred) {
++    wlr_output_mode* m;
++    wl_list_for_each(m, &output->modes, link) {
++      if (m->width == preferred->width && m->height == preferred->height &&
++          m->refresh > chosen->refresh) {
++        chosen = m;
++      }
++    }
++    wlr_output_state_set_mode(&state, chosen);
++    if (chosen != preferred && !wlr_output_test_state(output, &state)) {
++      wlr_output_state_set_mode(&state, preferred);  // monitor said no
++      chosen = preferred;
++    }
++    wlr_log(WLR_ERROR, "Athenadria3D: %s at %dx%d %.2f Hz", output->name,
++            chosen->width, chosen->height, chosen->refresh / 1000.0);
+   }
+   if (wlr_output_is_wl(output)) {
+     // In nested Wayland mode, inherit a neutral scale so parent compositor
+@@ -1433,7 +1500,13 @@ hotkey_modifier_mask(HotkeyModifier mod)
+   return mod == HotkeyModifier::Alt ? WLR_MODIFIER_ALT : WLR_MODIFIER_LOGO;
+ }
+ 
+-void initialize_wlr_logging() { wlr_log_init(WLR_DEBUG, nullptr); }
++void initialize_wlr_logging()
++{
++  // Athenadria3D: full wlroots debug logging costs frame time (it logs
++  // every pointer event); keep it for ATHENADRIA3D_DEBUG=1 only.
++  const char* dbg = std::getenv("ATHENADRIA3D_DEBUG");
++  wlr_log_init(dbg && *dbg && *dbg != '0' ? WLR_DEBUG : WLR_ERROR, nullptr);
++}
+ 
+ // --- Main bootstrap helpers -------------------------------------------------
+ 
+@@ -1491,7 +1564,7 @@ WlrServer::create_display()
+ bool
+ WlrServer::create_backend() {
+   backend =
+-    wlr_backend_autocreate(wl_display_get_event_loop(display), nullptr);
++    wlr_backend_autocreate(wl_display_get_event_loop(display), &session);
+   if (!backend) {
+     std::fprintf(stderr, "Failed to create wlroots backend\n");
+     return false;
+@@ -1669,16 +1742,39 @@ WlrServer::start() {
+   if (!start_backend_and_socket()) {
+     return false;
+   }
++  wl_event_loop* loop = wl_display_get_event_loop(display);
++  wl_event_loop_add_signal(loop, SIGTERM, handle_quit_signal, display);
++  wl_event_loop_add_signal(loop, SIGINT, handle_quit_signal, display);
++  wl_event_loop_add_signal(loop, SIGHUP, handle_quit_signal, display);
++  x11_raw_input_start(this, loop);
+   wl_display_run(display);
+   return true;
+ }
+ 
++// Athenadria3D: SIGTERM/SIGINT/SIGHUP are blocked in this process so the
++// event loop can take them (wl_event_loop_add_signal). A blocked mask is
++// inherited across fork+exec, which left every app started from Athenadria3D
++// (and Xwayland) deaf to SIGTERM. Clear it in each forked child.
++static void
++athenadria3d_reset_child_sigmask()
++{
++  sigset_t none;
++  sigemptyset(&none);
++  sigprocmask(SIG_SETMASK, &none, nullptr);
++}
++
+ WlrServer::WlrServer(char** envp): envp(envp) {
++  static bool atforkRegistered = false;
++  if (!atforkRegistered) {
++    pthread_atfork(nullptr, nullptr, athenadria3d_reset_child_sigmask);
++    atforkRegistered = true;
++  }
+   hotkeyModifier = parse_hotkey_modifier();
+   hotkeyModifierMask = hotkey_modifier_mask(hotkeyModifier);
+ 
+   initialize_wlr_logging();
+   apply_backend_env_defaults();
++  x11_raw_input_remember_host_display();
+ }
+ 
+ WlrServer::~WlrServer()
+diff --git a/src/wayland/x11_raw_input.cpp b/src/wayland/x11_raw_input.cpp
+new file mode 100644
+index 0000000..22a0e9f
+--- /dev/null
++++ b/src/wayland/x11_raw_input.cpp
+@@ -0,0 +1,190 @@
++#include "wayland/x11_raw_input.h"
++#include "wayland/pointer.h"
++#include "wayland/wlr_compositor.h"
++
++#include <cstdlib>
++#include <cstring>
++#include <string>
++extern "C" {
++#include <wayland-server-core.h>
++#include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_relative_pointer_v1.h>
++#include <wlr/util/log.h>
++}
++
++// X11 last: its macros (None, Bool, Status...) clash with C++ code.
++#include <X11/Xatom.h>
++#include <X11/Xlib.h>
++#include <X11/Xutil.h>
++#include <X11/extensions/XInput2.h>
++
++namespace {
++std::string hostDisplay;
++Display* dpy = nullptr;
++int xiOpcode = -1;
++Atom atomActive = 0;
++Atom atomNetName = 0;
++Atom atomUtf8 = 0;
++bool windowActive = false;
++bool running = false;
++WlrServer* rawServer = nullptr;
++const char* kTitle = "Athenadria3D";
++
++std::string
++windowName(Window w)
++{
++  if (w == 0) {
++    return {};
++  }
++  Atom type;
++  int format;
++  unsigned long n, after;
++  unsigned char* data = nullptr;
++  std::string name;
++  if (XGetWindowProperty(dpy, w, atomNetName, 0, 256, False, atomUtf8, &type,
++                         &format, &n, &after, &data) == Success && data) {
++    name.assign(reinterpret_cast<char*>(data), n);
++    XFree(data);
++    return name;
++  }
++  char* legacy = nullptr;
++  if (XFetchName(dpy, w, &legacy) && legacy) {
++    name = legacy;
++    XFree(legacy);
++  }
++  return name;
++}
++
++void
++refreshActive()
++{
++  Atom type;
++  int format;
++  unsigned long n, after;
++  unsigned char* data = nullptr;
++  Window active = 0;
++  if (XGetWindowProperty(dpy, DefaultRootWindow(dpy), atomActive, 0, 1, False,
++                         XA_WINDOW, &type, &format, &n, &after, &data) ==
++        Success && data) {
++    if (n == 1) {
++      active = *reinterpret_cast<Window*>(data);
++    }
++    XFree(data);
++  }
++  windowActive = windowName(active) == kTitle;
++}
++
++void
++applyRawMotion(const XIRawEvent* re)
++{
++  double dx = 0, dy = 0, ux = 0, uy = 0;
++  const double* val = re->valuators.values;
++  const double* raw = re->raw_values;
++  for (int i = 0; i < re->valuators.mask_len * 8 && i < 2; i++) {
++    if (XIMaskIsSet(re->valuators.mask, i)) {
++      if (i == 0) {
++        dx = *val;
++        ux = *raw;
++      } else {
++        dy = *val;
++        uy = *raw;
++      }
++      val++;
++      raw++;
++    }
++  }
++  if (!windowActive || (dx == 0 && dy == 0) || !rawServer) {
++    return;
++  }
++  WlrServer* server = rawServer;
++  server->input.delta_x += dx;
++  server->input.delta_y += dy;
++  if (server->relative_pointer_manager && server->seat) {
++    uint64_t usec = static_cast<uint64_t>(re->time) * 1000;
++    wlr_relative_pointer_manager_v1_send_relative_motion(
++      server->relative_pointer_manager, server->seat, usec, dx, dy, ux, uy);
++  }
++}
++
++int
++onReadable(int /*fd*/, uint32_t /*mask*/, void* /*data*/)
++{
++  while (XPending(dpy)) {
++    XEvent ev;
++    XNextEvent(dpy, &ev);
++    if (ev.type == PropertyNotify && ev.xproperty.atom == atomActive) {
++      refreshActive();
++      continue;
++    }
++    if (ev.type == GenericEvent && ev.xcookie.extension == xiOpcode &&
++        XGetEventData(dpy, &ev.xcookie)) {
++      if (ev.xcookie.evtype == XI_RawMotion) {
++        applyRawMotion(static_cast<XIRawEvent*>(ev.xcookie.data));
++      }
++      XFreeEventData(dpy, &ev.xcookie);
++    }
++  }
++  return 0;
++}
++} // namespace
++
++void
++x11_raw_input_remember_host_display()
++{
++  const char* d = std::getenv("DISPLAY");
++  hostDisplay = d ? d : "";
++}
++
++bool
++x11_raw_input_active()
++{
++  return running && windowActive;
++}
++
++void
++x11_raw_input_start(WlrServer* server, wl_event_loop* loop)
++{
++  const char* backends = std::getenv("WLR_BACKENDS");
++  const char* off = std::getenv("ATHENADRIA3D_RAW_MOUSE");
++  if (!backends || std::strcmp(backends, "x11") != 0 || hostDisplay.empty() ||
++      (off && std::strcmp(off, "0") == 0)) {
++    return;
++  }
++  dpy = XOpenDisplay(hostDisplay.c_str());
++  if (!dpy) {
++    wlr_log(WLR_ERROR, "raw mouse: cannot open host display %s",
++            hostDisplay.c_str());
++    return;
++  }
++  int ev, err;
++  int major = 2, minor = 0;
++  if (!XQueryExtension(dpy, "XInputExtension", &xiOpcode, &ev, &err) ||
++      XIQueryVersion(dpy, &major, &minor) != Success) {
++    wlr_log(WLR_ERROR, "raw mouse: host X has no XInput2");
++    XCloseDisplay(dpy);
++    dpy = nullptr;
++    return;
++  }
++  atomActive = XInternAtom(dpy, "_NET_ACTIVE_WINDOW", False);
++  atomNetName = XInternAtom(dpy, "_NET_WM_NAME", False);
++  atomUtf8 = XInternAtom(dpy, "UTF8_STRING", False);
++
++  Window root = DefaultRootWindow(dpy);
++  unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {};
++  XISetMask(bits, XI_RawMotion);
++  XIEventMask mask;
++  mask.deviceid = XIAllMasterDevices;
++  mask.mask_len = sizeof(bits);
++  mask.mask = bits;
++  XISelectEvents(dpy, root, &mask, 1);
++  XSelectInput(dpy, root, PropertyChangeMask);
++  refreshActive();
++  XFlush(dpy);
++
++  rawServer = server;
++  wl_event_loop_add_fd(loop, ConnectionNumber(dpy), WL_EVENT_READABLE,
++                       onReadable, nullptr);
++  running = true;
++  wlr_log(WLR_INFO, "raw mouse: reading XInput2 motion from %s",
++          hostDisplay.c_str());
++}
+diff --git a/src/world.cpp b/src/world.cpp
+index 3bc9e31..5ab3494 100644
+--- a/src/world.cpp
++++ b/src/world.cpp
+@@ -42,6 +42,10 @@ World::World(shared_ptr<EntityRegistry> registry,
+   //    todo actually implement as class
+   dynamicObjects = make_shared<DynamicObjectSpace>();
+ 
++  // Athenadria3D: HackMatrix's 64^3 rainbow demo cube (262144 objects) floats
++  // over the world; only build it when asked for.
++  const char* colorCube = std::getenv("ATHENADRIA3D_COLOR_CUBE");
++  if (colorCube && std::string(colorCube) == "1")
+   for (int x = 0; x < 64; x++) {
+     for (int y = 0; y < 64; y++) {
+       for (int z = 0; z < 64; z++) {
+@@ -1276,8 +1280,11 @@ World::tick()
+   if (dynamicObjects->damaged()) {
+     renderer->updateDynamicObjects(dynamicObjects);
+   }
+-  auto ids = dynamicObjects->getObjectIds();
++  // Athenadria3D: the list of every object's id was built here on every
++  // tick and then thrown away (its only use is commented out below). It was
++  // 93% of the main thread's time in a profile, so it is gone.
+   /*
++  auto ids = dynamicObjects->getObjectIds();
+   for(int i = 0; i < ids.size(); i++) {
+     auto obj = dynamicObjects->getObjectById(ids[i]);
+     obj->move(glm::vec3(0.0f, 0.0f, 0.01f));

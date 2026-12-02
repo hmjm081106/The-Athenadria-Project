@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""athenadria3d-leaena - Leaena's answers inside Athenadria3D.
+
+The same Leaena as on the desktop: she asks the same brain - Minerva's
+Sentinel (`minerva sentinel ... --json`) - and says what it found. Engineered,
+not invented: every fact comes from the system; anything that cannot be read
+is said plainly, never covered with an "all is well". Dates are Julian.
+
+Usage: athenadria3d-leaena menu|health|updates|changes|orphans
+"""
+import json, os, subprocess, sys
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import athenadria3d_voice as voice
+MINERVA = os.environ.get("LEAENA_MINERVA", "minerva")
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+MENU = """Yes, master. How can I be of service?
+1  How is the system?
+2  What updates are waiting?
+3  What changed recently?
+4  Which libraries does nothing use?
+5  Goodbye"""
+
+
+def ask(*args):
+    try:
+        r = subprocess.run([MINERVA, "sentinel", *args, "--json"], capture_output=True,
+                           text=True, timeout=60)
+        return json.loads(r.stdout)
+    except Exception as e:                      # fail honest
+        return {"error": str(e) or "no answer"}
+
+
+def julian(epoch):
+    try:
+        import jlib, datetime
+        d = datetime.datetime.fromtimestamp(epoch)
+        jd = jlib.gregorian_to_jdn(d.year, d.month, d.day)
+        y, m, dd = jlib.jdn_to_julian(jd)
+        return f"{dd} {MONTHS[m - 1]} {y}"
+    except Exception:
+        return "an unreadable date"
+
+
+def names(xs, n=4):
+    xs = list(xs)
+    return ", ".join(xs[:n]) + (f" and {len(xs) - n} more" if len(xs) > n else "")
+
+
+def health():
+    h = ask("health", "--quick")
+    if h.get("error"):
+        return [f"I could not read the system: {h['error']}."]
+    out = []
+    st = h.get("storage", {})
+    if st.get("error"):
+        out.append(f"Storage: I could not read it ({st['error']}).")
+    else:
+        pct = st.get("root_pct")
+        word = "fine" if pct is not None and pct < 80 else "getting full" if pct < 90 else "nearly full"
+        out.append(f"Disk: {pct}% used, {st.get('root_free_gib')} GiB free - {word}.")
+    pk = h.get("packages", {})
+    if pk.get("error"):
+        out.append(f"Packages: I could not read them ({pk['error']}).")
+    else:
+        if pk.get("integrity_checked"):
+            out.append(f"Packages: {pk.get('checked')} checked, {pk.get('problems')} damaged.")
+        else:
+            # the quick reading skips the 30-second file scan: say so, claim nothing
+            out.append("Packages: not scanned just now - the full check takes half a "
+                       "minute; on the desktop I run it every 6 hours.")
+        up = pk.get("updates", [])
+        if up:
+            out.append(f"{len(up)} newer version{'s exist' if len(up) != 1 else ' exists'} upstream; ask me about updates.")
+    sv = h.get("services", {})
+    if sv.get("error"):
+        out.append(f"Services: I cannot read them here ({sv['error']}).")
+    elif sv.get("failed") or sv.get("user_failed"):
+        bad = (sv.get("failed") or []) + (sv.get("user_failed") or [])
+        out.append(f"Services: {len(bad)} failed - {names(bad)}.")
+    else:
+        out.append("Services: none failed.")
+    return out
+
+
+def updates():
+    h = ask("health", "--quick")
+    if h.get("error"):
+        return [f"I could not read the updates: {h['error']}."]
+    pk = h.get("packages", {})
+    up, blessed = pk.get("updates", []), pk.get("blessed", [])
+    if not up:
+        return ["Every package is at its newest version. Nothing waits."]
+    out = [f"{len(up)} newer version{'s' if len(up) != 1 else ''} upstream:"]
+    for u in up[:5]:
+        out.append(f"  {u['name']} {u['current']} -> {u['latest']}")
+    if len(up) > 5:
+        out.append(f"  and {len(up) - 5} more")
+    if blessed:
+        out.append(f"{len(blessed)} of them are blessed; the update button will apply those.")
+    else:
+        out.append("None is blessed yet, so nothing will change until it is vetted.")
+    return out
+
+
+def changes():
+    t = ask("timeline")
+    if t.get("error"):
+        return [f"I could not read the history: {t['error']}."]
+    ch = t.get("changes", [])[:6]
+    if not ch:
+        return ["Nothing has been installed or upgraded."]
+    out = ["The latest changes:"]
+    for c in ch:
+        out.append(f"  {c['name']} {c['version']}, {julian(c['epoch'])}")
+    return out
+
+
+def orphans():
+    o = ask("orphans")
+    if o.get("error"):
+        return [f"I could not read the links: {o['error']}."]
+    cand = o.get("candidates") or o.get("orphans") or []
+    cand = [c if isinstance(c, str) else c.get("name", "?") for c in cand]
+    if not cand:
+        return ["Every library is used by something."]
+    return [f"{len(cand)} librar{'ies' if len(cand) != 1 else 'y'} nothing links against:",
+            f"  {names(cand, 6)}.",
+            "They may still be used by scripts or plugins, so I leave them."]
+
+
+def main():
+    topic = sys.argv[1] if len(sys.argv) > 1 else "menu"
+    if topic == "stop":                 # Esc: she falls silent
+        voice.stop()
+        return
+    if topic == "menu":
+        # she says the greeting; the numbered choices are only shown
+        print(voice.talk_line(voice.say(MENU.splitlines()[0])))
+        print(MENU)
+        return
+    fn = {"health": health, "updates": updates, "changes": changes, "orphans": orphans}.get(topic)
+    if not fn:
+        print(f"I have no answer about {topic}.")
+        return
+    lines = fn()
+    print(voice.talk_line(voice.say("\n".join(lines))))
+    width = 58
+    out = []
+    for l in lines:
+        indent = "  " if l.startswith("  ") else ""
+        while len(l) > width:
+            cut = l.rfind(" ", 0, width)
+            cut = cut if cut > 10 else width
+            out.append(l[:cut]); l = indent + l[cut:].lstrip()
+        out.append(l)
+    print("\n".join(out))
+
+
+if __name__ == "__main__":
+    main()

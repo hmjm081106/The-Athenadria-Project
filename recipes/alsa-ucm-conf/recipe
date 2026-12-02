@@ -1,0 +1,26 @@
+name=alsa-ucm-conf
+version=1.2.16.1
+release=1
+summary="ALSA Use Case Manager profiles: how each laptop's sound card is wired (speakers, headphones, mics)"
+homepage=https://www.alsa-project.org
+license="BSD-3-Clause"
+
+sources=(https://www.alsa-project.org/files/pub/lib/alsa-ucm-conf-${version}.tar.bz2)
+sha256=(cf3d1c07e089a83c4ece2c20f05dd6a8aab7fcd108768c38811386880575492b)
+
+# WHY: on DSP-based laptops (Intel SOF, SoundWire, AMD ACP) the sound card
+# appears but nothing plays until alsa-lib finds the board's UCM profile,
+# which says which controls turn the speakers and headphones on. Plain HDA
+# cards work without it. Same release line as alsa-lib (1.2.16.x).
+
+build() {
+    :
+}
+
+stage() {
+    cd $name-$version
+    install -d "$STAGE"/usr/share/alsa
+    cp -a ucm2 "$STAGE"/usr/share/alsa/
+    [ -d ucm ] && cp -a ucm "$STAGE"/usr/share/alsa/ || true
+    install -Dm644 LICENSE "$STAGE"/usr/share/licenses/alsa-ucm-conf/LICENSE
+}

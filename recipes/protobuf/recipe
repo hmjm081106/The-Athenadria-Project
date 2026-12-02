@@ -1,0 +1,32 @@
+name=protobuf
+version=29.5
+release=1
+summary="Protocol Buffers: the protobuf C++ library and the protoc compiler"
+homepage=https://protobuf.dev
+license="BSD-3-Clause"
+
+# Needed by Athenadria3D, whose API messages are protobuf. Built against the
+# system abseil-cpp package (protobuf_ABSL_PROVIDER=package), not a bundled
+# copy, so there is one abseil on the system. Ships protoc, which must match
+# this library version to compile .proto files for it. No tests, no examples.
+sources=(https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protobuf-${version}.tar.gz)
+sha256=(a191d2afdd75997ba59f62019425016703daed356a9d92f7425f4741439ae544)
+watch=github:protocolbuffers/protobuf
+
+build() {
+    cmake -S "protobuf-${version}" -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_CXX_STANDARD=17 \
+        -Dprotobuf_BUILD_SHARED_LIBS=ON \
+        -Dprotobuf_ABSL_PROVIDER=package \
+        -Dprotobuf_BUILD_TESTS=OFF \
+        -Dprotobuf_BUILD_EXAMPLES=OFF \
+        -Dprotobuf_BUILD_CONFORMANCE=OFF
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

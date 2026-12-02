@@ -1,0 +1,26 @@
+name=wireless-regdb
+version=2026.09.03
+release=1
+summary="The WiFi regulatory database: which channels and power each country allows"
+homepage=https://wireless.wiki.kernel.org/en/developers/regulatory/wireless-regdb
+license="ISC"
+
+sources=(https://cdn.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-${version}.tar.xz)
+# The digest kernel.org publishes in sha256sums.asc for this release.
+sha256=(b22e0901227b820cd1c280abe681a15b773a5103a5e10dc442e94ebb34cbf58d)
+
+# WHY: without regulatory.db the kernel's WiFi stack keeps to the strictest
+# world-wide rules, so channels and power a country allows go unused, and it
+# says so at every start-up. Upstream linux-firmware no longer carries it;
+# the old adopted firmware package did.
+
+build() {
+    :
+}
+
+stage() {
+    cd $name-$version
+    install -Dm644 regulatory.db "$STAGE"/usr/lib/firmware/regulatory.db
+    install -Dm644 regulatory.db.p7s "$STAGE"/usr/lib/firmware/regulatory.db.p7s
+    install -Dm644 LICENSE "$STAGE"/usr/share/licenses/wireless-regdb/LICENSE
+}

@@ -1,0 +1,32 @@
+name=sof-firmware
+version=2026.09.2
+release=1
+summary="Sound Open Firmware: the audio DSP firmware and topologies for Intel (and AMD) laptops"
+homepage=https://github.com/thesofproject/sof-bin
+license="BSD-3-Clause and Intel's firmware licence: see LICENCE.Intel and LICENCE.NXP in the source"
+
+sources=(https://github.com/thesofproject/sof-bin/releases/download/v${version}/sof-bin-${version}.tar.gz)
+# sof-bin publishes no digest for the tarball; this one is pinned from the
+# download, and stage() also checks every file against the release's own
+# sha256sum.txt.
+sha256=(5f7bc30b2b5c1e6b0da55a33fc44e2b7f56ae9b06952edcde614f51ef6b943e1)
+
+# WHY: laptops from Intel's Tiger Lake on (and many AMD ones) send their sound
+# through a DSP that needs this firmware and a topology file for the board.
+# Without it the sound card never appears. linux-firmware does not carry it;
+# Athenadria's old adopted firmware package had a copy, which this replaces.
+
+build() {
+    :
+}
+
+stage() {
+    cd sof-bin-$version
+    sha256sum --quiet -c sha256sum.txt
+    install -d "$STAGE"/usr/lib/firmware/intel
+    for d in sof sof-tplg sof-ipc4 sof-ipc4-lib sof-ipc4-tplg sof-ace-tplg; do
+        [ -e "$d" ] && cp -a "$d" "$STAGE"/usr/lib/firmware/intel/
+    done
+    install -Dm644 LICENCE.Intel "$STAGE"/usr/share/licenses/sof-firmware/LICENCE.Intel
+    install -Dm644 LICENCE.NXP "$STAGE"/usr/share/licenses/sof-firmware/LICENCE.NXP
+}

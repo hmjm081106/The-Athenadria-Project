@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# athenadria3d-hud - the i3 bar's widgets as plain text for Athenadria3D's HUD.
+#
+# Runs the bar's own scripts so the HUD can never disagree with the bar, then
+# strips polybar colour tags and Nerd Font icons (the HUD font is plain ASCII).
+# Each line starts with where it goes on screen:
+#   TL = top-left panel (conky's SYSTEM block), BL = bottom-left (workspaces),
+#   BR = bottom-right (network, bluetooth, volume).
+S=~/.config/polybar/scripts
+[ -n "$ATHENADRIA3D_HOST_DISPLAY" ] && export DISPLAY="$ATHENADRIA3D_HOST_DISPLAY"
+
+plain() {
+    sed -e 's/%{[^}]*}//g' -e 's/%%/%/g' | LC_ALL=C tr -cd '\40-\176' |
+        sed -e 's/^ *//' -e 's/  */ /g' -e 's/ *$//'
+}
+
+net=$(timeout 3 "$S/wifi.sh" 2>/dev/null | head -n1 | plain)
+btraw=$(timeout 3 "$S/bluetooth.sh" 2>/dev/null | head -n1)
+case "$btraw" in
+    *5C6E8A*) bt="BT OFF" ;;
+    *) dev=$(printf '%s' "$btraw" | plain); bt="BT ${dev:-ON}" ;;
+esac
+# volume.sh is a never-ending "tail" script for the bar, so read the volume
+# with the same two pactl calls its print_volume uses.
+muted=$(timeout 2 pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null | awk '{print $2}')
+vol=$(timeout 2 pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | grep -o '[0-9]\+%' | head -n1)
+if [ "$muted" = yes ]; then vol="MUTED"; elif [ -z "$vol" ]; then vol="--"; fi
+ws=$(i3-msg -t get_workspaces 2>/dev/null | python3 -c '
+import json, sys
+try:
+    w = json.load(sys.stdin)
+except Exception:
+    sys.exit()
+print(" ".join(("[%s]" if x["focused"] else "%s") % x["name"] for x in w))')
+
+# SYSTEM, the same numbers conky shows (its own helper scripts)
+C=~/.config/conky/scripts
+read -r _ u1 n1 s1 i1 w1 x1 y1 z1 _ < /proc/stat
+sleep 0.5
+read -r _ u2 n2 s2 i2 w2 x2 y2 z2 _ < /proc/stat
+busy=$(( (u2+n2+s2+x2+y2+z2) - (u1+n1+s1+x1+y1+z1) ))
+idle=$(( (i2+w2) - (i1+w1) ))
+cpu=$(( (busy + idle) > 0 ? 100 * busy / (busy + idle) : 0 ))
+cput=$(timeout 3 "$C/cpu_temp_f.sh" 2>/dev/null)
+ram=$(timeout 3 "$C/ram.sh" 2>/dev/null)
+gpu=$(timeout 3 "$C/gpu_util.sh" 2>/dev/null)
+gput=$(timeout 3 "$C/gpu_temp_f.sh" 2>/dev/null)
+vram=$(timeout 3 "$C/vram.sh" 2>/dev/null)
+
+echo "TL SYSTEM"
+printf 'TL %-5s %s%%  %sF\n' CPU "$cpu" "${cput:--}"
+printf 'TL %-5s %s\n' RAM "${ram:--}"
+printf 'TL %-5s %s%%  %sF\n' GPU "${gpu:--}" "${gput:--}"
+printf 'TL %-5s %s\n' VRAM "${vram:--}"
+[ -n "$ws" ] && echo "BL WORKSPACE $ws"
+echo "BR NET ${net:--}   $bt   VOL $vol"

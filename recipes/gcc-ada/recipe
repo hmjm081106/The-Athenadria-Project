@@ -1,0 +1,84 @@
+name=gcc-ada
+version=16.2.0
+release=2
+summary="GNAT - the Ada compiler, tools and runtime for Athenadria's GCC"
+homepage=https://gcc.gnu.org/
+license="GPL-3.0-or-later WITH GCC-exception-3.1"
+
+# The version is pinned to the GCC in athenadria-base, not to upstream:
+# gnat1 has to match the C compiler driver that runs it exactly.
+sources=(https://ftp.gnu.org/gnu/gcc/gcc-${version}/gcc-${version}.tar.xz)
+# Checked against gcc-16.2.0.tar.xz.sig with gnu-keyring.gpg (good
+# signature, Richard Biener, key 7F74F97C103468EE5D750B583AB00996FC26A641).
+sha256=(e6738e29597f733270731aa90600f37ffdc045079dfc27ec7e8192cc81085c3e)
+
+# GCC's Ada front end is written in Ada, so it can only be built by an Ada
+# compiler that already exists. Once this package is installed that is the
+# system's own. The very first build used a borrowed GNAT unpacked in
+# /opt/gnat-bootstrap, which is used only if the system has none.
+_triplet=x86_64-pc-linux-gnu
+_boot=/opt/gnat-bootstrap
+
+build() {
+    test "$(/usr/bin/gcc -dumpfullversion)" = "$version"
+    if [ ! -x "/usr/libexec/gcc/$_triplet/$version/gnat1" ] ||
+       [ ! -f "/usr/lib/gcc/$_triplet/$version/specs" ]; then
+        if [ ! -d "$_boot" ]; then
+            echo "gcc-ada: no Ada compiler to build with, need $_boot" >&2
+            return 1
+        fi
+        export PATH="$_boot/bin:$PATH" LD_LIBRARY_PATH="$_boot/lib64"
+        # The borrowed gcc does not default to PIE but Athenadria's g++
+        # does, and links what the borrowed gcc compiled.
+        export CFLAGS="-g -O2 -fPIE" CFLAGS_FOR_BUILD="-g -O2 -fPIE"
+    fi
+    mkdir build && cd build
+    # Same configuration as athenadria-base's GCC, with Ada added.
+    ../gcc-${version}/configure --prefix=/usr LD=ld \
+        --enable-languages=c,ada \
+        --enable-default-pie --enable-default-ssp --enable-host-pie \
+        --enable-targets=all --disable-multilib --disable-bootstrap \
+        --disable-fixincludes --with-system-zlib
+    make -j"$(nproc)"
+}
+
+stage() {
+    make -C build DESTDIR="$PWD/full" install
+    # Only the Ada parts: the C compiler stays athenadria-base's.
+    (cd full && find . \( -name '*gnat*' -o -name '*gnarl*' \
+        -o -name adainclude -o -name adalib \) -prune -print) |
+    while read -r p; do
+        mkdir -p "$STAGE/$(dirname "$p")"
+        cp -a "full/$p" "$STAGE/$p"
+    done
+    # athenadria-base's gcc driver was built for C and C++ only, so it does
+    # not know .adb/.ads exist. GCC reads a "specs" file from its library
+    # directory on every run -- but when that file exists it REPLACES the
+    # built-in specs instead of adding to them (a file holding only the Ada
+    # entry broke C and C++). So the file is the driver's own specs
+    # (-dumpspecs, which does not include the compiler table) followed by
+    # the Ada entry from gcc/ada/gcc-interface/lang-specs.h with
+    # ADA_DUMPS_OPTIONS expanded. No file of athenadria-base is replaced.
+    # A frozen copy: rebuild gcc-ada whenever athenadria-base's GCC changes.
+    /usr/bin/gcc -dumpspecs > "$STAGE/usr/lib/gcc/$_triplet/$version/specs"
+    grep -q '^\*link:' "$STAGE/usr/lib/gcc/$_triplet/$version/specs"
+    cat >> "$STAGE/usr/lib/gcc/$_triplet/$version/specs" <<'SPECS'
+.ads:
+@ada
+
+.adb:
+@ada
+
+@ada:
+%{pg:%{fomit-frame-pointer:%e-pg and -fomit-frame-pointer are incompatible}} %{!S:%{!c:%e-c or -S required for Ada}} gnat1 %{I*} %{k8:-gnatk8} %{!Q:-quiet} %{nostdinc} %{nostdlib} %{fcompare-debug-second:-gnatd_A} %{O*} %{W*} %{w} %{p} %{pg:-p} %<dumpdir %<dumpbase %<dumpbase-ext %{d*} %:dumps(%{!.adb:%{!.ads:.ada}}) %{coverage:-fprofile-arcs -ftest-coverage} %{Wall:-gnatwa} %{Werror:-gnatwe} %{w:-gnatws} %{gnatea:-gnatez} %{g*&m*&f*} %1 %{!S:%{o*:%w%*-gnatO}} %i %{S:%W{o*}%{!o*:-o %w%b.s}} %{gnatc*|gnats*: -o %j} %{-param*} %{!gnatc*:%{!gnats*:%(invoke_as)}}
+
+SPECS
+    # The compiler must carry its own Ada runtime: if gnat1 or a gnat tool
+    # needs a shared libgnat, it still leans on whatever compiler built it.
+    for f in "$STAGE/usr/libexec/gcc/$_triplet/$version/gnat1" "$STAGE"/usr/bin/gnat*; do
+        if ldd "$f" 2>/dev/null | grep -q 'libgn'; then
+            echo "gcc-ada: $f is linked against a shared Ada runtime" >&2
+            return 1
+        fi
+    done
+}

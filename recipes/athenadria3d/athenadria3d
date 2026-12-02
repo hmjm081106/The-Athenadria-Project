@@ -1,0 +1,88 @@
+#!/bin/bash
+# athenadria3d - Athenadria's 3D desktop: walk through the Egyptian temple
+# with your real apps floating in it.
+#
+#   Under i3 (DISPLAY set): opens in a window on workspace "3D". picom (the
+#   desktop compositor) is paused while it is open - its CPU blur and shadows
+#   made every 3D frame stutter - and started again, with exactly the command
+#   line it had, when Athenadria3D closes.
+#
+#   From a text console: runs full-screen straight on the GPU, with seatd
+#   handing it the screen, keyboard and mouse (Ctrl+Alt+F<n> switches away).
+#
+# Your world and settings are your own: ~/.local/share/athenadria3d (world,
+# saves, logs) and ~/.config/athenadria3d (config.yaml). The program and the
+# temple live in /usr/local/lib/athenadria3d and /usr/local/share/athenadria3d.
+#
+#   ATHENADRIA3D_SKY=0   do not move the planets to today's positions
+#   ATHENADRIA3D_DEBUG=1 verbose logging
+
+P=/usr/local/share/athenadria3d
+L=/usr/local/lib/athenadria3d
+U="${XDG_DATA_HOME:-$HOME/.local/share}/athenadria3d"
+C="${XDG_CONFIG_HOME:-$HOME/.config}/athenadria3d"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+if pgrep -x -u "$(id -u)" athenadria3d-wm > /dev/null; then
+    echo "athenadria3d: already running" >&2
+    exit 1
+fi
+
+# First run: your own copy of the world and the settings.
+mkdir -p "$U/db" "$U/saves" "$U/screenshots" "$U/logs" "$U/sky" "$U/minerva" "$C"
+[ -f "$C/config.yaml" ] || cp "$P/config.yaml" "$C/config.yaml"
+[ -f "$U/db/matrix.db" ] || cp "$P/world.db" "$U/db/matrix.db"
+for d in shaders images vox src; do
+    ln -sfn "$P/$d" "$U/$d"
+done
+cd "$U" || exit 1
+
+# The planets where they really are today (Athenadria's orrery.py).
+if [ "${ATHENADRIA3D_SKY:-1}" = 1 ]; then
+    ATHENADRIA3D_SKY_DIR="$U/sky" ATHENADRIA3D_SKY_TEXTURES="$P/sky-textures" \
+        "$L/athenadria3d-sky" "$U/db/matrix.db" > /dev/null 2>&1
+fi
+
+# Every installed package, linked as the loader really links them (Minerva's
+# graph), standing on the sand west of the temple.
+if [ "${ATHENADRIA3D_MINERVA:-1}" = 1 ]; then
+    ATHENADRIA3D_MINERVA_DIR="$U/minerva" \
+        "$L/athenadria3d-minerva" "$U/db/matrix.db" > /dev/null 2>&1
+fi
+
+export HACKMATRIX_CONFIG_HOME="$C"
+export VOXEL_API_BIND="${VOXEL_API_BIND:-tcp://127.0.0.1:3345}"
+export MULTIPLAYER_WEBGUI_PORT="${MULTIPLAYER_WEBGUI_PORT:-7777}"
+export ATHENADRIA3D_HUD="$L/athenadria3d-hud"
+export WLR_NO_HARDWARE_CURSORS=1
+export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}" XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+export XCURSOR_PATH="${XCURSOR_PATH:-/usr/share/icons}"
+LOG="$U/logs/session.log"
+
+if [ -n "$DISPLAY" ]; then
+    # --- in a window under i3 ---
+    export WLR_BACKENDS=x11 ATHENADRIA3D_HOST_DISPLAY="$DISPLAY"
+    picom_args=()
+    pid=$(pgrep -x -u "$(id -u)" picom | head -1)
+    if [ -n "$pid" ]; then
+        mapfile -d "" picom_args < "/proc/$pid/cmdline"
+        pkill -x -u "$(id -u)" picom
+    fi
+    resume_picom() {
+        if [ ${#picom_args[@]} -gt 0 ] && ! pgrep -x -u "$(id -u)" picom > /dev/null; then
+            setsid "${picom_args[@]}" > /dev/null 2>&1 < /dev/null &
+        fi
+    }
+    trap resume_picom EXIT
+    trap "exit 130" INT TERM HUP
+    "$L/athenadria3d-wm" "$@" > "$LOG" 2>&1
+else
+    # --- full screen from a text console ---
+    if [ ! -S /run/seatd.sock ]; then
+        echo "athenadria3d: seatd is not running (Vesta starts it)" >&2
+        exit 1
+    fi
+    export WLR_BACKENDS=drm,libinput LIBSEAT_BACKEND=seatd
+    unset WAYLAND_DISPLAY
+    exec "$L/athenadria3d-wm" "$@" > "$LOG" 2>&1
+fi

@@ -1,0 +1,4 @@
+newmtl sand
+Ka 1 1 1
+Kd 1 1 1
+map_Kd sand.png

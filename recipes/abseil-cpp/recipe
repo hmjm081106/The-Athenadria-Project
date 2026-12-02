@@ -1,0 +1,31 @@
+name=abseil-cpp
+version=20240722.1
+release=1
+summary="Abseil: Google C++ common libraries (needed by protobuf)"
+homepage=https://abseil.io
+license="Apache-2.0"
+
+# The long-term-support release protobuf 29 is tested with. Built as shared
+# libraries with C++17 fixed into the installed headers (ABSL_PROPAGATE_CXX_STD),
+# so everything built against it agrees on one language version. No tests.
+sources=(https://github.com/abseil/abseil-cpp/archive/refs/tags/${version}.tar.gz)
+sha256=(40cee67604060a7c8794d931538cb55f4d444073e556980c88b6c49bb9b19bb7)
+watch=github:abseil/abseil-cpp
+
+build() {
+    cmake -S "abseil-cpp-${version}" -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=ON \
+        -DCMAKE_CXX_STANDARD=17 \
+        -DABSL_PROPAGATE_CXX_STD=ON \
+        -DABSL_BUILD_TESTING=OFF \
+        -DABSL_BUILD_TEST_HELPERS=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

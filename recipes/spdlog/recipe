@@ -1,0 +1,29 @@
+name=spdlog
+version=1.16.0
+release=1
+summary="Fast C++ logging library (uses the system fmt)"
+homepage=https://github.com/gabime/spdlog
+license="MIT"
+
+# Built against the system fmt (SPDLOG_FMT_EXTERNAL) rather than the copy of
+# fmt bundled inside spdlog, so there is one fmt on the system. Needed by
+# Athenadria3D.
+sources=(https://github.com/gabime/spdlog/archive/refs/tags/v${version}.tar.gz)
+sha256=(8741753e488a78dd0d0024c980e1fb5b5c85888447e309d9cb9d949bdb52aa3e)
+watch=github:gabime/spdlog
+
+build() {
+    cmake -S "spdlog-${version}" -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DSPDLOG_BUILD_SHARED=ON \
+        -DSPDLOG_FMT_EXTERNAL=ON \
+        -DSPDLOG_BUILD_EXAMPLE=OFF \
+        -DSPDLOG_BUILD_TESTS=OFF
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

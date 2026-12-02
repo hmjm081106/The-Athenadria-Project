@@ -1,0 +1,33 @@
+name=zeromq
+version=4.3.5
+release=1
+summary="ZeroMQ messaging library (libzmq)"
+homepage=https://zeromq.org
+license="MPL-2.0"
+
+# Needed by Athenadria3D, whose local API (127.0.0.1 only) speaks ZeroMQ.
+# No benchmark tools (local_lat etc. in /usr/bin). CURVE encryption is off: it needs libsodium, and nothing here sends
+# ZeroMQ traffic off the machine. Shared library only; no tests, no docs.
+sources=(https://github.com/zeromq/libzmq/releases/download/v${version}/zeromq-${version}.tar.gz)
+sha256=(6653ef5910f17954861fe72332e68b03ca6e4d9c7160eb3a8de5a5a913bfab43)
+watch=github:zeromq/libzmq
+
+build() {
+    cmake -S "zeromq-${version}" -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED=ON \
+        -DBUILD_STATIC=OFF \
+        -DBUILD_TESTS=OFF \
+        -DWITH_DOCS=OFF \
+        -DWITH_PERF_TOOL=OFF \
+        -DENABLE_CURVE=OFF \
+        -DENABLE_CPACK=OFF \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5   # CMake 4 refuses its old cmake_minimum_required
+    cmake --build build -j$(nproc)
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}

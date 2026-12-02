@@ -1,0 +1,25 @@
+name=intel-ucode
+version=20261110
+release=1
+summary="Intel CPU microcode: fixes and security updates the processor loads at start-up"
+homepage=https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files
+license="Intel's microcode licence: see license in the source"
+
+sources=(https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/archive/refs/tags/microcode-${version}.tar.gz)
+sha256=(989a5cd345808babee491da69ed80ae5741697bc87743a71d0ba611f3fd6afa5)
+
+# WHY: upstream linux-firmware does not carry Intel microcode (AMD's is in
+# it); Intel publishes it here. Athenadria's old adopted firmware package had
+# a copy, and the full linux-firmware that replaced it does not, so Intel
+# machines lost it - the installer's driver check caught it on an Intel laptop.
+
+build() {
+    :
+}
+
+stage() {
+    cd Intel-Linux-Processor-Microcode-Data-Files-microcode-$version
+    install -d "$STAGE"/usr/lib/firmware/intel-ucode
+    cp -a intel-ucode/. "$STAGE"/usr/lib/firmware/intel-ucode/
+    install -Dm644 license "$STAGE"/usr/share/licenses/intel-ucode/license
+}

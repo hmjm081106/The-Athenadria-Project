@@ -1,0 +1,38 @@
+name=linux-firmware
+version=20261019
+release=1
+summary="Firmware for kernel drivers: the whole upstream set, every vendor"
+homepage=https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git
+license="Many licences, one per vendor: see WHENCE and LICENSES/ in the source"
+
+sources=(https://cdn.kernel.org/pub/linux/kernel/firmware/linux-firmware-${version}.tar.xz)
+# The digest kernel.org publishes in sha256sums.asc for this release.
+sha256=(a10d1ab5baf2c74ba92e8c7cf313e691696c26bddfa6df00db795e48d70cd4ca)
+
+# WHY THE WHOLE SET
+#
+# Athenadria is installed on machines nobody has seen first. The package this
+# replaces (20260916-1, adopted, no recipe) held 1381 files picked for the
+# machines Athenadria had run on, and linux-firmware-amd and
+# linux-firmware-intel-9260 were added beside it one machine at a time. A
+# laptop with another WiFi, Bluetooth or sound chip then had nothing. A
+# driver only loads the files for the chip it finds, so carrying all of them
+# costs disk space, not speed.
+#
+# This supersedes linux-firmware-amd and linux-firmware-intel-9260: remove
+# them first (their files are in here). The bare-name links the 9260
+# package made (iwlwifi-9260-*.ucode at the top) come from upstream's own
+# WHENCE "Link:" lines, which copy-firmware.sh creates.
+#
+# Uncompressed on purpose: the kernel is built without
+# FW_LOADER_COMPRESS, so .xz or .zst files would not load.
+
+build() {
+    # Nothing to compile. The firmware bytes are the product.
+    :
+}
+
+stage() {
+    cd $name-$version
+    make DESTDIR="$STAGE" FIRMWAREDIR=/usr/lib/firmware NUM_JOBS=8 install
+}

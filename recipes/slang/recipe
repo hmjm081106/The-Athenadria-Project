@@ -1,0 +1,24 @@
+name=slang
+version=2.3.3
+release=1
+summary="S-Lang: the terminal screen library under newt (and so nmtui)"
+homepage=https://www.jedsoft.org/slang/
+license="GPL-2.0-or-later"
+
+sources=(https://www.jedsoft.org/releases/slang/slang-${version}.tar.bz2)
+sha256=(f9145054ae131973c61208ea82486d5dd10e3c5cdad23b7c4a0617743c8f5a18)
+watch=index:https://www.jedsoft.org/releases/slang/
+
+
+build() {
+    cd $name-$version;
+    ./configure --prefix=/usr --sysconfdir=/etc --without-x --without-png \
+        --without-pcre --without-onig --without-z;
+    # slang's Makefiles are not safe in parallel
+    make -j1
+}
+
+stage() {
+    cd $name-$version;
+    make -j1 DESTDIR="$STAGE" install
+}

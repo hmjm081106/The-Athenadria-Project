@@ -1,0 +1,21 @@
+database_file: "./db/matrix.db"
+menu_program: "rofi -show drun"
+scriptable_terminal_program: "alacritty"
+scriptable_editor_program: "vim"
+show_key_press_overlay: false
+show_clock_hud: true
+fov: 45.0
+zFar: 400.0
+key_mappings:
+  screenshot: "p"
+  toggle_cursor: "f"
+  reload_config: "y"
+  quit: "escape"
+  super_modifier: "alt"
+  debug_mesh: ","
+  select: "e"
+  unfocus_app: "e"
+  move_forward: "w"
+  move_back: "s"
+  move_left: "a"
+  move_right: "d"

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""athenadria3d-explain - what Leaena says about a package.
+
+Engineered, not invented: every word comes from this system. Minerva's own
+records (version, files, the links measured from ELF headers) plus the
+package's own descriptions found among its files - a pkg-config .pc
+"Description:", a desktop entry's "Comment=", a man page's NAME line - or the
+recipe summary when it is a real sentence.
+
+Usage: athenadria3d-explain PACKAGE      (prints a few short lines)
+"""
+import gzip, os, re, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import athenadria3d_voice as voice
+
+DB = "/var/lib/minerva/db"
+
+
+def meta(pkg):
+    m = {}
+    try:
+        for line in open(os.path.join(DB, pkg, "meta")):
+            if "=" in line:
+                k, v = line.rstrip("\n").split("=", 1)
+                m[k] = v.strip().strip('"')
+    except OSError:
+        pass
+    return m
+
+
+def files(pkg):
+    out = []
+    try:
+        for line in open(os.path.join(DB, pkg, "files")):
+            f = line.rstrip("\n").split("\t")
+            if f and f[0] != "d":
+                out.append(f[-1])
+    except OSError:
+        pass
+    return out
+
+
+def links():
+    """package -> set it needs, and package -> set that need it"""
+    needs, needed_by = {}, {}
+    for p in os.listdir(DB):
+        try:
+            for line in open(os.path.join(DB, p, "deps")):
+                f = line.rstrip("\n").split("\t")
+                if len(f) >= 3 and f[0] == "needs" and f[2] and f[2] != p:
+                    needs.setdefault(p, set()).add(f[2])
+                    needed_by.setdefault(f[2], set()).add(p)
+        except OSError:
+            pass
+    return needs, needed_by
+
+
+def description(pkg, m, fl):
+    """the package's own words about itself, best source first"""
+    s = m.get("summary", "")
+    if s and s.lower() != pkg.lower() and len(s) > len(pkg) + 3:
+        return s
+    stem = re.sub(r"^lib|[-_]?[0-9.]+$", "", pkg.lower())
+    def own(path):          # files named after the package come first
+        return 0 if stem and stem in os.path.basename(path).lower() else 1
+    fl = sorted(fl, key=lambda p: (own(p), len(p)))
+    for path in fl:
+        if path.endswith(".desktop") and "/applications/" in path:
+            try:
+                for line in open(path, errors="ignore"):
+                    if line.startswith("Comment="):
+                        return line.split("=", 1)[1].strip()
+            except OSError:
+                pass
+    for path in fl:
+        if path.endswith(".pc"):
+            try:
+                for line in open(path, errors="ignore"):
+                    if line.startswith("Description:"):
+                        d = line.split(":", 1)[1].strip()
+                        if d:
+                            return d
+            except OSError:
+                pass
+    for path in sorted(fl, key=len):
+        if re.search(r"/man/man[18]/[^/]+\.[18](\.gz)?$", path):
+            try:
+                op = gzip.open if path.endswith(".gz") else open
+                with op(path, "rt", errors="ignore") as f:
+                    text = f.read(6000)
+                m2 = re.search(r"\.SH\s+\"?NAME\"?\s*\n(.+?)\n", text)
+                if m2:
+                    line = re.sub(r"\\f[BIRP]|\\-|\\&", lambda x: "-" if x.group(0) == "\\-" else "", m2.group(1))
+                    if " - " in line:
+                        return line.split(" - ", 1)[1].strip().rstrip(".")
+            except OSError:
+                pass
+    return ""
+
+
+def names(xs, n=3):
+    # the big base package is behind almost everything: count it, but name
+    # the packages that say more
+    xs = sorted(xs, key=lambda x: (x == "athenadria-base", x))
+    if len(xs) <= n:
+        return ", ".join(xs)
+    return ", ".join(xs[:n]) + f" and {len(xs) - n} more"
+
+
+def main():
+    pkg = sys.argv[1] if len(sys.argv) > 1 else ""
+    if not pkg or not os.path.isdir(os.path.join(DB, pkg)):
+        print(voice.talk_line(voice.say(f"I don't know a package called {pkg}.")))
+        print(f"I don't know a package called {pkg}.")
+        return
+    m = meta(pkg)
+    fl = files(pkg)
+    needs, needed_by = links()
+    out_ = needs.get(pkg, set())
+    in_ = needed_by.get(pkg, set())
+    lines = [f"{pkg} {m.get('version', '')}".strip() + "."]
+    d = description(pkg, m, fl)
+    if d:
+        d = d[0].upper() + d[1:]
+        lines.append(d if d.endswith(".") else d + ".")
+    if not in_ and not out_:
+        lines.append("Nothing links to it and it links to nothing: it is data, "
+                     "fonts, firmware or scripts rather than programs.")
+    elif len(in_) >= 12:
+        lines.append(f"It is part of the core: {len(in_)} of your packages need it, "
+                     f"like {names(in_)}.")
+    elif in_:
+        lines.append(f"A library: {len(in_)} package{'s' if len(in_) != 1 else ''} use it - {names(in_)}.")
+    else:
+        lines.append("An app or tool: nothing else needs it; you use it directly.")
+    if out_:
+        lines.append(f"It relies on {len(out_)} other{'s' if len(out_) != 1 else ''}: {names(out_)}.")
+    lines.append(f"{len(fl)} files, installed by Minerva.")
+    print(voice.talk_line(voice.say("\n".join(lines))))
+    # wrap for the HUD speech panel
+    width = 58
+    wrapped = []
+    for l in lines:
+        while len(l) > width:
+            cut = l.rfind(" ", 0, width)
+            cut = cut if cut > 10 else width
+            wrapped.append(l[:cut]); l = l[cut:].lstrip()
+        wrapped.append(l)
+    print("\n".join(wrapped))
+
+
+if __name__ == "__main__":
+    main()

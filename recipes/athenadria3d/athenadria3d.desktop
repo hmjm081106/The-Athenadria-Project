@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Athenadria3D
+GenericName=3D Desktop
+Comment=Walk through the Egyptian temple with your apps floating in it
+Exec=athenadria3d
+Icon=athenadria
+Terminal=false
+Categories=System;
+Keywords=3d;desktop;temple;wayland;
+StartupNotify=false

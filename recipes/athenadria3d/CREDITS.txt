@@ -1,0 +1,22 @@
+Athenadria3D world assets
+
+"Egyptian Temple" (egyptian_temple.glb)
+  by CG BANG! - https://sketchfab.com/CGbang
+  https://sketchfab.com/3d-models/egyptian-temple-c46e7c4460ab4bea9628823a037068ed
+  Licensed under CC BY 4.0 - http://creativecommons.org/licenses/by/4.0/
+  Used unmodified; placed, scaled and lit by Athenadria3D.
+
+ground.obj / sand.png - made for Athenadria3D.
+flame.obj / flame.png, torch_stand.obj / torch_stand.png - made for Athenadria3D.
+
+Medieval library kit
+    by Rinku Choudhary - https://sketchfab.com/choudharyrinku816
+    https://sketchfab.com/3d-models/medieval-library-kit-c018093ba87d45f28f30ec8acf2f6604
+    Licence: Sketchfab Standard (https://sketchfab.com/licenses) - used here
+    as part of Athenadria3D's world; not redistributed on its own.
+
+Venus de Milo
+    3D scan from Scan the World (MyMiniFactory's open museum scans)
+    https://www.myminifactory.com/scantheworld
+    Scaled to life size (2.02 m), decimated, marble-textured and placed on a
+    pedestal for Athenadria3D's library.

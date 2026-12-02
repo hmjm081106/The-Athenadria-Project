@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""athenadria3d-sky - put the orrery in Athenadria3D's sky.
+
+Uses Athenadria's own orrery.py to place the Sun and planets at their real
+heliocentric positions for the current Julian date, as a floating orrery above
+the temple. Directions are true; distances are compressed (6 + 8.5*sqrt(r_AU)
+scene units) so Neptune fits in the sky. The orrery's Sun is the world's
+sunlight. Rewrites world entities 100-199 in the Athenadria3D world database.
+
+Usage: athenadria3d-sky [DB]     (default: ~/.local/share/athenadria3d/db/matrix.db)
+"""
+import math, os, shutil, sqlite3, sys
+
+sys.path.insert(0, "/usr/local/lib/athenadria")
+import orrery  # noqa: E402
+
+# The launcher passes these in; the defaults are your own world.
+B = os.path.expanduser("~/.local/share/athenadria3d")
+SKY = os.environ.get("ATHENADRIA3D_SKY_DIR", os.path.join(B, "sky"))
+TEX = os.environ.get("ATHENADRIA3D_SKY_TEXTURES",
+                     "/usr/local/share/athenadria3d/sky-textures")
+DB = sys.argv[1] if len(sys.argv) > 1 else os.path.join(B, "db", "matrix.db")
+
+CENTER = (35.0, 48.0, -20.0)          # Sun position in the world
+SUN_LIGHT = (1.0, 0.86, 0.62)         # warm desert sunlight
+SIZES = {"Sun": 3.5, "Mercury": 0.45, "Venus": 0.75, "Earth": 0.8, "Mars": 0.55,
+         "Jupiter": 1.9, "Saturn": 1.6, "Uranus": 1.1, "Neptune": 1.05, "Pluto": 0.3}
+PLANETS = [p for p in orrery.ORDER]
+SATURN_TILT = 26.73
+FIRST_ID = 100
+
+
+def scene_radius(r_au):
+    return 6.0 + 8.5 * math.sqrt(r_au)
+
+
+def to_scene(x, y, z):
+    """Ecliptic (x->equinox, z->north pole) to world offset (y is up)."""
+    r = math.sqrt(x * x + y * y + z * z)
+    k = scene_radius(r) / r
+    return (x * k, z * k, -y * k)
+
+
+def write_mtl(path, name, tex):
+    with open(path, "w") as f:
+        f.write(f"newmtl {name}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {tex}\n")
+
+
+def sphere_obj(name, tex, seg=48, rings=24):
+    obj = os.path.join(SKY, f"{name}.obj")
+    write_mtl(os.path.join(SKY, f"{name}.mtl"), name, tex)
+    v, vt, vn, f = [], [], [], []
+    for i in range(rings + 1):
+        lat = math.pi * (i / rings - 0.5)                 # -90..+90
+        for j in range(seg + 1):
+            lon = 2 * math.pi * j / seg
+            x, y, z = math.cos(lat) * math.cos(lon), math.sin(lat), -math.cos(lat) * math.sin(lon)
+            v.append((x, y, z)); vn.append((x, y, z)); vt.append((j / seg, i / rings))
+    w = seg + 1
+    for i in range(rings):
+        for j in range(seg):
+            a, b, c, d = i * w + j + 1, i * w + j + 2, (i + 1) * w + j + 2, (i + 1) * w + j + 1
+            f.append((a, b, c)); f.append((a, c, d))
+    with open(obj, "w") as o:
+        o.write(f"mtllib {name}.mtl\no {name}\n")
+        o.writelines(f"v {x:.5f} {y:.5f} {z:.5f}\n" for x, y, z in v)
+        o.writelines(f"vt {u:.5f} {t:.5f}\n" for u, t in vt)
+        o.writelines(f"vn {x:.5f} {y:.5f} {z:.5f}\n" for x, y, z in vn)
+        o.write(f"usemtl {name}\n")
+        o.writelines(f"f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}\n" for a, b, c in f)
+    return obj
+
+
+def ribbon_obj(name, tex, pts, width, inward, normal=(0.0, 1.0, 0.0)):
+    """Flat band through pts (closed). Both windings so it shows from either
+    side. Normals face the Sun so the sunlight lights it."""
+    obj = os.path.join(SKY, f"{name}.obj")
+    write_mtl(os.path.join(SKY, f"{name}.mtl"), name, tex)
+    n = len(pts)
+    v, vn = [], []
+    for (px, py, pz) in pts:
+        d = math.hypot(px, pz) or 1.0
+        rx, rz = px / d, pz / d                      # outward, horizontal
+        v.append((px - rx * width / 2, py, pz - rz * width / 2))
+        v.append((px + rx * width / 2, py, pz + rz * width / 2))
+        vn.append((-rx, 0.0, -rz) if inward else normal)
+    with open(obj, "w") as o:
+        o.write(f"mtllib {name}.mtl\no {name}\n")
+        o.writelines(f"v {x:.4f} {y:.4f} {z:.4f}\n" for x, y, z in v)
+        o.write("vt 0 0.5\nvt 1 0.5\n")
+        o.writelines(f"vn {x:.4f} {y:.4f} {z:.4f}\n" for x, y, z in vn)
+        o.write(f"usemtl {name}\n")
+        for i in range(n):
+            j = (i + 1) % n
+            a, b, c, d = 2 * i + 1, 2 * i + 2, 2 * j + 2, 2 * j + 1
+            na, nb = i + 1, j + 1
+            for (p, q, r, np_, nq, nr) in ((a, b, c, na, na, nb), (a, c, d, na, nb, nb),
+                                           (a, c, b, na, nb, na), (a, d, c, na, nb, nb)):
+                tp = 1 if p % 2 else 2
+                tq = 1 if q % 2 else 2
+                tr = 1 if r % 2 else 2
+                o.write(f"f {p}/{tp}/{np_} {q}/{tq}/{nq} {r}/{tr}/{nr}\n")
+    return obj
+
+
+def png(path, w, h, rgb):
+    import struct, zlib
+    rows = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def main():
+    os.makedirs(SKY, exist_ok=True)
+    for t in os.listdir(TEX):
+        if t.endswith(".png"):
+            shutil.copy(os.path.join(TEX, t), os.path.join(SKY, t))
+    png(os.path.join(SKY, "orbit.png"), 4, 4, (212, 175, 55))   # gold
+
+    jd = orrery.jd_now()
+    tt = orrery.jd_to_tt(jd)
+    rows = []   # (model path, pos, scale, rot_x, light colour or None)
+
+    rows.append((sphere_obj("sun", "sun.png"), CENTER, SIZES["Sun"], 0.0, SUN_LIGHT))
+    for name in PLANETS:
+        if name not in SIZES:
+            continue
+        x, y, z, _ = orrery.heliocentric(name, tt)
+        ox, oy, oz = to_scene(x, y, z)
+        pos = (CENTER[0] + ox, CENTER[1] + oy, CENTER[2] + oz)
+        rows.append((sphere_obj(name.lower(), f"{name.lower()}.png"), pos, SIZES[name], 0.0, None))
+        # the orbit: one full period sampled from the same orbit model
+        P = orrery.period_days(name, tt)
+        pts = [to_scene(*orrery.heliocentric(name, tt + P * k / 360.0)[:3]) for k in range(360)]
+        width = 0.10 + 0.004 * scene_radius(math.sqrt(x * x + y * y + z * z))
+        rows.append((ribbon_obj(f"orbit_{name.lower()}", "orbit.png", pts, width, True),
+                     CENTER, 1.0, 0.0, None))
+        if name == "Saturn":
+            R = SIZES["Saturn"]
+            ring = [(math.cos(a) * 1.0, 0.0, math.sin(a) * 1.0)
+                    for a in (2 * math.pi * k / 128 for k in range(128))]
+            inner, outer = 1.110, 2.350
+            mid = (inner + outer) / 2
+            obj = ribbon_obj("saturn_rings", "rings.png",
+                             [(p[0] * mid, 0.0, p[2] * mid) for p in ring], outer - inner, False,
+                             tuple(-v / math.sqrt(ox * ox + oy * oy + oz * oz) for v in (ox, oy, oz)))
+            # radial u across the band: inner edge u=0, outer u=1 (as orrery3d)
+            rows.append((obj, pos, R, SATURN_TILT, None))
+
+    db = sqlite3.connect(DB)
+    c = db.cursor()
+    c.execute("DELETE FROM Light WHERE entity_id = 2")          # old fixed sun
+    c.execute("DELETE FROM Positionable WHERE entity_id = 2")
+    c.execute("DELETE FROM Entity WHERE id = 2")
+    for t in ("Light", "Model", "Positionable"):
+        c.execute(f"DELETE FROM {t} WHERE entity_id BETWEEN 100 AND 199")
+    c.execute("DELETE FROM Entity WHERE id BETWEEN 100 AND 199")
+    for i, (path, pos, scale, rotx, light) in enumerate(rows):
+        eid = FIRST_ID + i
+        c.execute("INSERT INTO Entity(id) VALUES (?)", (eid,))
+        c.execute("INSERT INTO Model VALUES (?, ?)", (eid, path))
+        c.execute("INSERT INTO Positionable(entity_id,pos_x,pos_y,pos_z,scale,rot_x) "
+                  "VALUES (?,?,?,?,?,?)", (eid, *pos, scale, rotx))
+        if light:
+            c.execute("INSERT INTO Light VALUES (?,?,?,?)", (eid, *light))
+    db.commit()
+    db.close()
+    print(f"athenadria3d-sky: orrery set for JD {jd:.3f} ({len(rows)} objects)")
+
+
+if __name__ == "__main__":
+    main()
