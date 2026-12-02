@@ -16,6 +16,11 @@ explains the terms; COPYING is the GNU General Public License, version 3.
                                includes the temple model    CC-BY-4.0 (kept)
   Sentinel, Leaena code      recipes/leaena                 GPL-3.0 + attrib.
   Leaena the character       (name, look, model, persona)   Owned, mascot
+  leaena.glb                 recipes/athenadria3d           Owned (the character)
+  Egyptian temple model      recipes/athenadria3d           CC-BY-4.0, credited
+  library kit, Venus models  recipes/athenadria3d           Third-party; confirm
+                                                            before going public
+  wallpapers                 rice/home/Pictures/wallpapers  Owned artwork
   Aegis                      recipes/aegis                  GPL-3.0 + attrib.
   Victoria                   recipes/victoria               GPL-3.0 + attrib.
   Vesta                      recipes/vesta                  GPL-3.0 + attrib.
@@ -28,14 +33,12 @@ explains the terms; COPYING is the GNU General Public License, version 3.
   Firefox rice, IDE          recipes/athenadria-firefox-rice, aegis-understanding  GPL-3.0 + attrib.
   sound scripts              recipes/athenadria-sounds      GPL-3.0 + attrib.
   sound files                recipes/athenadria-sounds/src  Owned
-  orrery (Python)            recipes/athenadria-orrery      Owned, undecided
+  orrery (Python)            recipes/athenadria-orrery      Owned, closed
   orrery3d                   recipes/athenadria-orrery3d    Owned, closed
   linux-firmware tarballs    recipes/linux-firmware-*       Vendors' terms
   Sweezy cursor art          rice/home/.icons/Egyptian      Author's terms
   recoloured app icons       athenadria-rice/Athenadria*    Owners' art
   Alpaca icons               recipes/alpaca-snapshot-*      Alpaca's licence
-
-Not yet decided (owned until stated): athenadria-orrery.
 
 Third-party software that Athenadria3D and other components build on keeps its
 own notices: HackMatrix (MIT), Bevy (MIT/Apache-2.0), wlroots (MIT).

@@ -35,18 +35,26 @@ for Intel, AMD and NVIDIA hardware. `athenadria-installer` 1.0-10 and
   12.2.0, its repo recipe says 11.2.0). Reconcile each, then commit.
   **Do NOT run `tools/sync-recipe-store.sh`**: it copies repo to store and
   would revert real bumps.
-- **OPEN** `recipes/athenadria3d` and several new library recipes
-  (`abseil-cpp`, `alsa-ucm-conf`, `assimp`, `gcc-ada`, `intel-ucode`) are not
-  fully tracked in git. A fresh clone cannot yet build Athenadria3D. Waiting on
-  where Athenadria3D and Leaena are to live (own folders / own repos).
+- **OPEN** `builder` (uid 1000, in `wheel`, no home, no processes, owns no
+  files, referenced nowhere) is a leftover build account; the project decided
+  2026-12-02 to remove it: `sudo userdel builder`.
 - **OPEN** `minerva verify`: `lvm2` reports `/etc/lvm/lvmlocal.conf` modified
   (probably a deliberate local edit - confirm); 313 packages have no
   provenance because they were built before provenance existed; 7 packages
   cannot be fully checked without root.
-- **DECIDE** `athenadria-orrery` (the Python tracker) has no licence decision
-  yet; it is treated as owned until one is made.
+- **OPEN, before the repository is ever made public:** `medieval_library_kit.glb`
+  (Sketchfab Standard, "not redistributed on its own") and `venus.glb` (Scan the
+  World, licence not recorded) are committed so the private repo can rebuild
+  Athenadria3D. Confirm their licences or replace them with redistributable
+  models first. The project chose on 2026-12-02 to commit them anyway.
 
 ### Closed since the older register
+
+- SSH accepted passwords through keyboard-interactive although
+  `PasswordAuthentication` was off. Fixed 2026-12-02 (`KbdInteractiveAuthentication
+  no`, the stale drop-in disabled, config reloaded); verified from another
+  machine: only `publickey` is offered, key logins still work.
+- `athenadria-orrery` stays owned (closed), decided 2026-12-02.
 
 - pacman debris in `athenadria-base`: gone (no `pacman-db-upgrade`, no
   `makepkg-template`, no `pacman.mo` catalogues).

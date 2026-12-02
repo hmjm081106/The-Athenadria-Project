@@ -71,10 +71,8 @@ says so:
       and sounds - everything in rice/ and the recipes that is picture, sound
       or design rather than configuration or code.
 
-  orrery3d  (recipes/athenadria-orrery3d). Closed. All rights reserved.
-  orrery (recipes/athenadria-orrery, the Python tracker). Not decided yet;
-      owned until the project says otherwise.
-
+  orrery3d  (recipes/athenadria-orrery3d) and orrery (recipes/athenadria-orrery,
+      the Python tracker). Closed. All rights reserved.
   The two sound files in recipes/athenadria-sounds/src (startup and shutdown).
 
   The marks. Athenadria, Minerva, Leaena and the medallion. See TRADEMARK.
@@ -108,8 +106,16 @@ terms, and nothing in this file claims it:
   recipes/alpaca-snapshot-icon-sizes/*.tar.xz
       Alpaca's application icons, under Alpaca's licence.
 
-  Athenadria3D's temple model is CC-BY-4.0 and HackMatrix is MIT; both keep
-  their notices (see NOTICE).
+  recipes/athenadria3d/egyptian_temple.glb
+      "Egyptian Temple" by CG BANG!, CC-BY-4.0, used unmodified; credit in
+      recipes/athenadria3d/CREDITS.txt. HackMatrix is MIT and keeps its notice.
+
+  recipes/athenadria3d/medieval_library_kit.glb, venus.glb
+      Third-party models: "Medieval library kit" (Sketchfab Standard licence)
+      and the Venus de Milo scan (Scan the World). They are here only so the
+      private repository can rebuild Athenadria3D. They are NOT covered by the
+      GPL, are not the project's, and must be confirmed or replaced before this
+      repository is ever made public. Credits: CREDITS.txt.
 
 The software that the recipes download and build - Linux, the GNU tools,
 Mesa, and the rest - is not in this repository and remains under its own
