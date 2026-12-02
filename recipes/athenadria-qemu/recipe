@@ -3,7 +3,7 @@ version=1.0
 release=3
 summary="Rofi launcher for QEMU, and its menu entry"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 options=(local)
 
 # Split out of the qemu recipe, because minerva's lint refused a /usr/local

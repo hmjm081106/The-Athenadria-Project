@@ -1,0 +1,183 @@
+name=athenadria3d
+version=0.9
+release=4
+summary="Athenadria3D: the 3D desktop - your apps in the Egyptian temple"
+homepage=https://github.com/collinalexbell/HackMatrix
+license="GPL-3.0 with attribution (Athenadria code); MIT (HackMatrix); CC-BY-4.0 (temple)"
+
+# Athenadria's 3D desktop: HackMatrix (Collin Bell, MIT, archived upstream)
+# with Athenadria's changes - the Egyptian temple world, the sky orrery, the
+# HUD, window carrying, raw mouse look, console switching, soft shadows and
+# the rest - kept as ONE patch made from git against the pinned commit.
+# The numbered history of those changes is in ~/build-work/Athenadria3d/patches.
+#
+# Installs into /usr/local: it is one of Athenadria's own programs.
+# wlroots 0.19.2, Crow and Tracy (the two git submodules plus Crow) are built inside the package as private copies
+# (nothing else on the system uses them); libwlroots lives in
+# /usr/local/lib/athenadria3d and the binary finds it by rpath.
+# Run it with `athenadria3d`: in a window under i3, or full screen from a
+# text console (needs seatd, which Vesta starts).
+options=(local)
+needs_build=(spdlog zeromq assimp abseil-cpp protobuf)
+needs_run=(spdlog zeromq assimp abseil-cpp protobuf seatd)
+
+_commit=b3ddba76403c67b9c7e63288baafe3a328824732
+_wlroots=0.19.2
+_crow=c61a26ee2e5f63735e6c9815d8f7e8c611a3f336
+_tracy=16ef91c2384288f6f86bb4c8404943606476cb29
+
+sources=(
+    https://github.com/collinalexbell/HackMatrix/archive/${_commit}.tar.gz
+    https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/${_wlroots}/downloads/wlroots-${_wlroots}.tar.gz
+    https://github.com/CrowCpp/Crow/archive/${_crow}.tar.gz
+    https://github.com/wolfpld/tracy/archive/${_tracy}.tar.gz
+    athenadria3d.patch
+    athenadria3d
+    athenadria3d-hud
+    athenadria3d-sky
+    athenadria3d-minerva
+    athenadria3d-explain
+    athenadria3d-leaena
+    athenadria3d_voice.py
+    medieval_library_kit.glb
+    leaena.glb
+    venus.glb
+    athenadria3d.desktop
+    config.yaml
+    world.sql
+    egyptian_temple.glb
+    ground.obj
+    ground.mtl
+    sand.png
+    CREDITS.txt
+    flame.obj
+    flame.mtl
+    flame.png
+    guide.txt
+    torch_stand.obj
+    torch_stand.mtl
+    torch_stand.png
+    ../athenadria-orrery3d/src/textures/sun.png
+    ../athenadria-orrery3d/src/textures/mercury.png
+    ../athenadria-orrery3d/src/textures/venus.png
+    ../athenadria-orrery3d/src/textures/earth.png
+    ../athenadria-orrery3d/src/textures/mars.png
+    ../athenadria-orrery3d/src/textures/jupiter.png
+    ../athenadria-orrery3d/src/textures/saturn.png
+    ../athenadria-orrery3d/src/textures/uranus.png
+    ../athenadria-orrery3d/src/textures/neptune.png
+    ../athenadria-orrery3d/src/textures/pluto.png
+    ../athenadria-orrery3d/src/textures/rings.png
+)
+sha256=(
+    a973c9100a2e334d36d372e6cd61507d9317e9fe1eff5629ae0b3b05152cb095
+    09a0a8d60104c8b0772fee4f60ba76a89aed7e59dff7659d00960fba06bdf267
+    87f2c8fb0162f416e85ed2f343d1fdb1fb40869bbf79ee24183d3b8770d98680
+    7a11151a8a97fa479d9ced46b1cdb4f44e3996dd56d58677232a6d411bc272cb
+    11c6b6827a7bbf298da0726f1da2c5ab8c9829799ce0962b3205b823be26958b
+    bc0bcf3b75f751e2fe5af78267dd3083cb2e72992a57894a9f5068a7dbcd9cd0
+    fd94db97b0763c631300212dc8c5a635568092140779bd0b997a19476d4d3200
+    7a6a462b604f02fce2f66858a99066fad035a61b6d1846dfd8181ba0a08735e1
+    2e58cb47df2ece0ab62c9344edbe89e7a9ce098391a7008a54b3f48a74941bd7
+    689688208ca19ad775d7072c51bd35bb958ad473cfad91ff5e9fad0aac803894
+    d49dc6b14dff5e707e2ebe83249a5b0a6ac189049e5f0dac24dc0296c642e536
+    3931da6aa3c4c49c211ca4664899c716c5968b24c57a8fe06702558748b4bd28
+    9faf0f13fc6cdc92ae8838dc38ef0861811c269906b6ac5cc0058aaff2063219
+    d34663f04797327d820619688c2a5c79ea3f00b72c23cf7d352c0b4c0b81567f
+    c2cb7d1325f86c531c5c232e8fab5f75085791c5b328bcf65697f7ccafc186fe
+    5f2808f9044f8c26463bdbf952f5846e39d0c506504d405de1bb8c8a09c76f1c
+    f68b2a4ddc5deab8183ca221fd9c975ad1dd0cf889ecd26955edacfc016aeddd
+    d51b461d8f69351d861bc1547d752aac5deb5d1d53f686c967bc7c7befe467f5
+    49e12272563598df36cf1d5dc0f7d2bde275ce19cfee4c3f025b35113ffaef1e
+    f1eb58431dfe36adc543fa486ba7569e244d772d9365fb8d60b855f750235002
+    3b1ee20a328d8070d3e205bd402ef6a8fb9c605e10b6af7c7e5037df44eb56ae
+    987615359fc50103ffedd8efb0fc503284820868e139b61f7d60db1384f9f025
+    24ad276338e576e43935d629dc6572727e71172f07ff96101e557c265e279070
+    a664d5af27bb3b47562e263b87426d7cdacfe79b3767cc8c1c882c513de7be65
+    0f3873df6d865e457748ad7c3e7f04c8710388ce72a1a8fab1746404440eabfd
+    949dbb050e9fd1d253d4e150e9f66f4db09b57ee904ebaba7f351e676203678e
+    fda22ac73c221d8be5b127ac66641e914bea39f4d27feeeb5d9a8abb5b6b4c9b
+    10c5a6015c6d6210025ab3a4f05dc8743cad56c625fc75b1f14aca62b4d698aa
+    e01db69d667f08bc737d9f193b23ea8399d1a2f4ea7a74e3061ddbb30a86a2d4
+    07dffd348adde2754872a33ead76ed4177a7de4719f4d25ded9e54a0a3d5c113
+    d281426afce5c53c0231d6b6b82bb7cc53aca738dc1065503c40e9f059eb29c9
+    80db772057ffd4767a11203994fbb59a364215d2e527ad3b6ea391fafb4395e8
+    74ae942fa802967437e7b791017d508e8bb87f75bad03d197c2611c6663cd49a
+    9dbbf982b2f4161b5366d2c7809138681e16a51faa3276c8634e45f0c2fa199e
+    565943b7d06eb147ac4c7550202294763b24f24f79e0a5dc01cd5e95b6a69113
+    16c1e969985ca34d08b215c261a679289a9739728164572a5bbd3d099d501e5d
+    4d1b6778aef79cba562f65d31ff2019094dc9e3b2f0cf045c694c9f25274916f
+    0d5913a8ae4e8b2f632a616ef24db3c90e486032ce633004f262a6d92900b301
+    a7a597ba63e009d9d474ac6ad25199e44f92740a0a6dff37edfcbd32c2bb2d11
+    382e5b07adda5eb0d17b3dbf4c391eac72a0c10d7ed0ba83b6944689e30e437c
+    9c55ed48205d8a719557bd81b634651237aba4c7712c096b3344fb8b6fc84ffa
+)
+
+_hm="HackMatrix-${_commit}"
+_lib=/usr/local/lib/athenadria3d
+_share=/usr/local/share/athenadria3d
+
+build() {
+    patch -d "$_hm" -p1 < athenadria3d.patch
+
+    # the git submodules are empty in GitHub's archive: fill them
+    rmdir "$_hm/tracy"
+    mv "tracy-${_tracy}" "$_hm/tracy"
+
+    # wlroots, private copy
+    rmdir "$_hm/wlroots"
+    mv "wlroots-${_wlroots}" "$_hm/wlroots"
+    meson setup "$_hm/wlroots/build" "$_hm/wlroots" \
+        -Dbuildtype=release -Dwerror=false -Dexamples=false
+    ninja -C "$_hm/wlroots/build"
+
+    # HackMatrix links its wlroots build folder in as a search path (fine for
+    # running from a source tree); a package must look where it installs it.
+    grep -q 'set(WLROOTS_RPATH_1 "${WLROOTS_BUILD_DIR}")' "$_hm/CMakeLists.txt"
+    sed -i -e 's|set(WLROOTS_RPATH_1 "${WLROOTS_BUILD_DIR}")|set(WLROOTS_RPATH_1 "'"${_lib}"'")|' \
+           -e 's|set(WLROOTS_RPATH_2 "${WLROOTS_BUILD_DIR}/subprojects/wayland/src")|set(WLROOTS_RPATH_2 "'"${_lib}"'")|' \
+        "$_hm/CMakeLists.txt"
+    grep -q 'set(WLROOTS_RPATH_2 "'"${_lib}"'")' "$_hm/CMakeLists.txt"
+
+    # Athenadria3D. spdlog is built with SPDLOG_FMT_EXTERNAL, so say so here.
+    CXXFLAGS="${CXXFLAGS:-} -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB" \
+    LDFLAGS="${LDFLAGS:-} -Wl,-rpath,${_lib}" \
+    cmake -S "$_hm" -B "$_hm/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_SKIP_BUILD_RPATH=ON \
+        -DMATRIX_CROW_SOURCE_DIR="$PWD/Crow-${_crow}"
+    cmake --build "$_hm/build" -j$(nproc)
+
+    # the default world every user starts from
+    sqlite3 world.db < world.sql
+}
+
+stage() {
+    install -Dm755 "$_hm/build/matrix" "$STAGE$_lib/athenadria3d-wm"
+    install -Dm755 "$_hm/wlroots/build/libwlroots-0.19.so" "$STAGE$_lib/libwlroots-0.19.so"
+    install -Dm755 athenadria3d-hud "$STAGE$_lib/athenadria3d-hud"
+    install -Dm755 athenadria3d-sky "$STAGE$_lib/athenadria3d-sky"
+    install -Dm755 athenadria3d-minerva "$STAGE$_lib/athenadria3d-minerva"
+    install -Dm755 athenadria3d-explain "$STAGE$_lib/athenadria3d-explain"
+    install -Dm755 athenadria3d-leaena "$STAGE$_lib/athenadria3d-leaena"
+    install -Dm644 athenadria3d_voice.py "$STAGE$_lib/athenadria3d_voice.py"
+    install -Dm755 athenadria3d "$STAGE/usr/local/bin/athenadria3d"
+
+    install -d "$STAGE$_share"
+    cp -r "$_hm/shaders" "$_hm/images" "$STAGE$_share/"
+    install -Dm644 -t "$STAGE$_share/vox" "$_hm"/vox/hacker.obj "$_hm"/vox/hacker.mtl "$_hm"/vox/hacker.png
+    install -Dm644 "$_hm/src/MultiPlayer/WebGui.html" "$STAGE$_share/src/MultiPlayer/WebGui.html"
+    install -Dm644 -t "$STAGE$_share/world" egyptian_temple.glb ground.obj ground.mtl sand.png \
+        flame.obj flame.mtl flame.png torch_stand.obj torch_stand.mtl torch_stand.png \
+        medieval_library_kit.glb leaena.glb venus.glb
+    install -Dm644 -t "$STAGE$_share/sky-textures" \
+        sun.png mercury.png venus.png earth.png mars.png jupiter.png saturn.png \
+        uranus.png neptune.png pluto.png rings.png
+    install -Dm644 config.yaml "$STAGE$_share/config.yaml"
+    install -Dm644 world.db "$STAGE$_share/world.db"
+
+    install -Dm644 athenadria3d.desktop "$STAGE/usr/share/applications/athenadria3d.desktop"
+    install -Dm644 "$_hm/LICENSE" "$STAGE/usr/local/share/doc/athenadria3d/LICENSE.HackMatrix"
+    install -Dm644 CREDITS.txt "$STAGE/usr/local/share/doc/athenadria3d/CREDITS.txt"
+    install -Dm644 guide.txt "$STAGE/usr/local/share/doc/athenadria3d/guide.txt"
+}

@@ -3,7 +3,7 @@ version=0.1
 release=1
 summary="Aegis Understanding - the IDE for Aegis: checks as you type, builds and runs"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 
 # One of Athenadria's own tools: it installs into /usr/local.
 options=(local)

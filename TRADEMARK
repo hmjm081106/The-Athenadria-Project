@@ -1,7 +1,7 @@
                         Athenadria Trademark Notice
 
               Copyright (C) 2026 The Athenadria Project (Hmjm)
-                       Version 3, 2026-11-14
+                       Version 4, 2026-12-02
 
 
 THE MARKS
@@ -18,9 +18,13 @@ The Athenadria Project claims the following as its marks:
 The medallion is also an artistic work in its own right, and its copyright
 belongs to The Athenadria Project independently of any trademark claim.
 
-Leaena is also a personal and private character. The character - her
-appearance, personality, voice and story - is protected as creative work
-under LICENSE, independently of the name being a mark here.
+Leaena is also Athenadria's mascot - a character, as Beastie is to BSD. Her
+appearance, personality, voice and story are the project's creative work
+under LICENSE (owned work), independently of the name being a mark here.
+
+MASCOT POLICY: strict. Do not use Leaena - her name, picture, model or
+likeness - in anything without asking The Athenadria Project first. This may
+be loosened later, in writing, and only by the project.
 
 First use, as recorded by this repository's own history:
 
@@ -40,8 +44,11 @@ includes using them:
   * in any way that suggests a connection with, or endorsement by, this
     project.
 
-The code and artwork are not licensed either - see LICENSE. Nothing here may
-be forked, rebranded or redistributed under these names or any other.
+The software that is open source (see LICENSE) may be forked and
+redistributed under the GPL, but never under these names or the medallion:
+a fork must be renamed, keep the attribution line "Originally created by The
+Athenadria Project.", and must not suggest it is the project or endorsed by
+it. The artwork and Leaena are not licensed - see LICENSE.
 
 
 WHAT THIS NOTICE DOES NOT CLAIM
@@ -52,9 +59,9 @@ conversation. A trademark cannot forbid that, and this notice does not
 pretend to. It covers every other use.
 
 
-Version 1 of this notice (2026-10-24) permitted forks under the GPL with the
-marks removed. That permission is withdrawn: the project's work is no longer
-under the GPL, and there is nothing to fork.
-
-Version 2 (2026-11-11) did not say that Leaena is a private character as well
-as a name. Version 3 adds it.
+History. Version 1 (2026-10-24) permitted forks under the GPL with the marks
+removed. Version 2 (2026-11-11) withdrew that when the project went All
+Rights Reserved. Version 3 (2026-11-14) added Leaena as a private character.
+Version 4 (2026-12-02) restores forks of the open software, under the GPL
+and without the marks, and makes Leaena the project's mascot with a strict
+use policy.

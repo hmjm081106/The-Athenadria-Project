@@ -3,7 +3,7 @@ version=0.3
 release=9
 summary="Vesta - Athenadria's init, devices, network, clock, power, startup image and own libudev/libsystemd, in Aegis"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 
 # One of Athenadria's own tools: it installs into /usr/local (and points a
 # few names outside it at itself, below). nodev: its two libraries keep

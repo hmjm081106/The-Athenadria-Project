@@ -3,7 +3,7 @@ version=0.6
 release=3
 summary="Aegis - the programming language of Athenadria"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 
 # One of Athenadria's own tools: it installs into /usr/local.
 options=(local)

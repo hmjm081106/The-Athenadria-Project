@@ -3,7 +3,7 @@ version=1.0
 release=3
 summary="Athenadria's startup and shutdown sounds, and what plays them"
 homepage=https://athenadria.local
-license="All Rights Reserved - see src/SOURCE-NOTE, the audio is the project's own"
+license="GPL-3.0 with attribution (scripts); the audio files All Rights Reserved"
 options=(local)
 
 # ONE PACKAGE, TWO MECHANISMS, AND THE REASON THEY DIFFER

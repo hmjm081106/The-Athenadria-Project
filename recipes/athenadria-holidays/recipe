@@ -3,7 +3,7 @@ version=1.0
 release=1
 summary="US holiday calendar: the federal holidays plus the ones people actually mark"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 
 # Computed rather than listed: Thanksgiving is the fourth Thursday in November,
 # Memorial Day the LAST Monday in May, and Easter moves by a lunar rule, so a

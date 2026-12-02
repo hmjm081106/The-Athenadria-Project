@@ -3,7 +3,7 @@ version=0.3
 release=1
 summary="Victoria - the Athenadria bootloader (UEFI), in Aegis"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 
 # One of Athenadria's own tools: it installs into /usr/local.
 options=(local)

@@ -3,7 +3,7 @@ version=1.0
 release=10
 summary="The Athenadria installer: one guided menu that installs Athenadria"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 
 # One of Athenadria's own tools: it installs into /usr/local.
 options=(local)

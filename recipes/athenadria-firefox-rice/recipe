@@ -3,7 +3,7 @@ version=1.0
 release=4
 summary="Firefox in gold and lapis: the chrome stylesheet and its profile seeder"
 homepage=https://athenadria.local
-license="All Rights Reserved"
+license="GPL-3.0 with attribution (see LICENSE)"
 options=(local)
 
 # Firefox has no system-wide userChrome.css - the stylesheet is only read from

@@ -1,11 +1,12 @@
 # Athenadria™ source
 
-Copyright (C) 2026 The Athenadria Project (Hmjm). **All Rights Reserved.**
-No licence is granted: nothing here may be used, run, copied, modified or
-redistributed without written permission - see `LICENSE`, which also lists
-the few third-party files that are not the project's.
-Athenadria™, Minerva™ and Leaena™ are marks of The Athenadria Project and may
-not be used without permission - see `TRADEMARK`.
+Copyright (C) 2026 The Athenadria Project (Hmjm). Originally created by The
+Athenadria Project.
+Most of the software is free under the GPL-3.0 with an attribution
+requirement; some of it (Leaena the character, the artwork, orrery3d) is not.
+See `LICENSE` and `NOTICE`. Athenadria™, Minerva™ and Leaena™ are marks of
+The Athenadria Project and may not be used without permission - see
+`TRADEMARK`.
 
 Athenadria is designed and built by Hmjm.
 

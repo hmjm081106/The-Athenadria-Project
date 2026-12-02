@@ -1,32 +1,19 @@
-                    Minerva - All Rights Reserved
+                  Minerva - GPL-3.0 with attribution
 
               Copyright (C) 2026 The Athenadria Project (Hmjm)
 
 
-Like the rest of this repository (see LICENSE at the root), Minerva is All
-Rights Reserved. No permission is granted to use, run, copy, modify,
-distribute, sublicense or create derivative works of the files in this
-directory or of minerva-entrypoint.py. All rights are reserved by The
-Athenadria Project.
+Minerva, the package manager, is free software under the GNU General Public
+License, version 3 (see COPYING at the root), with the additional terms in
+LICENSE at the root: keep every copyright notice, and keep the line
 
-Minerva is original work. It is not derived from any other package manager
-and does not link any GPL-licensed library, so nothing obliges it to be
-released, and it is not released.
+    Originally created by The Athenadria Project.
 
+in the legal notices and documentation of any copy or work based on it. The
+name Minerva, and the other marks, are not licensed - see TRADEMARK.
 
-A NOTE ON WHAT THIS DOES AND DOES NOT ACHIEVE
+This applies to the files in this directory and to minerva-entrypoint.py.
+Minerva is original work, derived from no other package manager.
 
-Minerva is Python. It has no compiled form, so on any system where it is
-installed its source sits in /usr/lib/minerva as 21 readable text files.
-This notice cannot make it unreadable and does not try to.
-
-What it does is withhold permission. Reading is not licensing - the same way
-a published book can be read but not reprinted. Being able to read it gives no
-right to run it, copy it, publish it, fork it or ship it in anything else.
-
-If secrecy rather than control is the goal, the only reliable form of that is
-not distributing it, which is a separate decision from this file.
-
-
-Minerva™ is a mark of The Athenadria Project. See TRADEMARK at the
-repository root.
+Until 2026-12-02 this notice said All Rights Reserved. The project chose to
+open Minerva on 2026-12-01.

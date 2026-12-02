@@ -1,75 +1,95 @@
-                     ATHENADRIA - ALL RIGHTS RESERVED
+                              ATHENADRIA - LICENSE
 
               Copyright (C) 2026 The Athenadria Project (Hmjm)
-                         All rights reserved.
 
 
-This repository and everything in it - source code, recipes, scripts, tools,
-configuration, documentation, artwork, sounds, the medallion, the rice, the
-themes, colour schemes, layouts and overall visual design, and the character
-Leaena - is the property of The Athenadria Project, except the third-party
-material listed under EXCEPTIONS below.
+Athenadria is made of three kinds of material. Each is treated differently.
+NOTICE lists every component and which kind it is.
+
+  1. OPEN    - free software under the GNU General Public License,
+               version 3, with the additional terms below.
+  2. OWNED   - the project's own creative work, not under the open licence.
+  3. THIRD-PARTY - belongs to others, under their own terms.
 
 
-A PERSONAL AND PRIVATE WORK
+1. OPEN SOFTWARE  (GPL-3.0 + attribution)
 
-Athenadria is a personal operating system, made by one person for that
-person's own use. It is not a public distribution, it is not offered to
-anyone, and it has never been published. Its design, rice, colours, artwork
-and choices reflect its owner's personal taste and are part of a private
-creative work.
+These are licensed under the GNU General Public License, version 3 (the full
+text is in COPYING):
 
-This repository is confidential. If you can see it without having been given
-access by The Athenadria Project, you have it without permission, and nothing
-in it may be used, kept or passed on. Being given access to look at it is
-permission to look and nothing more.
+  Minerva (the package manager)          minerva/, minerva-entrypoint.py
+  minerva3d                              recipes/athenadria-minerva3d
+  Athenadria3D                           recipes/athenadria3d
+  Sentinel, and the Leaena assistant     recipes/leaena (the code only;
+    code                                   see 2, "Leaena the character")
+  Aegis (language and compiler)          recipes/aegis
+  Victoria (bootloader)                  recipes/victoria
+  Vesta (init)                           recipes/vesta
+  ash (the Athenadria shell)             recipes/athenadria-shell
+  the installer                          recipes/athenadria-installer
+  the rice: configuration files and      rice/, recipes/athenadria-rice
+    the scripts that generate them         (not the artwork, see 2)
+  Julian date layer, holidays            recipes/athenadria-julian, -holidays
+  system tuning                          recipes/athenadria-tuning
+  QEMU and DOS launchers                 recipes/athenadria-qemu, -dos
+  Firefox rice                           recipes/athenadria-firefox-rice
+  Aegis Understanding (the IDE)          recipes/aegis-understanding
+  startup/shutdown sound scripts         recipes/athenadria-sounds (scripts)
 
+Additional terms, under section 7 of the GPL:
 
-LEAENA
+  (a) Attribution - section 7(b). Anyone who copies, modifies or distributes
+      this software, or a work based on it, must keep every copyright notice
+      in every file, and must keep the following line in the legal notices
+      that the software or the work displays, and in its documentation:
 
-Leaena is a personal and private character. Her name, appearance,
-personality, voice, story and every depiction of her belong to The Athenadria
-Project as private creative work, separately from any software she appears
-in. None of it may be reproduced, adapted, described in derivative works, or
-used as the model for a similar character.
+          Originally created by The Athenadria Project.
 
+  (b) Names - section 7(e). This licence gives no right to use the names
+      Athenadria, Minerva or Leaena, or the medallion. A modified version
+      must not be called by those names or suggest it comes from this
+      project. See TRADEMARK.
 
-NO PERMISSION IS GRANTED
-
-No licence of any kind is granted. Without prior written permission from The
-Athenadria Project, you may not, in whole or in part:
-
-  * use, run or install it;
-  * copy, reproduce or download it, except as the platform hosting it does
-    automatically for viewing;
-  * modify it, adapt it, translate it, or create derivative works of it;
-  * publish, distribute, sell, rent, lend or sublicense it;
-  * include it, or anything derived from it, in any other project,
-    product or service, commercial or not;
-  * use it as material to build, train or evaluate other software.
-
-Seeing this repository, or having a copy of any file from it, does not give
-you any of these rights. Permission exists only where The Athenadria Project
-has given it in writing, and only as far as that writing says.
-
-
-CREDIT
-
-You may not present any part of this work as your own or as anyone's but The
-Athenadria Project's, and you may not remove or alter this notice or any
-copyright notice in any file.
+Where a component began from other free software - for instance Athenadria3D
+from HackMatrix (MIT) - that software keeps its own notice, which stays in
+the component (see NOTICE and the component's doc folder).
 
 
-THE NAME AND THE MEDALLION
+2. OWNED WORK  (not under the open licence)
 
-Athenadria(TM), Minerva(TM), Leaena(TM) and the medallion are marks of The
-Athenadria Project. This file covers the work; TRADEMARK covers the names.
+The following belong to The Athenadria Project. No permission to use, copy,
+modify, publish or build on them is given except where written permission
+says so:
+
+  Leaena the character. Her name, appearance, 3D model, personality, voice,
+      story and every depiction of her. Leaena is Athenadria's mascot. Do not
+      use her in any project, product, artwork or writing without asking
+      first. (The software called Leaena is open, see 1; the character is
+      not.)
+
+  The artwork. The medallion, the wallpapers, and the project's own designs
+      and sounds - everything in rice/ and the recipes that is picture, sound
+      or design rather than configuration or code.
+
+  orrery3d  (recipes/athenadria-orrery3d). Closed. All rights reserved.
+  orrery (recipes/athenadria-orrery, the Python tracker). Not decided yet;
+      owned until the project says otherwise.
+
+  The two sound files in recipes/athenadria-sounds/src (startup and shutdown).
+
+  The marks. Athenadria, Minerva, Leaena and the medallion. See TRADEMARK.
+
+Seeing this repository, or holding a copy of any file in it, gives no right
+over owned work.
+
+Anything in this repository not named in 1 or 3 is, until stated otherwise,
+owned work: All Rights Reserved.
 
 
-EXCEPTIONS - MATERIAL THAT IS NOT THE PROJECT'S
+3. THIRD-PARTY MATERIAL  (not the project's)
 
-The following is in this repository but belongs to others. It stays under
-its owners' own terms, and nothing in this file claims it:
+This is in the repository but belongs to others. It stays under its owners'
+terms, and nothing in this file claims it:
 
   recipes/linux-firmware-amd/*.tar.xz
   recipes/linux-firmware-intel-9260/*.tar.xz
@@ -82,22 +102,27 @@ its owners' own terms, and nothing in this file claims it:
   recipes/athenadria-rice/src/AthenadriaGold/
   recipes/athenadria-rice/src/AthenadriaLapis/
       Recoloured from each application's own icon artwork, which remains its
-      owners'. The recolouring itself and the scripts that perform it are
-      the project's.
+      owners'. The recolouring scripts are the project's (open, see 1); the
+      underlying art is not.
 
   recipes/alpaca-snapshot-icon-sizes/*.tar.xz
       Alpaca's application icons, under Alpaca's licence.
 
+  Athenadria3D's temple model is CC-BY-4.0 and HackMatrix is MIT; both keep
+  their notices (see NOTICE).
+
 The software that the recipes download and build - Linux, the GNU tools,
 Mesa, and the rest - is not in this repository and remains under its own
 licences. A recipe here is the project's work; the software it builds is not.
+The GPL and LGPL parts of a built system are provided with their source.
 
 
 NO WARRANTY
 
-Everything here is provided as is, without warranty of any kind. The
-Athenadria Project is not liable for any damage arising from it.
+Everything here is provided as is, without warranty of any kind, as the GPL
+says. The Athenadria Project is not liable for any damage arising from it.
 
 
-This notice replaces, from 2026-11-11, the GNU General Public License notice
-this repository previously carried.
+History: until 2026-11-11 this repository was under the GPL-3.0; from then to
+2026-12-02 it was All Rights Reserved. This file replaces both. Copyright
+stays with The Athenadria Project; opening the software does not transfer it.
