@@ -35,9 +35,6 @@ for Intel, AMD and NVIDIA hardware. `athenadria-installer` 1.0-10 and
   12.2.0, its repo recipe says 11.2.0). Reconcile each, then commit.
   **Do NOT run `tools/sync-recipe-store.sh`**: it copies repo to store and
   would revert real bumps.
-- **OPEN** `builder` (uid 1000, in `wheel`, no home, no processes, owns no
-  files, referenced nowhere) is a leftover build account; the project decided
-  2026-12-02 to remove it: `sudo userdel builder`.
 - **OPEN** `minerva verify`: `lvm2` reports `/etc/lvm/lvmlocal.conf` modified
   (probably a deliberate local edit - confirm); 313 packages have no
   provenance because they were built before provenance existed; 7 packages
@@ -49,6 +46,9 @@ for Intel, AMD and NVIDIA hardware. `athenadria-installer` 1.0-10 and
   models first. The project chose on 2026-12-02 to commit them anyway.
 
 ### Closed since the older register
+
+- The leftover `builder` account (uid 1000, in `wheel`, no home) was removed
+  2026-12-02; `wheel` now holds only `athenadriauser`.
 
 - SSH accepted passwords through keyboard-interactive although
   `PasswordAuthentication` was off. Fixed 2026-12-02 (`KbdInteractiveAuthentication
