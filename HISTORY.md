@@ -405,3 +405,26 @@ The things that made it survivable were not the clever parts. They were
 Minerva refusing to install anything that would break a soname, a plain-text
 database that could be repaired by hand, recipes that explain themselves, and
 the habit of distrusting a failing check before distrusting the system.
+
+
+## 2026-11-11 to 2026-12-02: its own boot, its own licence
+
+- **2026-11-11** The whole project went All Rights Reserved (no licence of any
+  kind); ash got its own line editor so it links only libc.
+- **2026-11-20** GRUB and systemd were gone: **Victoria** boots **Vesta**.
+  `make-iso.aeg` built an install medium that boots from USB and CD in QEMU
+  to the installer.
+- **2026-11-23 to 2026-11-25** Decision: Athenadria stays a Linux distribution.
+  It keeps its own kernel build, Victoria, Vesta, Aegis (the main language),
+  the IDE and ash; the filesystem and own-coreutils experiments were deleted.
+- **2026-11-27** Athenadria3D: the 3D desktop in an Egyptian temple, as an
+  on-demand package beside i3 (version 0.9-4 by 2026-11-29). Leaena began as
+  a 3D character, built with scripts.
+- **2026-12-01** Licensing was settled: Minerva, minerva3d, Athenadria3D,
+  Sentinel, the Leaena assistant code, Aegis, Victoria, Vesta, ash, the
+  installer and the rice configs are open under GPL-3.0 with the line
+  "Originally created by The Athenadria Project."; Leaena the character (the
+  mascot), the artwork, the marks and orrery3d stay the project's own.
+- **2026-12-02** The licence was applied (`LICENSE`, `COPYING`, `NOTICE`,
+  `TRADEMARK` v4); the defect register was rewritten to what was verified that
+  day; the health checks, Athenadria3D and installer scans passed.
