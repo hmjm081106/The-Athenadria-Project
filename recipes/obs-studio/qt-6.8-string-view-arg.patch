@@ -1,0 +1,12 @@
+diff -ru a/frontend/plugin-manager/InstalledPluginRow.cpp b/frontend/plugin-manager/InstalledPluginRow.cpp
+--- a/frontend/plugin-manager/InstalledPluginRow.cpp	2026-12-06 09:22:56.943725384 -0600
++++ b/frontend/plugin-manager/InstalledPluginRow.cpp	2026-12-06 09:22:56.947295925 -0600
+@@ -108,7 +108,7 @@
+ 			//warningIcon->setPixmap(getWarningIcon().pixmap(16, 16));
+ 
+ 			auto legacyInfo =
+-				new QLabel{QTStr("PluginManager.Status.Legacy.Description").arg(kLegacyPluginInfoLink),
++				new QLabel{QTStr("PluginManager.Status.Legacy.Description").arg(QString::fromUtf8(kLegacyPluginInfoLink.data(), kLegacyPluginInfoLink.size())),
+ 					   moduleText};
+ 			legacyInfo->setTextInteractionFlags(Qt::LinksAccessibleByMouse);
+ 			legacyInfo->setOpenExternalLinks(true);

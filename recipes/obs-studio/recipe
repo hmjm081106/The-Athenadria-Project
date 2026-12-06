@@ -1,0 +1,126 @@
+name=obs-studio
+version=33.0.3
+release=2
+summary="OBS Studio - screen recording and live streaming"
+homepage=https://obsproject.com/
+license="GPL-2.0-or-later"
+watch=github:obsproject/obs-studio
+
+needs_build=(ffmpeg x264 pipewire speexdsp pciutils pulseaudio curl qtsvg)
+
+_jansson=2.15.1
+_mbedtls=3.6.8
+_libva=2.24.1
+_simde=0.8.2
+_json=3.12.0
+_uthash=2.4.0
+
+sources=(
+    https://github.com/obsproject/obs-studio/releases/download/${version}/OBS-Studio-${version}-Sources.tar.gz
+    https://github.com/akheron/jansson/releases/download/v${_jansson}/jansson-${_jansson}.tar.gz
+    https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-${_mbedtls}/mbedtls-${_mbedtls}.tar.bz2
+    https://github.com/intel/libva/releases/download/${_libva}/libva-${_libva}.tar.bz2
+    https://github.com/simd-everywhere/simde/archive/refs/tags/v${_simde}.tar.gz
+    https://github.com/nlohmann/json/releases/download/v${_json}/json.tar.xz
+    https://github.com/troydhanson/uthash/archive/refs/tags/v${_uthash}.tar.gz
+    qt-6.8-string-view-arg.patch
+)
+sha256=(
+    784879e4ce0c5cc69a34bb6ae0ed7f0a7c5fad59950ba04c3b43614f1df41a0c
+    0c7114dc0b2d22a670724a1f95922029d7077c19dbf79a584cb8084d2f267f2f
+    bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+    eec6050b52876f229bd35e9df17cd31a06785e18e6f7990c445b584628483d67
+    ed2a3268658f2f2a9b5367628a85ccd4cf9516460ed8604eed369653d49b25fb
+    42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+    387ba027946d7c64e9aa19cc53b2edcd714f8f9dca9fa8e3aaef17e0e8e3d736
+    1c766f98e72aa2b5a3035b2cbaa286daa16c087827c9355878b3f464f8f343ec
+)
+
+# PRIVATE COPIES. OBS needs six things nothing else here uses: jansson,
+# mbedtls 3.x (RTMPS), libva (obs-ffmpeg requires it on Linux even with no VA
+# driver), and three header-only libraries (simde, nlohmann-json, uthash).
+# They are built STATIC into a scratch prefix and linked in, so the package
+# ships no extra shared libraries. libva dlopens VA drivers at runtime; mesa
+# here is built without gallium-va on purpose, so encoding is x264 (CPU).
+#
+# WHAT IS OFF AND WHY
+#   WAYLAND            Qt 6.8.4 here has no QtWayland, so the frontend's
+#                      QNativeInterface::QWaylandApplication does not exist.
+#                      The desktop is i3/X11; capture is xshm/xcomposite.
+#   BROWSER(_PANELS)   needs CEF, not packaged.
+#   WEBSOCKET          websocketpp 0.8.2 still uses asio::io_service, which
+#                      asio 1.38 removed.
+#   WEBRTC, NEW_MPEGTS_OUTPUT   libdatachannel / srt / librist not packaged.
+#   SCRIPTING          luajit + swig not packaged.
+#   NVENC/NVAFX/NVVFX, AJA, DECKLINK, QSV11, VLC, RNNOISE, JACK, SNDIO, OSS,
+#   LIBFDK             hardware or libraries this system does not have.
+#   SERVICE/COMPAT_UPDATES, WHATSNEW   no phoning home; updates come from here.
+#
+# PATCH: qt-6.8-string-view-arg.patch - OBS 33 passes a std::string_view to
+# QString::arg, an overload added in Qt 6.9.
+# OBS_VERSION_OVERRIDE: a tarball has no git, so without it obs says 0.0.1.
+#
+# NO LTO (HAS_INTERPROCEDURAL_OPTIMIZATION=OFF) - LOAD-BEARING. Qt here is
+# built with reduce_relocations, so an app must reach Qt's data through the
+# GOT. OBS compiles -fPIC, but its Release LTO re-codegens the executable at
+# link time as PIE and emits 86 copy relocations of Qt globals, among them
+# QCoreApplication::self. Qt then writes its own copy and OBS reads the other:
+# obs segfaulted inside the QApplication constructor (screenAdded, at 0x8)
+# under xcb AND offscreen. Without LTO: 1 copy relocation, and it runs.
+# Check: readelf -r /usr/bin/obs | grep -c R_X86_64_COPY  (should be ~1).
+
+build() {
+    local P="$PWD/prefix"
+    export PKG_CONFIG_PATH="$P/lib/pkgconfig:$P/lib64/pkgconfig"
+
+    cmake -S jansson-${_jansson} -B b-jansson -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DJANSSON_BUILD_DOCS=OFF -DJANSSON_EXAMPLES=OFF -DJANSSON_WITHOUT_TESTS=ON \
+        -DJANSSON_BUILD_SHARED_LIBS=OFF
+    ninja -C b-jansson install
+
+    cmake -S mbedtls-${_mbedtls} -B b-mbedtls -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$P" -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
+        -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+    ninja -C b-mbedtls install
+
+    meson setup b-libva libva-${_libva} --prefix="$P" --libdir=lib \
+        --default-library=static -Dwith_x11=yes -Dwith_glx=no -Dwith_wayland=yes \
+        -Ddriverdir=/usr/lib/dri
+    ninja -C b-libva install
+
+    cmake -S json -B b-json -G Ninja -DCMAKE_INSTALL_PREFIX="$P" -DJSON_BuildTests=OFF
+    ninja -C b-json install
+
+    install -d "$P/include"
+    cp -r simde-${_simde}/simde "$P/include/"
+    cp uthash-${_uthash}/src/*.h "$P/include/"
+
+    local S=obs-studio-${version}-sources
+    patch -d $S -p1 < qt-6.8-string-view-arg.patch
+
+    cmake -S $S -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_PREFIX_PATH="$P;$P/lib64/cmake" \
+        -DCMAKE_INCLUDE_PATH="$P/include" \
+        -DOBS_VERSION_OVERRIDE=${version} \
+        -DHAS_INTERPROCEDURAL_OPTIMIZATION=OFF \
+        -DENABLE_WAYLAND=OFF \
+        -DENABLE_BROWSER=OFF -DENABLE_BROWSER_PANELS=OFF \
+        -DENABLE_WEBSOCKET=OFF -DENABLE_WEBRTC=OFF -DENABLE_NEW_MPEGTS_OUTPUT=OFF \
+        -DENABLE_SCRIPTING=OFF \
+        -DENABLE_NVENC=OFF -DENABLE_NVAFX=OFF -DENABLE_NVVFX=OFF \
+        -DENABLE_AJA=OFF -DENABLE_DECKLINK=OFF -DENABLE_QSV11=OFF -DENABLE_VLC=OFF \
+        -DENABLE_RNNOISE=OFF -DENABLE_JACK=OFF -DENABLE_SNDIO=OFF -DENABLE_OSS=OFF \
+        -DENABLE_LIBFDK=OFF -DENABLE_SYPHON=OFF \
+        -DENABLE_SERVICE_UPDATES=OFF -DENABLE_COMPAT_UPDATES=OFF -DENABLE_WHATSNEW=OFF
+    ninja -C build -j$(nproc)
+}
+
+stage() {
+    # headers + .pc stay: libobs ships shared, and they are how a plugin builds
+    DESTDIR="$STAGE" ninja -C build install
+}
