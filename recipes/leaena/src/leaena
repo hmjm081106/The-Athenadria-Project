@@ -80,7 +80,7 @@ WAV    = "/tmp/leaena-speech.wav"
 # Her name is written "Leaena" but spoken "Leayna" (the locked pronunciation).
 PRONUNCIATION = {"Leaena": "Leayna"}
 
-GREETING = "Greetings, master. Your system is in order."
+GREETING = "Greetings, Father. Your system is in order."
 
 # She writes her pid here so an i3 keybinding can summon her (SIGUSR1) back into
 # view after "leave me". Lives in the runtime dir; cleared at logout.
@@ -274,7 +274,7 @@ class Leaena(Gtk.Window):
     def _summon_greet(self):
         news = (" While you were away, I " + " I ".join(self._news)) if self._news else ""
         self._news = []
-        self.say("appear", "Yes, master." + news + " How can I be of service?",
+        self.say("appear", "Yes, Father." + news + " How can I be of service?",
                  rest="idle")
         return False                         # one-shot
 
@@ -399,7 +399,7 @@ class Leaena(Gtk.Window):
               or phrase("go away", "leave me")):
             # She withdraws her face but keeps watch -- a sentinel does not quit.
             self._withdraw = True
-            self.say("stop", "As you wish, master.", rest="stop")
+            self.say("stop", "As you wish, Father.", rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
@@ -517,7 +517,7 @@ class Leaena(Gtk.Window):
                 parts.append(f"Disk nearly full, {pct} percent.")
             else:
                 parts.append(f"Disk {pct} percent.")
-        lead = "Master, there is a problem. " if alarmed else ""
+        lead = "Father, there is a problem. " if alarmed else ""
         return lead + " ".join(parts), alarmed
 
     # --- Sentinel: impact / compatibility read (understand before repair) ---
@@ -616,7 +616,7 @@ class Leaena(Gtk.Window):
             return "thinking", f"{name} is not measured yet, so its links are unknown."
         if d["missing"]:
             libs = ", ".join(d["missing"][:3])
-            return "alert", (f"Master, {name} needs libraries nothing provides: "
+            return "alert", (f"Father, {name} needs libraries nothing provides: "
                              f"{libs}. That is a defect.")
         pkgs = d["packages"]
         if not pkgs:
@@ -1020,7 +1020,7 @@ class Leaena(Gtk.Window):
         if repairs:
             self._scanning = True          # mending; hold other work a moment
             if not self._hidden:
-                self.say("alert", "Master, there is a problem.", rest="idle")
+                self.say("alert", "Father, there is a problem.", rest="idle")
             threading.Thread(target=self._autofix_worker, args=(repairs, data),
                              daemon=True).start()
         elif updates:
@@ -1120,7 +1120,7 @@ class Leaena(Gtk.Window):
         if failed_updates:
             what = ", ".join(failed_updates)
             key = f"{key}|update:{what}"
-            alert = ((alert + " ") if alert else "Master, ") + (
+            alert = ((alert + " ") if alert else "Father, ") + (
                 f"update failed for {what}, unchanged. I will not retry today.")
         if alert and key != self._last_alarm:
             self._last_alarm = key         # a new problem -> say it once
@@ -1172,7 +1172,7 @@ class Leaena(Gtk.Window):
         if not problems:
             return "clear", None
         return ("|".join(sorted(problems)),
-                "Master, there is a problem. " + "; ".join(problems) + ".")
+                "Father, there is a problem. " + "; ".join(problems) + ".")
 
     def _greet_once(self):
         self.set_pose("greet")
