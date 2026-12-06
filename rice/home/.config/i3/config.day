@@ -44,10 +44,11 @@ smart_gaps on
 for_window [class="^Minecraft"] floating enable, resize set 854 480, move position center
 
 # Leaena: Athenadria's Sentinel face. Pin her to the bottom-right corner --
-# borderless, sticky (she follows across workspaces). On 1920x1080 her 240x400
-# window sits ~20px off the right edge and ~50px above the bottom (clear of the
-# polybar). Without this rule i3 drops her mid-screen; keep it here.
-for_window [class="Leaena"] floating enable, border none, sticky enable, move position 1660 px 630 px
+# borderless, sticky (she follows across workspaces). leaena-place.sh works
+# the corner out from the real screen (1660,630 on 1920x1080; a fixed spot
+# falls off a smaller screen and i3 drops her mid-screen). This is in BOTH
+# config.day and config.night: the day/night switch copies one over config.
+for_window [class="Leaena"] floating enable, border none, sticky enable, exec --no-startup-id ~/.config/i3/scripts/leaena-place.sh
 
 # Keybindings cheat sheet: a pinned Conky widget (bottom-left), autostarted
 # below alongside the system-stats widget and also toggleable on demand via

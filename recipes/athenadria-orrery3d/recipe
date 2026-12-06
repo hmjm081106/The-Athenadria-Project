@@ -1,6 +1,6 @@
 name=athenadria-orrery3d
 version=0.1
-release=3
+release=4
 summary="The solar system in 3D, from Athenadria's own ephemeris"
 homepage=https://athenadria.local
 license="All Rights Reserved"

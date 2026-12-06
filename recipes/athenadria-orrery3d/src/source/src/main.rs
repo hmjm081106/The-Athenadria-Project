@@ -597,7 +597,7 @@ fn hud(
 ) {
     if let Ok(mut t) = time_q.single_mut() {
         let clock = if sim.live {
-            "live".to_string()
+            "live - real time".to_string()
         } else if sim.paused {
             "paused".to_string()
         } else {
@@ -612,7 +612,9 @@ fn hud(
             let unit = unit.trim_end_matches('0').trim_end_matches('.').to_string();
             if sim.rate < 0.0 { format!("-{unit}") } else { unit }
         };
-        *t = Text::new(format!("JD {:.4}    {}", sim.jd, clock));
+        // Six decimals of a day is a tenth of a second: in live mode the
+        // clock visibly runs (four decimals changed once every 8.6 s).
+        *t = Text::new(format!("JD {:.6}    {}", sim.jd, clock));
     }
 
     if let Ok(mut t) = body_q.single_mut() {
@@ -630,31 +632,27 @@ fn hud(
                         let v = (kepler::GM_SUN_KM3_S2
                             * (2.0 / (st.r * kepler::AU_KM) - 1.0 / (st.a * kepler::AU_KM)))
                             .sqrt();
-                        let day = if spin_h.abs() >= 48.0 {
-                            format!("{:.2} days{}", spin_h.abs() / 24.0,
-                                    if spin_h < 0.0 { ", retrograde" } else { "" })
-                        } else {
-                            format!("{:.2} h{}", spin_h.abs(),
-                                    if spin_h < 0.0 { ", retrograde" } else { "" })
-                        };
-                        let yr = if per > 365.25 * 1.5 {
-                            format!("{:.1} days  ({:.1} of ours)", per, per / 365.256363004)
-                        } else {
-                            format!("{:.1} days", per)
-                        };
+                        // Every span in days, hours, minutes and seconds, the
+                        // same way for every planet.
+                        let back = if spin_h < 0.0 { "  retrograde" } else { "" };
+                        let turn = format!("{}{}", kepler::dhms(spin_h / 24.0), back);
+                        let day = kepler::dhms(kepler::solar_day_days(i, per));
+                        let yr = format!("{}  ({:.2} of ours)",
+                                         kepler::dhms(per), per / 365.256363004);
                         format!(
                             "{}\n\
                              \n  {:.4} AU from the Sun\
                              \n  {:.1} km across\
                              \n  moving {:.2} km/s\
                              \n\
-                             \n  year   {}\
-                             \n  day    {}\
-                             \n  tilt   {:.1} deg\
+                             \n  year      {}\
+                             \n  day       {}  (sunrise to sunrise)\
+                             \n  one turn  {}\
+                             \n  tilt      {:.1} deg\
                              \n  a {:.4}   e {:.4}\
                              {}",
                             b.name, st.r, b.radius_km * 2.0,
-                            v, yr, day, tilt, st.a, st.e, moon_lines(i, sim.jd)
+                            v, yr, day, turn, tilt, st.a, st.e, moon_lines(i, sim.jd)
                         )
                     }
                 }

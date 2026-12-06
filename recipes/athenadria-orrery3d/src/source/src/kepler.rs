@@ -149,10 +149,16 @@ pub fn orbit_path(b: &Elements, jd_tt: f64, steps: usize) -> Vec<[f64; 3]> {
         .collect()
 }
 
-/// Kepler's third law, in days.
-pub fn period_days(b: &Elements, jd_tt: f64) -> f64 {
-    let a = b.a.0 + b.a.1 * centuries_since_j2000(jd_tt);
-    365.256363004 * a.powf(1.5)
+/// The sidereal year in days: one full circuit against the stars.
+///
+/// From the mean motion - how fast the mean longitude L advances, the same
+/// rate that moves the planet in heliocentric() - not from Kepler's third
+/// law on `a`. The third law with Earth's constant ignores each planet's own
+/// mass and the drift of the fitted `a`, and comes out minutes wrong (Earth
+/// 365 d 6 h 12 min 25 s); the mean motion gives 365 d 6 h 9 min 10 s.
+/// jd_tt is kept for the callers: the fitted rate is constant in time.
+pub fn period_days(b: &Elements, _jd_tt: f64) -> f64 {
+    36525.0 * 360.0 / b.l.1
 }
 
 
@@ -166,24 +172,64 @@ pub fn period_days(b: &Elements, jd_tt: f64) -> f64 {
 ///
 /// Tilt is measured against the body's orbital plane. Values from the IAU
 /// working group on cartographic coordinates.
+///
+/// The HUD shows these to the second, so they are the best measured values,
+/// not rounded ones. The rocky planets are known far better than a second;
+/// the giants have no surface to time, so theirs come from radio bursts,
+/// aurorae or ring waves and are uncertain by seconds (Jupiter) to minutes
+/// (Saturn, Neptune).
 pub const SPIN: [(f64, f64); 9] = [
-    (1407.6,    0.034),   // Mercury - 59 Earth days, nearly upright
-    (-5832.5,   177.36),  // Venus - retrograde, and the slowest in the system
-    (23.9345,   23.44),   // Earth
-    (24.6229,   25.19),   // Mars - a day remarkably like ours
-    (9.9250,    3.13),    // Jupiter - under 10 hours, and it bulges visibly for it
-    (10.656,    26.73),   // Saturn
-    (-17.24,    97.77),   // Uranus - on its side, and retrograde with it
-    (16.11,     28.32),   // Neptune
-    (-153.2928, 122.53),  // Pluto - tidally locked to Charon
+    (1407.5088,   0.034),   // Mercury - 58.6462 d, nearly upright
+    (-5832.5424,  177.36),  // Venus - 243.0226 d retrograde (Margot 2021), the slowest in the system
+    (23.9344696,  23.44),   // Earth - 23 h 56 min 4.09 s, one turn against the stars
+    (24.6229622,  25.19),   // Mars - 24 h 37 min 22.66 s, a day remarkably like ours
+    (9.9249167,   3.13),    // Jupiter - System III, 9 h 55 min 29.7 s; it bulges visibly for it
+    (10.5606,     26.73),   // Saturn - 10 h 33 min 38 s, from its ring waves (Mankovich 2019)
+    (-17.247864,  97.77),   // Uranus - 17 h 14 min 52 s (Hubble aurorae, 2025), on its side and retrograde
+    (16.11,       28.32),   // Neptune - 16 h 6 min 36 s (Voyager radio)
+    (-153.29352,  122.53),  // Pluto - 6.38723 d, tidally locked to Charon
 ];
 
 /// Rotation angle about the body's own axis, in radians, at a given moment.
 /// Zero at J2000; the absolute phase is not meaningful here, the RATE is.
 pub fn spin_angle(i: usize, jd_tt: f64) -> f64 {
     let (period_h, _) = SPIN[i];
-    let days = jd_tt - J2000;
-    (days * 24.0 / period_h) * std::f64::consts::TAU
+    // Whole turns are taken off HERE, in f64. The caller hands this to the
+    // GPU as an f32, and the raw angle since J2000 is huge (Jupiter: about
+    // 150 000 rad), where an f32 can only step by about 1 degree - more than
+    // Jupiter turns in a real minute, so in live mode the planets sat frozen
+    // and then jumped. A fraction of one turn keeps every step visible.
+    let turns = (jd_tt - J2000) * 24.0 / period_h;
+    turns.rem_euclid(1.0) * std::f64::consts::TAU
+}
+
+/// The solar day in Earth days: sunrise to sunrise, as someone standing on
+/// the planet would count it. It is not the time for one turn (SPIN): while
+/// the planet turns it also moves along its orbit, so the Sun drifts across
+/// its sky. 1/solar = 1/turn - 1/year, with a retrograde turn negative.
+/// Earth: 23 h 56 min 4 s per turn, 24 h sunrise to sunrise. Mercury: 58.6
+/// days per turn, but 176 days from one sunrise to the next.
+pub fn solar_day_days(i: usize, year_days: f64) -> f64 {
+    let turn_days = SPIN[i].0 / 24.0;
+    1.0 / (1.0 / turn_days - 1.0 / year_days).abs()
+}
+
+/// A span of time as days, hours, minutes and seconds: "365 d 6 h 9 min 10 s".
+/// Under two days it is counted in hours, the way a day is spoken of:
+/// "24 h 0 min 0 s" for Earth, "24 h 39 min 35 s" for Mars.
+pub fn dhms(days: f64) -> String {
+    let total = (days.abs() * 86400.0).round() as u64;
+    let (mut d, mut rest) = (total / 86400, total % 86400);
+    if d < 2 {
+        rest += d * 86400;
+        d = 0;
+    }
+    let (h, m, s) = (rest / 3600, rest % 3600 / 60, rest % 60);
+    if d > 0 {
+        format!("{d} d {h} h {m} min {s} s")
+    } else {
+        format!("{h} h {m} min {s} s")
+    }
 }
 
 pub fn axial_tilt_rad(i: usize) -> f64 {
