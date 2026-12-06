@@ -166,13 +166,86 @@ def _systemctl(args):
     return p.stdout
 
 
-def services(root="/"):
-    """The service domain: systemd units that have failed (read-only).
+VESTA_CONF = "/etc/vesta/vesta.conf"
+VESTA_LOG = "/var/log/vesta/vesta.log"
+VESTA_BOOT = "is keeping the hearth"     # vesta's first line on every boot
+# vesta restarts a `start` service after 2 s, doubling each time it ended
+# within 5 s of starting (cap 60 s). 16 s therefore means it has died at once
+# four times running: a crash loop, not a logout or one bad moment.
+VESTA_LOOP_SECONDS = 16
 
-    Returns {failed:[unit names], user_failed:[unit names], error}. The user
-    manager may be unreachable in a desktop started outside a login session;
-    that is reported as `user_error`, not crashed, and never invented.
+
+def _vesta_init():
+    """True when PID 1 is vesta, Athenadria's own init."""
+    try:
+        with open("/proc/1/comm") as f:
+            return f.read().strip() == "vesta"
+    except OSError:
+        return False
+
+
+def _vesta_services(conf=VESTA_CONF, log=VESTA_LOG):
+    """The service domain read from vesta: its config and its log.
+
+    vesta has no status command; what it knows it writes to its log. This
+    boot is everything after the last "keeping the hearth" line. Failed = a
+    `once` job that ended non-zero, or a `start` service whose latest restart
+    is at the crash-loop backoff. A single restart (the desktop after a
+    logout) is not a failure. Same shape as the systemd reading; vesta has no
+    user manager, so user_failed stays empty with no user_error.
     """
+    result = {"failed": [], "user_failed": [], "error": None,
+              "init": "vesta", "restarts": {}}
+    kinds = {}
+    try:
+        with open(conf) as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] in ("once", "start", "every"):
+                    kinds[parts[1]] = parts[0]
+    except OSError as exc:
+        result["error"] = f"cannot read {conf}: {exc.strerror}"
+        return result
+    try:
+        with open(log, errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError as exc:
+        result["error"] = f"cannot read {log}: {exc.strerror}"
+        return result
+    start = 0
+    for i, line in enumerate(lines):
+        if VESTA_BOOT in line:
+            start = i
+    looping = {}
+    for line in lines[start:]:
+        msg = line.removeprefix("vesta: ")
+        name, _, rest = msg.partition(" ")
+        if rest.startswith("ended with wait status") and kinds.get(name) == "once":
+            if name not in result["failed"]:
+                result["failed"].append(name)
+        elif rest.startswith("ended (wait status") and "starting it again in" in rest:
+            result["restarts"][name] = result["restarts"].get(name, 0) + 1
+            try:
+                secs = int(rest.rsplit("again in ", 1)[1].split()[0])
+            except (IndexError, ValueError):
+                continue
+            looping[name] = secs >= VESTA_LOOP_SECONDS
+    result["failed"] += sorted(n for n, bad in looping.items()
+                               if bad and n not in result["failed"])
+    return result
+
+
+def services(root="/"):
+    """The service domain: services that have failed (read-only).
+
+    Returns {failed:[names], user_failed:[names], error}. On vesta (this
+    box's init) that comes from vesta's config and log; otherwise from
+    systemd. The systemd user manager may be unreachable in a desktop started
+    outside a login session; that is reported as `user_error`, not crashed,
+    and never invented.
+    """
+    if _vesta_init():
+        return _vesta_services()
     result = {"failed": [], "user_failed": [], "error": None}
     out = _systemctl(["--failed", "--plain", "--no-legend", "--no-pager"])
     if out is None:

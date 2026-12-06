@@ -376,15 +376,39 @@ check("storage fails honest on an unreadable path",
       f"got {_store}")
 
 # systemd unaskable (no bus, no binary) -> error set, lists stay empty, no raise.
-_orig_sysctl = sentinel._systemctl
+_orig_sysctl, _orig_vesta = sentinel._systemctl, sentinel._vesta_init
 sentinel._systemctl = lambda args: None
+sentinel._vesta_init = lambda: False
 try:
     _sv = sentinel.services()
 finally:
-    sentinel._systemctl = _orig_sysctl
+    sentinel._systemctl, sentinel._vesta_init = _orig_sysctl, _orig_vesta
 check("services fails honest when systemd cannot be queried",
       _sv["error"] and _sv["failed"] == [] and _sv["user_failed"] == [],
       f"got {_sv}")
+
+# vesta: only THIS boot counts; a failed `once` job and a crash-looping
+# `start` service are failures, a single restart (a logout) is not.
+_vd = tempfile.mkdtemp()
+with open(os.path.join(_vd, "conf"), "w") as f:
+    f.write("once sysctl sysctl --system\nstart desktop x\nstart wifi w\n"
+            "start dbus d\n")
+with open(os.path.join(_vd, "log"), "w") as f:
+    f.write("vesta: Vesta 0.3, Athenadria's init, is keeping the hearth\n"
+            "vesta: dbus ended (wait status 256); starting it again in 32 s\n"
+            "vesta: Vesta 0.3, Athenadria's init, is keeping the hearth\n"
+            "vesta: sysctl ended with wait status 256\n"
+            "vesta: desktop ended (wait status 256); starting it again in 2 s\n"
+            "vesta: wifi ended (wait status 65280); starting it again in 2 s\n"
+            "vesta: wifi ended (wait status 65280); starting it again in 16 s\n")
+_sv = sentinel._vesta_services(os.path.join(_vd, "conf"), os.path.join(_vd, "log"))
+check("vesta: failed once-job and crash loop reported, logout and old boot not",
+      _sv["error"] is None and _sv["failed"] == ["sysctl", "wifi"]
+      and _sv["restarts"] == {"desktop": 1, "wifi": 2},
+      f"got {_sv}")
+_sv = sentinel._vesta_services(os.path.join(_vd, "conf"), "/no/such/vesta.log")
+check("vesta: unreadable log fails honest",
+      _sv["error"] and _sv["failed"] == [], f"got {_sv}")
 
 # A failed update read must not hide a good integrity read. With an empty db
 # (fast, hermetic) and outdated() raising, packages() still returns cleanly and
