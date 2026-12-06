@@ -1,6 +1,6 @@
 name=nvidia-driver
 version=595.99.02
-release=1
+release=2
 summary="NVIDIA 595.99.02 user-space (OpenGL, Vulkan, EGL, CUDA, NVENC/NVDEC, Xorg driver, nvidia-smi) for the open kernel modules of the same version"
 homepage=https://www.nvidia.com/en-us/drivers/unix/
 license="NVIDIA Software License (proprietary; redistributable unmodified)"
@@ -29,4 +29,10 @@ stage() {
     python3 "$_src/stage.py" NVIDIA "$STAGE"
     install -Dm755 "$_src/nvidia-sleep-hook" "$STAGE/etc/vesta/sleep.d/nvidia"
     install -Dm644 "$_src/nvidia.conf" "$STAGE/usr/lib/modprobe.d/nvidia.conf"
+    # GSP firmware: the open kernel modules will not start the card without
+    # it. Upstream linux-firmware has no copy for this driver version (the old
+    # adopted firmware package did), so it travels with the driver it matches.
+    for f in NVIDIA/firmware/gsp_*.bin; do
+        install -Dm644 "$f" "$STAGE/usr/lib/firmware/nvidia/$version/$(basename "$f")"
+    done
 }

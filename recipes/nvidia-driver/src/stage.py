@@ -12,7 +12,7 @@ is left out on purpose:
       libraries belong to the system (libglvnd, ocl-icd). NVIDIA's copies
       over them is how a GLX application crashed here once.
   KERNEL_MODULE_SRC, DKMS_CONF        the kernel side is nvidia-src's (open)
-  FIRMWARE                            linux-firmware has nvidia/<version>/
+  FIRMWARE                            staged by the recipe itself (gsp_*.bin)
   SYSTEMD_*                           no systemd: the Vesta sleep hook instead
   INSTALLER_*, INTERNAL_UTILITY_*, UTILITY_BIN_SYMLINK, SANDBOXUTILS_*
                                       nvidia-installer and its helpers
