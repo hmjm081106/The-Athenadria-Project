@@ -1,6 +1,6 @@
 name=orcaslicer
 version=2.5.3
-release=1
+release=2
 summary="OrcaSlicer - 3D printing slicer"
 homepage=https://orcaslicer.com/
 license="AGPL-3.0-only"
@@ -81,6 +81,11 @@ stage() {
     # the install rule looks for ffmpeg in build/src, Multi-Config puts it in Release/
     cp -a $S/build/src/Release/lib{av,sw}*.so* $S/build/src/
     DESTDIR="$STAGE" cmake --install $S/build --config Release
+    # a second rule also drops the ffmpeg libs (and .so dev links) at the
+    # prefix root; the app uses the bin/ copies. stb_dxt is a header-only dep
+    # that installs its header and cmake export; nothing here builds against it.
+    rm -f "$O"/lib{av,sw}*.so*
+    rm -rf "$O/include" "$O/lib/cmake"
 
     cp -a $S/deps/build/OrcaSlicer_dep/usr/local/libpython "$O/libpython"
     # deps/python3 links every libpython .so with -rpath to its build-tree
