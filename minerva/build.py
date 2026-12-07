@@ -9,6 +9,8 @@ unpacked, and a build never writes to the live system: stage() installs into a
 staging directory which becomes the package root.
 """
 
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -130,10 +132,53 @@ def _report_patches(patchlog, say):
                 f"so this patch can probably be removed")
 
 
+def _lock_tag(workroot, tag):
+    """Take the exclusive build lock for `tag`, or refuse if it is held.
+
+    The workdir is wiped at the start of every build, so a second build of the
+    same tag destroys the first one mid-compile (orcaslicer 2.5.3-2: Leaena's
+    blessed update started while a manual build was running). The lock is a
+    flock on <workroot>/<tag>.lock; the kernel drops it when the holder exits,
+    however it exits, so a crashed build never leaves a stale lock behind.
+    The file itself is left in place - unlinking it would race a new locker.
+    Returns the open fd; closing it releases the lock.
+    """
+    os.makedirs(workroot, exist_ok=True)
+    path = os.path.join(workroot, f"{tag}.lock")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):
+            os.close(fd)
+            raise
+        holder = os.pread(fd, 32, 0).decode(errors="replace").strip()
+        os.close(fd)
+        who = f" (pid {holder})" if holder.isdigit() else ""
+        raise RecipeError(f"{tag} is already being built{who}; "
+                          f"wait for it to finish")
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"{os.getpid()}\n".encode(), 0)
+    return fd
+
+
 def build(recipe_path, outdir=OUTDIR, workroot=WORK, keep=False, say=print):
-    """Build a recipe. Returns the path of the archive produced."""
+    """Build a recipe. Returns the path of the archive produced.
+
+    Two builds of the same name-version-release cannot run at once; the second
+    is refused with a RecipeError (see _lock_tag). Different tags do not block
+    each other.
+    """
     recipe = Recipe(recipe_path)
     tag = f"{recipe.name}-{recipe.version}-{recipe.release}"
+    lock = _lock_tag(workroot, tag)
+    try:
+        return _build(recipe, tag, outdir, workroot, keep, say)
+    finally:
+        os.close(lock)
+
+
+def _build(recipe, tag, outdir, workroot, keep, say):
     workdir = os.path.join(workroot, tag)
     stage = os.path.join(workdir, ".stage")
 

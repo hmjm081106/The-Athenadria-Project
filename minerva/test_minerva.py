@@ -710,6 +710,61 @@ for _argv, _fn in _wired.items():
 check("every sentinel subcommand parses to its handler", not _wrong, str(_wrong))
 
 
+# -- the build lock -----------------------------------------------------------
+# build() wipes <workroot>/<tag> before it starts, and nothing stopped two
+# builds of one tag. JD 2461381: Leaena began a blessed orcaslicer 2.5.3-2
+# update while a manual build of the same tag was compiling, and the second
+# build deleted the first one's tree mid-compile.
+print("\nbuild lock")
+_wr = tempfile.mkdtemp()
+_holder = subprocess.Popen(
+    [sys.executable, "-c",
+     "import sys; sys.path.insert(0, sys.argv[1]);"
+     "from minerva import build as b; b._lock_tag(sys.argv[2], 'demo-1.0-1');"
+     "print('held', flush=True); sys.stdin.read()",
+     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), _wr],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+_held = _holder.stdout.readline().strip() == "held"
+check("a build process can take the lock", _held)
+
+os.makedirs(os.path.join(_wr, "demo-1.0-1"), exist_ok=True)
+_marker = os.path.join(_wr, "demo-1.0-1", "half-built.o")
+open(_marker, "w").close()
+_demo = recipe_file("""\
+    name=demo
+    version=1.0
+    release=1
+    summary="lock test"
+    stage() { install -d "$STAGE/usr/share/demo"; }
+""")
+try:
+    buildmod.build(_demo, outdir=_wr, workroot=_wr, say=lambda _m: None)
+    _refused, _msg = False, ""
+except RecipeError as exc:
+    _refused, _msg = True, str(exc)
+check("a second build of the same tag is refused", _refused)
+check("the refusal names the build holding it",
+      f"pid {_holder.pid}" in _msg, _msg)
+check("the refused build left the running build's tree alone",
+      os.path.exists(_marker))
+
+try:
+    os.close(buildmod._lock_tag(_wr, "demo-1.0-2"))
+    _other = True
+except RecipeError:
+    _other = False
+check("a different release of the same package is not blocked", _other)
+
+_holder.stdin.close()
+_holder.wait()
+try:
+    os.close(buildmod._lock_tag(_wr, "demo-1.0-1"))
+    _freed = True
+except RecipeError:
+    _freed = False
+check("the lock frees itself when the holder exits", _freed)
+
+
 # -- summary ------------------------------------------------------------------
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:
