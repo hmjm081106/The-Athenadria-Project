@@ -1,0 +1,62 @@
+name=webkit2gtk
+version=2.54.2
+release=1
+summary="WebKit for GTK3 (webkit2gtk-4.1 API) - the web views OrcaSlicer requires"
+homepage=https://webkitgtk.org/
+license="LGPL-2.1-or-later AND BSD-2-Clause"
+watch=index:https://webkitgtk.org/releases/
+
+sources=(https://webkitgtk.org/releases/webkitgtk-${version}.tar.xz)
+sha256=(a76345b391bef6211fb5ab6cfab2e86b285d18cda17cbb9ade595f1252b86065)
+
+# The SAME source as the webkitgtk package, built a second time for GTK3.
+# webkitgtk is USE_GTK4=ON (webkitgtk-6.0, for Alpaca); this is USE_GTK4=OFF
+# with Soup3, which is the webkit2gtk-4.1 API. The two are parallel-installable
+# by design: every library, pkg-config file, header dir, libexec dir and
+# translation domain carries its API version (6.0 vs 4.1).
+#
+# OrcaSlicer's src/slic3r/CMakeLists.txt does
+#     pkg_check_modules(webkit2gtk REQUIRED webkit2gtk-4.1)
+# for its device page and web dialogs, so it does not configure without it.
+#
+# Everything about building WebKit on this system - why the job pools are
+# set through WEBKIT_NINJA_*_MAX, why each FATAL_ERROR option below is off -
+# is written up in ../webkitgtk/recipe and applies unchanged. Differences:
+#   - compile pool 8: this is the 8-thread Ryzen box, not the 24-core one.
+#   - ENABLE_INTROSPECTION OFF: nothing here uses the WebKit2-4.1 typelib
+#     (OrcaSlicer is C++), and it is one less FATAL guard.
+
+build() {
+    export WEBKIT_NINJA_COMPILE_MAX=8
+    export WEBKIT_NINJA_LINK_MAX=1
+
+    cmake -S webkitgtk-$version -B build -G Ninja \
+        -DPORT=GTK \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_INSTALL_LIBEXECDIR=lib \
+        -DCMAKE_SKIP_INSTALL_RPATH=ON \
+        -DUSE_GTK4=OFF \
+        -DUSE_SOUP2=OFF \
+        -DENABLE_INTROSPECTION=OFF \
+        -DENABLE_DOCUMENTATION=OFF \
+        -DENABLE_SPELLCHECK=ON \
+        -DENABLE_BUBBLEWRAP_SANDBOX=ON \
+        -DENABLE_JOURNALD_LOG=ON \
+        -DENABLE_MINIBROWSER=OFF \
+        -DENABLE_WEBDRIVER=OFF \
+        -DENABLE_GAMEPAD=OFF \
+        -DUSE_LIBBACKTRACE=OFF \
+        -DUSE_LCMS=OFF \
+        -DUSE_AVIF=OFF \
+        -DUSE_JPEGXL=OFF \
+        -DENABLE_SPEECH_SYNTHESIS=OFF \
+        -DUSE_SYSTEM_SYSPROF_CAPTURE=OFF \
+        -DUSE_SYSTEM_UNIFDEF=OFF
+    cmake --build build
+}
+
+stage() {
+    DESTDIR="$STAGE" cmake --install build
+}
