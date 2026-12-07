@@ -428,3 +428,16 @@ the habit of distrusting a failing check before distrusting the system.
 - **2026-12-02** The licence was applied (`LICENSE`, `COPYING`, `NOTICE`,
   `TRADEMARK` v4); the defect register was rewritten to what was verified that
   day; the health checks, Athenadria3D and installer scans passed.
+
+
+## 2026-12-06: 2.0, the Space Age
+
+- **2026-12-06** (JD 2461381) — **2.0**. `BUILD_ID=20261206`, codename still
+  `leaena` (no new name), 369 packages, verify clean apart from two deliberate
+  local config edits (`/etc/ssh/sshd_config`, `/etc/lvm/lvmlocal.conf`).
+
+The Space Age is what Athenadria is for from here: writing programs to study
+the solar system more deeply. Its ground was already laid — orrery3d, with
+sidereal periods from mean motion and measured rotation periods (0.1-4) — and
+the same day OBS Studio and OrcaSlicer were built from source, with
+webkit2gtk beside webkitgtk.
