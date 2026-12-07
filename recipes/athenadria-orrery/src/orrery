@@ -312,7 +312,7 @@ def detail(c, jd_utc):
         row("confirmed moons", "none")
     else:
         row("confirmed moons", f"{total}"
-            + (f"   (as of {O.MOON_COUNT_ASOF}; surveys keep finding more)"
+            + (f"   (as of JD {O.MOON_COUNT_ASOF}; surveys keep finding more)"
                if total > 10 else ""))
         if listed:
             shown = "the largest" if total > len(listed) else "all of them"

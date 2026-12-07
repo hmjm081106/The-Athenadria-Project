@@ -1,6 +1,6 @@
 name=athenadria-orrery
 version=1.0
-release=4
+release=5
 summary="Planetary positions, solar time, and the circadian palette's sun"
 homepage=https://athenadria.local
 license="All Rights Reserved"

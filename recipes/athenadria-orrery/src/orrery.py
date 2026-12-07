@@ -836,11 +836,13 @@ def _self_test():
 # they were last checked rather than pretending to be permanent.
 # ---------------------------------------------------------------------------
 
-MOON_COUNTS = {           # confirmed moons, as of 2025
-    "Mercury": 0, "Venus": 0, "Earth": 1, "Mars": 2, "Jupiter": 95,
-    "Saturn": 146, "Uranus": 28, "Neptune": 16, "Pluto": 5,
+MOON_COUNTS = {           # confirmed moons, as of JD 2461381
+    "Mercury": 0, "Venus": 0, "Earth": 1, "Mars": 2, "Jupiter": 115,
+    "Saturn": 293, "Uranus": 29, "Neptune": 16, "Pluto": 5,
 }
-MOON_COUNT_ASOF = 2025
+# Jupiter 101 after the Minor Planet Center's JD 2461116 batch, 115 after the
+# JD 2461140 one; Saturn 293; Uranus 29 (JWST). Surveys keep finding more.
+MOON_COUNT_ASOF = 2461381  # Julian day
 
 # name, diameter km, orbital radius km, period days, note, geometric albedo
 MOONS = {
