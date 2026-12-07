@@ -1,0 +1,107 @@
+name=orcaslicer
+version=2.5.3
+release=1
+summary="OrcaSlicer - 3D printing slicer"
+homepage=https://orcaslicer.com/
+license="AGPL-3.0-only"
+watch=github:OrcaSlicer/OrcaSlicer
+
+needs_build=(webkit2gtk gtk3 gstreamer gst-plugins-base libsecret libnotify)
+
+sources=(
+    https://github.com/OrcaSlicer/OrcaSlicer/archive/refs/tags/v${version}.tar.gz
+    wxwidgets-egl-no-wayland.patch
+)
+sha256=(
+    91aaaa63dbe29759f8c089c457411614cc372034d66a583ad834600e66e128e3
+    70b205d4423c61aed795a5e219112ffaef7fe75399d6b6f9eab7b94ac0cd1b16
+)
+
+# TWO BUILDS IN ONE. OrcaSlicer pins its own versions of ~30 libraries (boost,
+# CGAL, OCCT, OpenVDB, TBB, a patched wxWidgets 3.3, its own python 3.12, ffmpeg
+# 7.0 ...), and deps/ is a superbuild that fetches and builds them static into
+# deps/build/OrcaSlicer_dep. Those fetches happen DURING build(): the tarballs
+# are pinned by URL_HASH SHA256 in deps/*/*.cmake, the git ones (wxWidgets,
+# libdatachannel) by commit or tag. Then the app is built against that prefix.
+# Roughly 3h for deps + 1.5h for the app on the 8-thread box.
+#
+# INSTALLS TO /opt/orcaslicer - it is a self-contained tree, the way upstream
+# ships it (AppImage/Flatpak): it finds resources/ beside bin/, its python at
+# lib/python, and its private ffmpeg 7.0 (.so.61) next to the binary.
+#   bin/orca-slicer          the app; RUNPATH $ORIGIN/../libpython/lib
+#   bin/lib{av,sw}*.so.*     private ffmpeg, reached via LD_LIBRARY_PATH in
+#                            the /usr/bin wrapper (nothing else on the system
+#                            sees them)
+#   libpython/               the bundled python runtime (plugins)
+#   lib/python -> ../libpython   where PythonInterpreter looks for it
+#   resources/               profiles, images, web UI, translations
+#
+# WEBVIEW NEEDS webkit2gtk (the GTK3 / 4.1 API). wxWidgets decides at its
+# configure time; if webkit2gtk-4.1 is absent it silently builds without
+# wxWebView and the app link then fails on libwx_gtk3u_webview-3.3.a.
+#
+# PATCH: wxwidgets-egl-no-wayland.patch - wx's EGL GL canvas disconnects a
+# Wayland-only signal handler in its destructor without the Wayland guard the
+# handler itself has. GTK3 here is X11-only, so glegl.cpp did not compile.
+# Applied as a PATCH_COMMAND on the wxWidgets dep, since that is git-cloned
+# inside the superbuild.
+#
+# SSL_CERT_FILE in the wrapper: the bundled static curl does not know this
+# system's CA path and asks on every start.
+#
+# CMAKE_POLICY_VERSION_MINIMUM=3.5: several pinned deps declare
+# cmake_minimum_required < 3.5, which cmake 4 refuses.
+
+build() {
+    export CMAKE_POLICY_VERSION_MINIMUM=3.5
+    local S=OrcaSlicer-${version}
+    local patch="$PWD/wxwidgets-egl-no-wayland.patch"
+
+    sed -i "s|^\(    GIT_SUBMODULES 3rdparty/catch.*\)$|\1\n    PATCH_COMMAND patch -p1 -i \"$patch\"|" \
+        $S/deps/wxWidgets/wxWidgets.cmake
+    grep -q 'PATCH_COMMAND patch' $S/deps/wxWidgets/wxWidgets.cmake
+
+    cmake -S $S/deps -B $S/deps/build -G Ninja
+    CMAKE_BUILD_PARALLEL_LEVEL=6 cmake --build $S/deps/build -j1
+
+    cmake -S $S -B $S/build -G "Ninja Multi-Config" \
+        -DSLIC3R_PCH=ON -DORCA_TOOLS=ON \
+        -DCMAKE_INSTALL_PREFIX=/opt/orcaslicer
+    local t
+    for t in OrcaSlicer OrcaSlicer_profile_validator generate_system_cache; do
+        cmake --build $S/build --config Release --target $t -j6
+    done
+    (cd $S && ./scripts/run_gettext.sh)
+}
+
+stage() {
+    local S=OrcaSlicer-${version}
+    local O="$STAGE/opt/orcaslicer"
+
+    # the install rule looks for ffmpeg in build/src, Multi-Config puts it in Release/
+    cp -a $S/build/src/Release/lib{av,sw}*.so* $S/build/src/
+    DESTDIR="$STAGE" cmake --install $S/build --config Release
+
+    cp -a $S/deps/build/OrcaSlicer_dep/usr/local/libpython "$O/libpython"
+    # deps/python3 links every libpython .so with -rpath to its build-tree
+    # prefix and only relocates the interpreter (to $ORIGIN/../lib). None of
+    # them NEEDS anything from there, so drop it; minerva's lint refuses it.
+    printf 'file(RPATH_REMOVE FILE "${F}")\n' > strip-runpath.cmake
+    find "$O/libpython" -type f -name '*.so*' -exec cmake -DF={} -P strip-runpath.cmake \;
+    install -d "$O/lib"
+    ln -s ../libpython "$O/lib/python"
+
+    install -d "$STAGE/usr/bin"
+    cat > "$STAGE/usr/bin/orca-slicer" <<'EOF'
+#!/bin/sh
+export SSL_CERT_FILE="${SSL_CERT_FILE:-/etc/ssl/certs/ca-certificates.crt}"
+export LD_LIBRARY_PATH="/opt/orcaslicer/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /opt/orcaslicer/bin/orca-slicer "$@"
+EOF
+    chmod 755 "$STAGE/usr/bin/orca-slicer"
+
+    install -Dm644 $S/src/dev-utils/platform/unix/com.orcaslicer.OrcaSlicer.desktop \
+        "$STAGE/usr/share/applications/com.orcaslicer.OrcaSlicer.desktop"
+    install -Dm644 $S/resources/images/OrcaSlicer_192px.png \
+        "$STAGE/usr/share/icons/hicolor/192x192/apps/OrcaSlicer.png"
+}
