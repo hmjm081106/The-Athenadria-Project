@@ -1,5 +1,9 @@
 # Athenadria™ source
 
+**Athenadria™, Minerva™ and Leaena™ and the Athenadria medallion are trademarks of
+The Athenadria Project.** The open-source licence covers the code, not these names
+or the mark. See [TRADEMARK](TRADEMARK).
+
 Copyright (C) 2026 The Athenadria Project (Hmjm). Originally created by The
 Athenadria Project.
 Most of the software is free under the GPL-3.0 with an attribution
