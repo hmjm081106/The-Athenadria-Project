@@ -39,11 +39,8 @@ for Intel, AMD and NVIDIA hardware. `athenadria-installer` 1.0-10 and
   (probably a deliberate local edit - confirm); 313 packages have no
   provenance because they were built before provenance existed; 7 packages
   cannot be fully checked without root.
-- **OPEN, before the repository is ever made public:** `medieval_library_kit.glb`
-  (Sketchfab Standard, "not redistributed on its own") and `venus.glb` (Scan the
-  World, licence not recorded) are committed so the private repo can rebuild
-  Athenadria3D. Confirm their licences or replace them with redistributable
-  models first. The project chose on 2026-12-02 to commit them anyway.
+- **OPEN** Athenadria3D, leaena, athenadria-icon and athenadria-sounds refer to
+  files that are not published (see LICENSE), so they need replacements.
 
 ### Closed since the older register
 

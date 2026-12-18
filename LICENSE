@@ -110,13 +110,6 @@ terms, and nothing in this file claims it:
       "Egyptian Temple" by CG BANG!, CC-BY-4.0, used unmodified; credit in
       recipes/athenadria3d/CREDITS.txt. HackMatrix is MIT and keeps its notice.
 
-  recipes/athenadria3d/medieval_library_kit.glb, venus.glb
-      Third-party models: "Medieval library kit" (Sketchfab Standard licence)
-      and the Venus de Milo scan (Scan the World). They are here only so the
-      private repository can rebuild Athenadria3D. They are NOT covered by the
-      GPL, are not the project's, and must be confirmed or replaced before this
-      repository is ever made public. Credits: CREDITS.txt.
-
 The software that the recipes download and build - Linux, the GNU tools,
 Mesa, and the rest - is not in this repository and remains under its own
 licences. A recipe here is the project's work; the software it builds is not.
@@ -125,7 +118,8 @@ The GPL and LGPL parts of a built system are provided with their source.
 
 NOT IN THIS REPOSITORY
 
-Kept private and not published: Leaena's 3D model and pictures, the photograph
+Not published: the third-party library and Venus models that Athenadria3D
+used, Leaena's 3D model and pictures, the photograph
 the medallion is made from, and the two sound files. The recipes that use them
 need replacement files to build.
 
