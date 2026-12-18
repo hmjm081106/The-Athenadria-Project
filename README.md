@@ -4,6 +4,11 @@
 The Athenadria Project.** The open-source licence covers the code, not these names
 or the mark. See [TRADEMARK](TRADEMARK).
 
+![Athenadria3D with Leaena](docs/athenadria3d.jpg)
+
+*Athenadria3D, with Leaena, the Athenadria mascot. Her model and pictures are not
+included: you can make your own character and theme.*
+
 Copyright (C) 2026 The Athenadria Project (Hmjm). Originally created by The
 Athenadria Project.
 Most of the software is free under the GPL-3.0 with an attribution
