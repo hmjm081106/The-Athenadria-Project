@@ -1,5 +1,10 @@
 # Athenadria™ source
 
+# READ THE LICENSE
+
+**Before you use, copy or share anything here, read [LICENSE](LICENSE),
+[NOTICE](NOTICE) and [TRADEMARK](TRADEMARK).** Not everything is free to use.
+
 **Athenadria™, Minerva™ and Leaena™ and the Athenadria medallion are trademarks of
 The Athenadria Project.** The open-source licence covers the code, not these names
 or the mark. See [TRADEMARK](TRADEMARK).
