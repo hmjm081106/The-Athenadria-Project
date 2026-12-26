@@ -1,6 +1,6 @@
 name=athenadria-rice
 version=1.0
-release=6
+release=8
 summary="Gold and lapis: the GTK theme, both icon themes, and the generators"
 homepage=https://athenadria.local
 license="GPL-3.0 with attribution (configs, scripts); artwork All Rights Reserved"

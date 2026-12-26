@@ -64,7 +64,6 @@ SETS=(
   "/home/athenadriauser/Pictures            1001:1001"
   "/home/athenadriauser/.config             1001:1001"
   "/home/athenadriauser/.var                1001:1001"
-  "/home/athenadriauser/.local/share/PrismLauncher  1001:1001"
 )
 
 echo "transfer to the installed disk"

@@ -227,29 +227,6 @@ HOME_SKELETON = (
     # reason: an empty directory cannot be carried by a file list.
     "vms/README.txt",
     "games/dos/HOW-TO-PLAY.txt",
-    # The Prism Launcher theme - and ONLY themes/. Its siblings under
-    # .local/share/PrismLauncher are accounts.json, which holds Microsoft
-    # auth tokens at mode 0600, and instances/, which is gigabytes of
-    # Minecraft. Neither belongs in a repository that is pushed to GitHub.
-    #
-    # This entry was missing while the theme was already committed under
-    # rice/home/, which was a quiet landmine: export-home-rice.py --apply
-    # rmtree's rice/home and rebuilds it from this list, so the next export
-    # would have deleted the theme from the repo and nothing would have said
-    # so.
-    #
-    # ONE VARIANT, ON PURPOSE. Everything in apply_rice_variant.sh's FILES
-    # list has a .day and a .night; this does not, and is deliberately absent
-    # from that list. Prism reads its theme once at startup, so a day/night
-    # swap would mean killing and relaunching the launcher - and unlike
-    # Firefox, which is restarted for exactly that reason, Prism may be
-    # sitting in front of a running game. A launcher whose colours never move
-    # is also simply easier to live with, which is the reason the user gave.
-    #
-    # prismlauncher.cfg is NOT carried: it is state, not configuration -
-    # window geometry, LastHostname, SelectedInstance - so on a fresh install
-    # the theme is present and has to be chosen once in Prism's settings.
-    ".local/share/PrismLauncher/themes",
     # Firefox wearing the Athenadria mark. An XDG user entry that overrides
     # the athenadria-base one by desktop-file ID, so the owned system file
     # stays pristine - see the comment in the file itself.
@@ -260,7 +237,7 @@ HOME_SKELETON = (
     # that is not part of Athenadria. None of the three should reach an ISO.
     #
     # It was committed in b99ca29 and NOT on this list, which made it the
-    # same landmine as the Prism theme: the next export-home-rice.py --apply
+    # same quiet landmine: the next export-home-rice.py --apply
     # would have deleted it from the repository without a word.
     ".local/share/applications/firefox.desktop",
 )
