@@ -77,7 +77,24 @@ TARGET = "/mnt/athenadria"
 # Packages that must not be carried onto an installed system. The exported
 # set is a copy of this USB, so anything specific to running from a USB
 # stick comes with it unless it is named here.
-EXCLUDE = ()
+#
+# A machine's own private packages are named in EXCLUDE_FILE instead, one
+# per line (# starts a comment): this file is published, and their names
+# need not be.
+EXCLUDE_FILE = "/etc/athenadria/installer-exclude"
+
+
+def read_exclude(path=EXCLUDE_FILE):
+    """Package names listed in `path`; none if it does not exist."""
+    try:
+        with open(path) as f:
+            lines = [l.split("#", 1)[0].strip() for l in f]
+    except FileNotFoundError:
+        return ()
+    return tuple(l for l in lines if l)
+
+
+EXCLUDE = read_exclude()
 
 # Pinned to the front of the install order, before the measured ordering is
 # applied to everything else. athenadria-base holds ld-linux and libc, and is

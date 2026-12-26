@@ -1,6 +1,6 @@
 name=athenadria-installer
 version=1.0
-release=11
+release=12
 summary="The Athenadria installer: one guided menu that installs Athenadria"
 homepage=https://athenadria.local
 license="GPL-3.0 with attribution (see LICENSE)"

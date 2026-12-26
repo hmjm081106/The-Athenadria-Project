@@ -109,6 +109,9 @@ ETC_NEVER = re.compile(
     # installed system once (VM test, 2026-11-08) and the installer ran on
     # its first boot. They must exist ONLY on the medium.
     r"|/etc/athenadria/live-installer$"
+    # This machine's private packages (athenadria_packages.EXCLUDE_FILE):
+    # the list stays here, like the packages it names.
+    r"|/etc/athenadria/installer-exclude$"
     r"|/etc/systemd/system/(multi-user\.target\.wants/)?athenadria-install\.service$"
     # /etc/ssl/certs is deliberately NOT here. It looks regenerated, and on
     # most distributions it is - but this system has no update-ca-certificates

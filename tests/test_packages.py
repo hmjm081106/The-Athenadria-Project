@@ -583,5 +583,16 @@ check("/bin reaches the installed program",
 f.close()
 
 
+print("\nthe machine's own exclude file")
+tmp = tempfile.mkdtemp()
+path = os.path.join(tmp, "installer-exclude")
+check("no file excludes nothing", P.read_exclude(path) == ())
+with open(path, "w") as fh:
+    fh.write("# private\nalpha\n\n  beta  # trailing comment\n")
+check("names are read, comments and blanks dropped",
+      P.read_exclude(path) == ("alpha", "beta"), str(P.read_exclude(path)))
+shutil.rmtree(tmp)
+
+
 print(f"\n{PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)
