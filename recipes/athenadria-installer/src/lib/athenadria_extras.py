@@ -313,8 +313,44 @@ def install(entries, target=TARGET, source_root="/", dry_run=True, say=None,
     return out
 
 
+# What a program run in the target with chroot expects to find. Without
+# /proc, `flatpak repair` stopped on every install so far ("Failed to open
+# file /proc/sys/kernel/random/boot_id") and the exported flatpak launchers
+# were never reconciled; the run carried on and called it done.
+CHROOT_MOUNTS = (
+    ("proc", ["mount", "-t", "proc", "proc"]),
+    ("sys", ["mount", "-t", "sysfs", "sysfs"]),
+    ("dev", ["mount", "--bind", "/dev"]),
+)
+
+
+def mount_api(target=TARGET):
+    """Mount /proc, /sys and /dev in `target`. Returns what to unmount."""
+    done = []
+    for sub, argv in CHROOT_MOUNTS:
+        where = os.path.join(target, sub)
+        os.makedirs(where, exist_ok=True)
+        if os.path.ismount(where):
+            continue
+        p = subprocess.run(argv + [where], capture_output=True, text=True)
+        if p.returncode != 0:
+            umount_api(done)
+            raise ExtrasError(f"could not mount {where}: {p.stderr.strip()}")
+        done.append(where)
+    return done
+
+
+def umount_api(mounted):
+    """Undo mount_api, last mount first; a busy one is detached lazily."""
+    for where in reversed(mounted):
+        if subprocess.run(["umount", where], capture_output=True).returncode:
+            subprocess.run(["umount", "-l", where], capture_output=True)
+
+
 def post_install_commands(target=TARGET):
-    """What must run in the target once the trees are in place."""
+    """What must run in the target once the trees are in place.
+
+    They need mount_api(target) around them: flatpak reads /proc."""
     return [
         # flatpak keeps its exported .desktop files and binaries as symlinks
         # under /var/lib/flatpak/exports; the repair reconciles them with

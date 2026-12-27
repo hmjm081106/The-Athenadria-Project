@@ -104,12 +104,28 @@ def main():
 
     print("\nreconciling what was copied")
     import subprocess
-    for argv in X.post_install_commands(args.target):
-        p = subprocess.run(argv, capture_output=True, text=True)
-        print(f"  {'ok  ' if p.returncode == 0 else 'rc=' + str(p.returncode)}"
-              f"  {' '.join(argv)}")
-        if p.returncode != 0 and p.stderr.strip():
-            print(f"       {p.stderr.strip().splitlines()[0]}")
+    try:
+        mounted = X.mount_api(args.target)
+    except X.ExtrasError as exc:
+        sys.exit(f"\nathenadria-extras: {exc}")
+    failed = 0
+    try:
+        for argv in X.post_install_commands(args.target):
+            p = subprocess.run(argv, capture_output=True, text=True)
+            print(f"  {'ok  ' if p.returncode == 0 else 'rc=' + str(p.returncode)}"
+                  f"  {' '.join(argv)}")
+            if p.returncode != 0:
+                failed += 1
+                if p.stderr.strip():
+                    print(f"       {p.stderr.strip().splitlines()[0]}")
+    finally:
+        X.umount_api(mounted)
+    # None of these is essential (the apps are copied; this tidies their
+    # launchers and caches), so a failure does not stop the install - but it
+    # is said plainly instead of scrolling past as one rc= line.
+    if failed:
+        print(f"\n  WARNING: {failed} reconciling step(s) failed; the system "
+              f"will boot, but some apps may be missing from the menu.")
     return 0
 
 

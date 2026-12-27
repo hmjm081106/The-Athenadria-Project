@@ -622,6 +622,14 @@ def blockers(cfg):
         for name, ver in missing:
             out.append(f"package {name} {ver} has no archive to install "
                        f"from - run: minerva export {name}")
+    # The same for the NVIDIA driver, which is not in the package set: it
+    # used to be looked for only after the disk was erased. An NVIDIA card
+    # with the kernel modules but not this package (which also carries the
+    # GSP firmware the card needs to start) boots to a broken desktop.
+    if "nvidia" in cfg.gpu_drivers and nvidia_archive() is None:
+        out.append("gpu/nvidia: there is no nvidia-driver package in "
+                   "/var/cache/minerva/packages - run: minerva build "
+                   "/var/lib/minerva/recipes/nvidia-driver/recipe")
     if not cfg.gpu_drivers and cfg.detected_gpu:
         out.append("no GPU driver selected - the machine would have no display")
     # A GPU that drives a connected panel must keep its driver. Only
