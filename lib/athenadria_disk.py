@@ -490,10 +490,13 @@ def kernel_cmdline(luks_uuid, root_uuid, vg=VG_NAME):
     which the kernel mounts the top level and finds no /sbin/init.
     quiet loglevel=3: only real errors reach the screen, so the disk
     password prompt is not buried under driver messages.
+    init= names Vesta by its own path: started as /sbin/init (the initramfs's
+    default) process 1 is called "init", and poweroff, reboot and the power
+    key all refuse to signal a process 1 not called "vesta".
     """
     return (f"rd.luks.uuid={luks_uuid} rd.lvm.vg={vg} "
             f"root=UUID={root_uuid} rootflags=subvol=@ rw rootwait "
-            f"console=tty0 quiet loglevel=3")
+            f"console=tty0 quiet loglevel=3 init=/usr/local/sbin/vesta")
 
 
 # ----------------------------------------------------------------- executor --

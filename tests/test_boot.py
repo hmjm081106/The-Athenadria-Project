@@ -39,7 +39,8 @@ K = "7.2.8-pm3"
 LUKS = "e5124944-0440-41df-8f13-5d935d3cb9a4"
 ROOT = "15f31f30-46d6-46b3-a160-3f072218d68f"
 CMDLINE = (f"rd.luks.uuid={LUKS} rd.lvm.vg=athenadria_usb "
-           f"root=UUID={ROOT} rootflags=subvol=@ rw rootwait console=tty0 quiet loglevel=3")
+           f"root=UUID={ROOT} rootflags=subvol=@ rw rootwait console=tty0 quiet loglevel=3 "
+           f"init=/usr/local/sbin/vesta")
 
 
 class Fixture:

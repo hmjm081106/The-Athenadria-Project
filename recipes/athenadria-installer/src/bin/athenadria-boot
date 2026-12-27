@@ -126,7 +126,7 @@ def main():
         print(f"  ok   early microcode for {', '.join(vendors)}")
     for note in B.advise(args.target, args.kernel):
         print(f"\n  note: {note}")
-    print("\nThe target is bootable. Passwords are still locked - stage 5 "
+    print("\nThe target is bootable. Passwords are still locked - stage 6 "
           "sets them;\nuntil it runs, the installed system boots and no one "
           "can log in.")
     return 0
