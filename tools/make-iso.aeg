@@ -712,6 +712,106 @@ begin
 end Line_Count;
 
 ------------------------------------------------------------------------------
+-- This machine's private packages
+------------------------------------------------------------------------------
+--
+-- The installer never carries a package named in /etc/athenadria/installer-
+-- exclude onto another install (athenadria_packages.EXCLUDE_FILE). The image
+-- is a copy of this root, so the same packages are kept out of it too: every
+-- file they own, their archive in the cache, their recipe and their record
+-- in Minerva's database - and the list itself, which names them.
+
+Exclude_List : constant Text := "/etc/athenadria/installer-exclude";
+Private_Names : Text := "";        -- each followed by Nul
+
+-- T without its leading and trailing blanks.
+function Trimmed (T : Text) return Text is
+   First : Positive := 1;
+   Last : Natural := Length (T);
+begin
+   while First <= Last and then (T (First) = ' ' or T (First) = Character (9)) loop
+      First := First + 1;
+   end loop;
+   while Last >= First and then (T (Last) = ' ' or T (Last) = Character (9)) loop
+      Last := Last - 1;
+   end loop;
+   if First > Last then
+      return "";
+   end if;
+   return T (First .. Last);
+end Trimmed;
+
+-- Path as an mksquashfs -wildcards pattern that matches only itself.
+function Literal (Path : Text) return Text is
+   Result : Text := "";
+begin
+   for I in 1 .. Length (Path) loop
+      if Path (I) = '[' or Path (I) = ']' or Path (I) = '*' or Path (I) = '?' or Path (I) = '\' then
+         Result := Result & '\';
+      end if;
+      Result := Result & Path (I);
+   end loop;
+   return Result;
+end Literal;
+
+procedure Read_Private_Names is
+   Contents : constant Text := Read_All (Exclude_List);
+   Line : Text;
+   Cut : Natural;
+begin
+   for N in 1 .. Line_Count (Contents) + 1 loop
+      Line := Line_Of (Contents, N);
+      Cut := 0;
+      for I in 1 .. Length (Line) loop
+         if Line (I) = '#' and Cut = 0 then
+            Cut := I;
+         end if;
+      end loop;
+      if Cut > 0 then
+         Line := Line (1 .. Cut - 1);
+      end if;
+      Line := Trimmed (Line);
+      if Line /= "" then
+         Private_Names := Private_Names & Item (Line);
+      end if;
+   end loop;
+end Read_Private_Names;
+
+-- Write the patterns for every private package to File, for mksquashfs -ef.
+-- A package can own tens of thousands of files (one did: 14049), more than
+-- is sensible to build up as Text here, so sh appends them straight to File.
+-- A directory goes too when everything in it is the package's, so the image
+-- does not keep its empty folders; a shared one (/opt, /usr/bin) stays.
+Private_Script : constant Text :=
+  "f=$1; n=$2; /usr/bin/minerva files ""$n"" > ""$f.list"" && [ -s ""$f.list"" ] || exit 1; LC_ALL=C sort -u ""$f.list"" > ""$f.sorted""; "
+  & "while IFS= read -r p; do if [ -L ""$p"" ] || [ -f ""$p"" ]; then printf '%s\n' ""${p#/}""; fi; "
+  & "if [ -d ""$p"" ] && [ ! -L ""$p"" ] && [ -z ""$(find ""$p"" | LC_ALL=C sort | LC_ALL=C comm -23 - ""$f.sorted"" | head -1)"" ]; "
+  & "then printf '%s\n' ""${p#/}""; fi; "
+  & "done < ""$f.list"" | sed 's/[][*?\\]/\\&/g' >> ""$f"" && "
+  & "printf 'var/lib/minerva/db/%s\nvar/lib/minerva/recipes/%s\nvar/cache/minerva/packages/%s-[0-9]*.mnv.zst\n' "
+  & """$n"" ""$n"" ""$n"" >> ""$f"" && rm -f ""$f.list"" ""$f.sorted""";
+
+procedure Write_Private_Excludes (File : Text) is
+   Shell : constant Text := Find_Program ("sh");
+   From : Positive := 1;
+   Name : Text;
+begin
+   -- the list itself names them
+   Write_Whole (File, Literal (Exclude_List (2 .. Length (Exclude_List))) & Lf, 8#644#);
+   for K in 1 .. Length (Private_Names) loop
+      if Private_Names (K) = Nul then
+         Name := Private_Names (From .. K - 1);
+         From := K + 1;
+         if Run (Shell, Item ("sh") & Item ("-c") & Item (Private_Script) & Item ("sh")
+                 & Item (File) & Item (Name)) /= 0 then
+            Die ("private package " & Name & " (" & Exclude_List & "): could not list its files");
+         end if;
+         Say ("private package " & Name & ": left out of the image");
+      end if;
+   end loop;
+end Write_Private_Excludes;
+
+------------------------------------------------------------------------------
 -- 4. The system image
 ------------------------------------------------------------------------------
 
@@ -753,11 +853,13 @@ begin
    if not Starts_With (Work, "/var/tmp/") then
       Excludes := Excludes & Item (Work (2 .. Length (Work)));
    end if;
+   Write_Private_Excludes (Work & "/private-excludes");
    -- zstd 19 with 1 MiB blocks: small, and still quick to read at boot
    if Run (Mksquashfs, Item ("mksquashfs") & Item ("/") & Item (Squash) & Item ("-comp") & Item ("zstd")
            & Item ("-Xcompression-level") & Item ("19") & Item ("-b") & Item ("1M") & Item ("-noappend")
            & Item ("-no-recovery") & Item ("-quiet") & Item ("-progress") & Item ("-wildcards")
-           & Item ("-pf") & Item (Work & "/pseudo") & Item ("-e") & Excludes) /= 0 then
+           & Item ("-pf") & Item (Work & "/pseudo") & Item ("-ef") & Item (Work & "/private-excludes")
+           & Item ("-e") & Excludes) /= 0 then
       Die ("mksquashfs failed");
    end if;
    Say ("made " & Squash & " (" & Human (File_Size (Squash) / 1024) & ")");
@@ -802,6 +904,22 @@ begin
    end if;
 end Forbid;
 
+-- Nothing of a private package may be in the image.
+procedure Forbid_Private (Root : Text) is
+   From : Positive := 1;
+   Name : Text;
+begin
+   Forbid (Root, Exclude_List);
+   for K in 1 .. Length (Private_Names) loop
+      if Private_Names (K) = Nul then
+         Name := Private_Names (From .. K - 1);
+         From := K + 1;
+         Forbid (Root, "/var/lib/minerva/db/" & Name);
+         Forbid (Root, "/var/lib/minerva/recipes/" & Name);
+      end if;
+   end loop;
+end Forbid_Private;
+
 procedure Prove_Image is
    Check : constant Text := Work & "/check";
    Names : Text;
@@ -815,6 +933,7 @@ begin
    Must (Mount_Program, Item ("mount") & Item ("-t") & Item ("squashfs") & Item ("-o") & Item ("loop,ro")
          & Item (Squash) & Item (Check), "mounting the image to look at it");
    Expect (Check, "/usr/bin", "the system");
+   Forbid_Private (Check);
    Expect (Check, "/etc/athenadria/live-installer", "the marker: without it the installer does not start");
    Expect (Check, Vesta, "the init");
    Expect (Check, Installer, "the installer");
@@ -1078,6 +1197,7 @@ end Make_Iso;
 procedure Main is
 begin
    Read_Options;
+   Read_Private_Names;
    Preflight;
    Measure;
    if Dry_Run then
