@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
 # Originally created by The Athenadria Project.
-"""Tests for stage 5: passwords and Timeshift's disk. No root needed.
+"""Tests for stage 5: passwords, and Timeshift left unset. No root needed.
 
 No real password appears anywhere in this file, and none is needed: every
 test uses an obvious placeholder, and the checks are about lock state and
@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
 import athenadria_accounts as A  # noqa: E402
+import athenadria_system as S  # noqa: E402
 
 PASS = FAIL = 0
 
@@ -156,69 +157,45 @@ check("a system account that became usable is reported",
 f.close()
 
 # -------------------------------------------------------------- timeshift --
-print("\nTimeshift is pointed at the target, not at the installer")
-f = Fixture()
-f.source_timeshift(uuid=ROOT_UUID)
-text = A.timeshift_config(TARGET_UUID, source_root=f.src)
-conf = json.loads(text)
-check("the installing USB's UUID is gone",
-      ROOT_UUID not in text, text[:200])
-check("the target's UUID is in", conf["backup_device_uuid"] == TARGET_UUID)
-check("btrfs mode is kept", conf["btrfs_mode"] == "true")
-check("the retention policy is kept",
-      (conf["count_daily"], conf["count_weekly"], conf["count_monthly"])
-      == ("5", "3", "2"), str(conf))
-check("the parent device is cleared", conf["parent_device_uuid"] == "")
-check("the snapshot counters start at zero",
-      conf["snapshot_count"] == "0" and conf["snapshot_size"] == "0")
-f.close()
+print("\nTimeshift is left for the user to set up")
+check("the sweep leaves out the installing system's timeshift.json",
+      S.ETC_NEVER.search("/etc/timeshift/timeshift.json"))
+check("and the cron jobs it wrote",
+      S.ETC_NEVER.search("/etc/cron.d/timeshift-boot")
+      and S.ETC_NEVER.search("/etc/cron.d/timeshift-hourly"))
+check("but Timeshift's own default.json travels (its first-run wizard)",
+      not S.ETC_NEVER.search("/etc/timeshift/default.json"))
+check("and other cron jobs travel",
+      not S.ETC_NEVER.search("/etc/cron.d/0hourly"))
 
-print("\na source with no timeshift.json still gets a working config")
-f = Fixture()
-text = A.timeshift_config(TARGET_UUID, source_root=f.src)
-conf = json.loads(text)
-check("a default is built rather than leaving it unconfigured",
-      conf["backup_device_uuid"] == TARGET_UUID and conf["btrfs_mode"] == "true",
-      str(conf))
-check("with the same retention policy",
-      conf["count_daily"] == "5" and conf["count_monthly"] == "2")
-f.close()
-
-print("\na corrupt source timeshift.json does not propagate")
-f = Fixture()
-with open(os.path.join(f.src, "etc/timeshift/timeshift.json"), "w") as fh:
-    fh.write("{ this is not json")
-conf = json.loads(A.timeshift_config(TARGET_UUID, source_root=f.src))
-check("the default is used instead", conf["backup_device_uuid"] == TARGET_UUID)
-f.close()
-
-print("\nverify catches a Timeshift aimed at the wrong disk")
 f = Fixture()
 f.shadow(f"root:$y$A:20000:0:::::\ndaemon:!:20000:0:::::\n"
          f"{A.USERNAME}:$y$C:20000:0:::::\n")
+check("a target with no Timeshift settings passes", A.verify(f.target) == [],
+      str(A.verify(f.target)))
 f.w("etc/timeshift/timeshift.json",
     json.dumps({"backup_device_uuid": ROOT_UUID, "btrfs_mode": "true"}))
+f.w("etc/cron.d/timeshift-boot", "@reboot root timeshift --create\n")
+f.w("etc/cron.d/0hourly", "01 * * * * root run-parts /etc/cron.hourly\n")
+f.w("etc/timeshift/default.json", "{}")
 probs = A.verify(f.target)
-check("pointing at the installer's filesystem is a problem",
-      any("would snapshot the wrong disk" in p for p in probs), str(probs))
-check("and it says the installer will be unplugged",
-      any("unplugged" in p for p in probs), str(probs))
-
-f.w("etc/timeshift/timeshift.json",
-    json.dumps({"backup_device_uuid": TARGET_UUID, "btrfs_mode": "false"}))
-probs = A.verify(f.target)
-check("rsync mode on a btrfs root is a problem",
-      any("btrfs mode" in p for p in probs), str(probs))
-
-f.w("etc/timeshift/timeshift.json",
-    json.dumps({"backup_device_uuid": TARGET_UUID, "btrfs_mode": "true"}))
-check("the right UUID and btrfs mode pass", A.verify(f.target) == [],
+check("a copied timeshift.json is a problem",
+      any("timeshift.json" in p and "never asked for" in p for p in probs),
+      str(probs))
+check("and so is a copied cron job",
+      any("cron.d/timeshift-boot" in p for p in probs), str(probs))
+said = []
+A.apply(f.target, dry_run=True, say=said.append, users=())
+check("a dry run names them but removes nothing",
+      any("timeshift.json" in l for l in said)
+      and os.path.exists(os.path.join(f.target, "etc/timeshift/timeshift.json")),
+      str(said))
+done = A.apply(f.target, dry_run=False, users=())
+check("apply removes both", done == 2 and A.verify(f.target) == [],
       str(A.verify(f.target)))
-
-os.unlink(os.path.join(f.target, "etc/timeshift/timeshift.json"))
-probs = A.verify(f.target)
-check("a missing config is a problem",
-      any("no configuration" in p for p in probs), str(probs))
+check("and leaves default.json and the other cron job",
+      os.path.exists(os.path.join(f.target, "etc/timeshift/default.json"))
+      and os.path.exists(os.path.join(f.target, "etc/cron.d/0hourly")))
 f.close()
 
 # -------------------------------------------------------------- passwords --

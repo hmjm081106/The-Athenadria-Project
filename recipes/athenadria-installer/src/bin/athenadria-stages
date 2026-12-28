@@ -34,7 +34,7 @@ STAGES = (
     (5, "boot", "athenadria-boot",
      "the kernel, the modules, the Vesta startup image and Victoria"),
     (6, "accounts", "athenadria-accounts",
-     "the two passwords, and Timeshift's disk"),
+     "the two passwords"),
 )
 
 

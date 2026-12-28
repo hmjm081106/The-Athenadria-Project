@@ -113,6 +113,11 @@ ETC_NEVER = re.compile(
     # the list stays here, like the packages it names.
     r"|/etc/athenadria/installer-exclude$"
     r"|/etc/systemd/system/(multi-user\.target\.wants/)?athenadria-install\.service$"
+    # Timeshift's settings and the cron jobs it wrote for them: this
+    # machine's choice of snapshots. A new install leaves Timeshift for its
+    # user to set up (athenadria_accounts, WHY TIMESHIFT IS LEFT UNCONFIGURED).
+    r"|/etc/timeshift/timeshift\.json$"
+    r"|/etc/cron\.d/timeshift-"
     # /etc/ssl/certs is deliberately NOT here. It looks regenerated, and on
     # most distributions it is - but this system has no update-ca-certificates
     # and no make-ca, so ca-certificates.crt is unowned and nothing can

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
 # Originally created by The Athenadria Project.
-"""Stage 5 of the Athenadria installer: passwords, and Timeshift's disk.
+"""Stage 5 of the Athenadria installer: passwords, and Timeshift left unset.
 
     athenadria-accounts --plan      what it would do
     athenadria-accounts --apply     do it (needs root; prompts for passwords)
@@ -61,7 +61,7 @@ def main():
     mode.add_argument("--apply", action="store_true",
                       help="prompt for passwords and set them")
     mode.add_argument("--verify", action="store_true",
-                      help="check the target is usable and Timeshift is right")
+                      help="check the target is usable and Timeshift is unset")
     mode.add_argument("--state", action="store_true",
                       help="print each account's lock state")
     ap.add_argument("--target", default=A.TARGET)
@@ -88,8 +88,7 @@ def main():
         print(f"{args.target} is ready:")
         print(f"  root and {A.USERNAME} have passwords set")
         print("  every other account is still locked")
-        print("  Timeshift is in btrfs mode and points at the target's own "
-              "filesystem")
+        print("  Timeshift is unset: the user sets it up the first time it opens")
         return 0
 
     try:
@@ -136,7 +135,7 @@ def main():
         return 1
     print("\n  ok   root and " + A.USERNAME + " can log in")
     print("  ok   every other account is still locked")
-    print("  ok   Timeshift points at the target, not at this USB stick")
+    print("  ok   Timeshift is left for the user to set up")
     print("\nThe install is complete. Shut down, unplug the USB, and boot.")
     return 0
 

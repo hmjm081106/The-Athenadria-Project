@@ -1,11 +1,10 @@
 # Copyright (C) 2026 The Athenadria Project (Hmjm). GPL-3.0 with attribution; see LICENSE.
 # Originally created by The Athenadria Project.
-"""Set the passwords and point Timeshift at the right disk.
+"""Set the passwords, and leave Timeshift for the user to set up.
 
 Stage 5, the last one. Stage 3 wrote /etc/shadow with every account locked,
 so after stage 4 the target boots and nobody can log in. This unlocks exactly
-two accounts, and fixes the one config file that stage 3's sweep copies with
-the wrong disk in it.
+two accounts, and makes sure Timeshift starts unconfigured.
 
 HOW THE PASSWORDS ARE HANDLED
 
@@ -30,22 +29,20 @@ It was consumed in stage 1, by `cryptsetup luksFormat`. There is nothing left
 to apply it to; a LUKS container's passphrase is set when the container is
 created.
 
-WHY timeshift.json IS REWRITTEN
+WHY TIMESHIFT IS LEFT UNCONFIGURED
 
-/etc/timeshift/timeshift.json is unowned, so stage 3's /etc sweep copies it -
-and it contains
-
-    "backup_device_uuid" : "15f31f30-46d6-46b3-a160-3f072218d68f"
-
-which is the installing USB's root filesystem. Copied verbatim onto a new
-machine, Timeshift would aim its snapshots at the installer's disk, or at
-nothing once that stick is unplugged. Every other setting in that file is a
-policy choice worth keeping - btrfs mode, 5 daily / 3 weekly / 2 monthly - so
-the file is rewritten with the target's UUID rather than regenerated or
-dropped.
+Timeshift is installed, and the disk is laid out for it (@ and @home), but
+whether to take snapshots, and how many, is the user's choice. The installing
+system's /etc/timeshift/timeshift.json and its /etc/cron.d/timeshift-* jobs
+are this machine's choice: copied, they had every new install snapshotting
+at each boot and every hour from the start (the laptop, 2026-12-28), and they
+named the installing USB as the backup disk. Stage 3's sweep leaves them out
+(athenadria_system.ETC_NEVER) and stage 5 removes any that got there anyway.
+Without them Timeshift falls back to its own default.json (do_first_run),
+so the first time the user opens it, its setup wizard asks; and it writes
+its own cron jobs only for the schedules picked there.
 """
 
-import json
 import os
 import re
 import subprocess
@@ -63,6 +60,7 @@ USERNAME = "athenadriauser"
 UNLOCK = ("root", USERNAME)
 
 TIMESHIFT_CONF = "/etc/timeshift/timeshift.json"
+TIMESHIFT_CRON = re.compile(r"^timeshift-")   # in /etc/cron.d
 
 
 class AccountError(Exception):
@@ -166,43 +164,20 @@ def set_password(target, user, secret, dry_run=True):
     return True
 
 
-def timeshift_config(root_uuid, source_root="/"):
-    """The target's timeshift.json: the source's policy, the target's disk.
-
-    Keeps every scheduling and retention setting from the installing system -
-    those are deliberate choices - and replaces only the device the snapshots
-    live on. If the source file cannot be read, a default is built rather
-    than leaving Timeshift unconfigured.
-    """
-    path = os.path.join(source_root, TIMESHIFT_CONF.lstrip("/")) \
-        if source_root != "/" else TIMESHIFT_CONF
-    conf = {}
+def timeshift_leftovers(target=TARGET):
+    """The Timeshift settings in the target that the user did not choose:
+    timeshift.json and the cron jobs, as absolute paths inside target."""
+    out = []
+    conf = os.path.join(target, TIMESHIFT_CONF.lstrip("/"))
+    if os.path.lexists(conf):
+        out.append(conf)
+    cron = os.path.join(target, "etc/cron.d")
     try:
-        with open(path, encoding="utf-8") as fh:
-            conf = json.load(fh)
-    except (OSError, ValueError):
-        conf = {
-            "btrfs_mode": "true",
-            "include_btrfs_home_for_backup": "true",
-            "include_btrfs_home_for_restore": "true",
-            "stop_cron_emails": "true",
-            "schedule_monthly": "true", "schedule_weekly": "true",
-            "schedule_daily": "true", "schedule_hourly": "false",
-            "schedule_boot": "true",
-            "count_monthly": "2", "count_weekly": "3", "count_daily": "5",
-            "count_hourly": "6", "count_boot": "5",
-            "snapshot_size": "0", "snapshot_count": "0",
-            "date_format": "%Y-%m-%d %H:%M:%S",
-            "exclude": [], "exclude-apps": [],
-        }
-    conf["backup_device_uuid"] = root_uuid
-    conf["parent_device_uuid"] = ""
-    # The installing system has snapshots; the new one has none, and its
-    # first run should be allowed to establish a baseline.
-    conf["do_first_run"] = "false"
-    conf["snapshot_size"] = "0"
-    conf["snapshot_count"] = "0"
-    return json.dumps(conf, indent=2) + "\n"
+        names = sorted(os.listdir(cron))
+    except OSError:
+        names = []
+    out += [os.path.join(cron, n) for n in names if TIMESHIFT_CRON.match(n)]
+    return out
 
 
 def plan(target=TARGET, users=UNLOCK, source_root="/", conf=None):
@@ -221,8 +196,8 @@ def plan(target=TARGET, users=UNLOCK, source_root="/", conf=None):
     for user in users:
         out.append(("set a password", f"{user}  (currently "
                                       f"{state.get(user, 'absent')})"))
-    out.append(("point Timeshift at the target's own filesystem",
-                f"{TIMESHIFT_CONF}  backup_device_uuid -> {root_uuid}"))
+    out.append(("leave Timeshift for the user to set up",
+                f"no {TIMESHIFT_CONF}, no /etc/cron.d/timeshift-*"))
     still_locked = sorted(n for n, s in state.items()
                           if s == "locked" and n not in users)
     out.append(("leave every other account locked",
@@ -232,7 +207,7 @@ def plan(target=TARGET, users=UNLOCK, source_root="/", conf=None):
 
 def apply(target=TARGET, get_secret=None, users=UNLOCK, source_root="/",
           dry_run=True, say=None, conf=None):
-    """Set the passwords and write timeshift.json. Returns how many ran.
+    """Set the passwords and clear Timeshift's settings. Returns how many ran.
 
     `get_secret(user)` is called immediately before the command that uses its
     result, once per account, and its return value is not kept afterwards.
@@ -261,17 +236,11 @@ def apply(target=TARGET, get_secret=None, users=UNLOCK, source_root="/",
         say("      set")
         done += 1
 
-    path = os.path.join(target, TIMESHIFT_CONF.lstrip("/"))
-    say(f"  {TIMESHIFT_CONF}")
-    say(f"      backup_device_uuid -> {conf['root_uuid']}")
-    if not dry_run:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        if os.path.lexists(path):
+    for path in timeshift_leftovers(target):
+        say(f"  remove {path[len(target.rstrip('/')):]}")
+        if not dry_run:
             os.unlink(path)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(timeshift_config(conf["root_uuid"], source_root))
-        os.chmod(path, 0o644)
-        done += 1
+            done += 1
     return done
 
 
@@ -298,32 +267,9 @@ def verify(target=TARGET, users=UNLOCK, conf=None):
         problems.append(f"account(s) that should be locked are not: "
                         f"{', '.join(unexpected)}")
 
-    path = os.path.join(target, TIMESHIFT_CONF.lstrip("/"))
-    if not os.path.exists(path):
-        problems.append(f"{TIMESHIFT_CONF} is missing; Timeshift has no "
-                        f"configuration")
-    else:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                tc = json.load(fh)
-        except (OSError, ValueError) as exc:
-            problems.append(f"{TIMESHIFT_CONF} is not readable JSON: {exc}")
-            tc = None
-        if tc is not None:
-            conf = conf if conf is not None else read_install_conf(target)
-            want = conf.get("root_uuid", "")
-            got = tc.get("backup_device_uuid", "")
-            if not got:
-                problems.append(f"{TIMESHIFT_CONF} names no backup device")
-            elif want and got != want:
-                problems.append(
-                    f"{TIMESHIFT_CONF} points at {got}, but the target's root "
-                    f"is {want} - Timeshift would snapshot the wrong disk, or "
-                    f"the installer's, which will be unplugged")
-            if tc.get("btrfs_mode") != "true":
-                problems.append(f"{TIMESHIFT_CONF} is not in btrfs mode; "
-                                f"snapshots would be rsync copies of a btrfs "
-                                f"root")
+    for path in timeshift_leftovers(target):
+        problems.append(f"{path[len(target.rstrip('/')):]} is there; Timeshift "
+                        f"would take snapshots the user never asked for")
     return problems
 
 
