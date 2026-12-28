@@ -221,7 +221,7 @@ class Config:
         self.cpu_drivers = list(self.detected_cpu)
         self.gpu_drivers = list(self.detected_gpu)
         self.filesystem = "btrfs  subvol @ / @home,  compress=zstd:3"
-        self.snapshots = "Timeshift (btrfs mode), 5 daily / 3 weekly / 2 monthly"
+        self.snapshots = "Timeshift, off until you set it up"
         self.profile = "i3 + Egyptian rice, applications preinstalled"
         self.audio = "PulseAudio"
         self.network = "NetworkManager"
