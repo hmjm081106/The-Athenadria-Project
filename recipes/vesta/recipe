@@ -57,6 +57,8 @@ stage() {
     done
     install -Dm755 work/sleep.d/athenadria-lock "$STAGE/etc/vesta/sleep.d/athenadria-lock"
     install -Dm644 work/tmpfiles.d/athenadria.conf "$STAGE/etc/tmpfiles.d/athenadria.conf"
+    # the power menu's reboot, power off and suspend, for wheel, no password
+    install -Dm440 work/sudoers.d/vesta-power "$STAGE/etc/sudoers.d/vesta-power"
     # the tests (they boot this machine in a virtual machine, writing nothing)
     install -d "$STAGE/usr/local/share/vesta/tests"
     cp work/tests/*.sh work/tests/*.c work/tests/*.aeg "$STAGE/usr/local/share/vesta/tests/"

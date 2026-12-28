@@ -38,7 +38,7 @@ font-2 = "Noto Sans Egyptian Hieroglyphs:size=11;2"
 
 modules-left = menu sep athenadria sep powermenu
 modules-center = time date
-modules-right = bluetooth sep wifi sep volume sep
+modules-right = bluetooth sep wifi sep volume sep battery
 
 cursor-click = pointer
 enable-ipc = true
@@ -170,6 +170,13 @@ label-foreground = ${colors.cream}
 click-left = setsid ~/.config/polybar/scripts/bluetooth_menu.sh &
 click-right = setsid ~/.config/polybar/scripts/bluetooth_menu.sh &
 
+
+[module/battery]
+type = custom/script
+exec = ~/.config/polybar/scripts/battery.sh
+interval = 30
+format = <label>
+label = %output%
 
 [module/volume]
 type = custom/script

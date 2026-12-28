@@ -1,0 +1,12 @@
+# /etc/sudoers.d/vesta-power - the power menu's commands, without a password.
+#
+# polybar's power menu runs these with `sudo -n`, which fails rather than
+# prompt; without this file Reboot, Shut down and Suspend did nothing on an
+# installed system (2026-12-28). Exact paths and arguments only, and only for
+# wheel: the same set a person at the keyboard can already reach through the
+# power key and the lid, which vesta-power acts on as root.
+Cmnd_Alias VESTA_POWER = /usr/local/lib/vesta/bin/poweroff, \
+                         /usr/local/lib/vesta/bin/reboot, \
+                         /usr/local/sbin/vesta-power suspend, \
+                         /usr/bin/tee /sys/firmware/acpi/platform_profile
+%wheel ALL=(root) NOPASSWD: VESTA_POWER

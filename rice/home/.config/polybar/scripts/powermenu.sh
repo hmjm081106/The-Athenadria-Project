@@ -54,6 +54,20 @@ profile_menu() {
 }
 
 # Build the top-level menu, labelling the profile entry with the current one.
+# Suspend, reboot, power off: through whichever init is running (Vesta's own
+# commands under Vesta, systemctl under systemd). Each is allowed without a
+# password by /etc/sudoers.d/vesta-power, which the vesta package installs.
+power() {
+    if [ "$(cat /proc/1/comm 2>/dev/null)" = vesta ]; then
+        case "$1" in
+            suspend) sudo -n /usr/local/sbin/vesta-power suspend ;;
+            *)       sudo -n "/usr/local/lib/vesta/bin/$1" ;;
+        esac
+    else
+        sudo -n systemctl "$1"
+    fi
+}
+
 menu='󰌾  Lock\n󱄄  Suspend\n'
 if [ -r "$PROFILE" ]; then
     menu+="󰓅  Power profile  ($(cat "$PROFILE" 2>/dev/null))\n"
@@ -74,7 +88,7 @@ case "$choice" in
     *Suspend*)
         # Lock first so the screen is not left unlocked on resume.
         command -v i3lock >/dev/null 2>&1 && i3lock -c 081022 -e -f
-        sudo -n systemctl suspend
+        power suspend
         ;;
     *"Power profile"*)
         profile_menu
@@ -83,10 +97,10 @@ case "$choice" in
         confirm "Log out" && i3-msg exit
         ;;
     *Reboot*)
-        confirm "Reboot" && sudo -n systemctl reboot
+        confirm "Reboot" && power reboot
         ;;
     *"Shut down"*)
-        confirm "Shut down" && sudo -n systemctl poweroff
+        confirm "Shut down" && power poweroff
         ;;
 esac
 exit 0
