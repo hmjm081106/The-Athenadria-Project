@@ -120,6 +120,13 @@ TREES = (
     # GRUB's font - went with systemd and GRUB: the lock hook is now the
     # vesta package's /etc/vesta/sleep.d/athenadria-lock.)
     Tree("/usr/lib/gdk-pixbuf-2.0", "unowned", "the image loader cache"),
+    # Installed by recipes/leaena/tools/install-act-layer.sh, not the leaena
+    # package, so no package owns them; its sudoers rule is an unowned /etc
+    # file and travels with stage 3's sweep, but these did not, and Leaena
+    # could not apply a single update or repair on an installed system.
+    Tree("/usr/lib/leaena", "unowned",
+         "Leaena's act layer: the root helper she applies updates and "
+         "repairs through, and her password dialog"),
     # "unowned" though no package owns a recipe: only that mode copies from
     # the scanned list, so only it honours NEVER and the exclude below.
     Tree("/var/lib/minerva/recipes", "unowned",

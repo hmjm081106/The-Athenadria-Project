@@ -179,6 +179,10 @@ paths, _b, _s = X.scan(tree, set(), source_root=f.tmp)
 check("athenadria-craft is refused from any tree", paths == [], str(paths))
 f.close()
 
+print("\nLeaena's act layer travels")
+check("/usr/lib/leaena is installed by stage 3",
+      any(t.path == "/usr/lib/leaena" and not t.optional for t in X.TREES))
+
 # ------------------------------------------------------------------- rsync --
 print("\nthe rsync command preserves what must be preserved")
 tree = X.Tree("/var/lib/flatpak", "whole", "test")
