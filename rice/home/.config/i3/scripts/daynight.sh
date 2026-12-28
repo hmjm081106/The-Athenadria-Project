@@ -87,7 +87,11 @@ if [ "$mode" != "$previous_mode" ] && [ -n "$old_wallpaper" ]; then
     crossfade_pid=$!
     ~/.config/i3/scripts/apply_rice_variant.sh "$mode"
     wait "$crossfade_pid"
-elif [ -n "$rice_drifted" ]; then
+elif [ -n "$rice_drifted" ] || [ "$(cat ~/.cache/rice_variant 2>/dev/null)" != "$mode" ]; then
+    # rice_variant is written only by apply_rice_variant.sh, so a fresh
+    # install (no previous mode, no crossfade) lands here too: without this
+    # its configs stayed on whichever variant the skeleton shipped while the
+    # wallpaper and palette followed the clock - half day, half night.
     # Same mode as the previous run, but the rice drifted out of sync -- re-assert
     # it. No crossfade: the wallpaper is already correct for this mode. This runs
     # at most once per drift, since apply_rice_variant.sh brings the live sheets
