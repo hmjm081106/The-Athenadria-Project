@@ -1,0 +1,12 @@
+[Desktop Entry]
+# Shadows /usr/share/applications/timeshift-gtk.desktop. Its timeshift-launcher
+# prefers pkexec, which needs a polkit agent this desktop does not run, so the
+# launch died with no window. sudo in a terminal asks for the password instead.
+Name=Timeshift
+GenericName=System Restore Utility
+Comment=System Restore Utility
+Exec=alacritty --title Timeshift -e sudo timeshift-gtk
+Type=Application
+Terminal=false
+Icon=timeshift
+Categories=System;
