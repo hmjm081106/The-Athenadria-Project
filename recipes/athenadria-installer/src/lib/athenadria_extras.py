@@ -72,6 +72,8 @@ NEVER = re.compile(
     # weight at best; the runner offered to erase the disk it ran from.
     r"|/opt/athenadria-installer(/|$)"
     r"|/usr/local/bin/athenadria-(guided|install-boot)$"
+    # A private project: never on another machine, whatever tree it is in.
+    r"|/athenadria-craft(/|$)"
     r"|\.pyc$)")
 
 
@@ -118,6 +120,12 @@ TREES = (
     # GRUB's font - went with systemd and GRUB: the lock hook is now the
     # vesta package's /etc/vesta/sleep.d/athenadria-lock.)
     Tree("/usr/lib/gdk-pixbuf-2.0", "unowned", "the image loader cache"),
+    # "unowned" though no package owns a recipe: only that mode copies from
+    # the scanned list, so only it honours NEVER and the exclude below.
+    Tree("/var/lib/minerva/recipes", "unowned",
+         "Minerva's recipes; without them `minerva build` and `minerva "
+         "update` have nothing to build from, and no app can be added",
+         exclude=(r"\.old(/|$)",)),
     # 5 GiB of weights. The app works without them - it downloads on demand -
     # so this is a size decision rather than a correctness one.
     Tree("/var/lib/ollama", "whole",

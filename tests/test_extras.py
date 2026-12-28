@@ -159,6 +159,26 @@ check("the real file is kept", any(p.endswith("/real") for p in paths),
       str(paths))
 f.close()
 
+print("\nthe recipe store goes, without the private project or old copies")
+f = Fixture()
+f.write("/var/lib/minerva/recipes/which/recipe", "name=which")
+f.write("/var/lib/minerva/recipes/athenadria-craft/recipe", "private")
+f.write("/var/lib/minerva/recipes/leaena.old/recipe", "old")
+tree = [t for t in X.TREES if t.path == "/var/lib/minerva/recipes"][0]
+paths, _b, _s = X.scan(tree, set(), source_root=f.tmp)
+check("an ordinary recipe is installed",
+      paths == ["/var/lib/minerva/recipes/which/recipe"], str(paths))
+check("the store is copied from the list, so the excludes hold",
+      tree.mode == "unowned")
+f.close()
+
+f = Fixture()
+f.write("/opt/athenadria-craft/bin/game", "private")
+tree = X.Tree("/opt", "unowned", "test")
+paths, _b, _s = X.scan(tree, set(), source_root=f.tmp)
+check("athenadria-craft is refused from any tree", paths == [], str(paths))
+f.close()
+
 # ------------------------------------------------------------------- rsync --
 print("\nthe rsync command preserves what must be preserved")
 tree = X.Tree("/var/lib/flatpak", "whole", "test")
