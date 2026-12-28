@@ -243,6 +243,14 @@ HOME_SKELETON = (
     # same quiet landmine: the next export-home-rice.py --apply
     # would have deleted it from the repository without a word.
     ".local/share/applications/firefox.desktop",
+    # Committed to the rice but missing from this list until 2026-12-28, so
+    # the first real install had none of them: the Firefox menu entry above
+    # calls firefox-launch.sh and failed with "No such file or directory".
+    ".local/bin/firefox-launch.sh",          # Firefox from rofi, polybar, $mod+b
+    ".local/share/applications/timeshift-gtk.desktop",  # sudo, not pkexec
+    ".config/firejail/firefox.local",        # lets the sandbox see the rice
+    ".icons/Egyptian",                       # the cursor theme
+    ".icons/default",                        # which makes it the default
 )
 
 # Never copied, even from inside an allowlisted directory. The rice tree
