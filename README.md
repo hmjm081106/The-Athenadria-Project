@@ -9,10 +9,10 @@ download it from [athenadria.org](https://athenadria.org).
 
 ### Contact
 
-Athenadria is maintained, not developed: it will not get new features, but
-problems in 2.0 are still looked at. To report a bug or ask a question, email
-the maintainer at **athenadriadeveloper@gmail.com**. Say what you were doing,
-what happened, and what you expected to happen.
+I'm no longer adding new features to Athenadria, but I still look after it.
+If you find a bug or have a question, email me at
+**athenadriadeveloper@gmail.com** and tell me what you were doing and what went
+wrong. I will try my best to fix it.
 
 The guides ship with it, in `~/Documents/Athenadria` on every install, and
 are here in [`rice/home/Documents/Athenadria`](rice/home/Documents/Athenadria):
