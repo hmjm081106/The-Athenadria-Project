@@ -4,7 +4,15 @@
 
 **Athenadria is complete and no longer in development.** 2.0 (codename
 `leaena`) is its final version: there will be no 2.1 or 3.0, and no new
-features. The ISO built from this repository on 2026-12-29 is the release.
+features. The ISO built from this repository on 2026-12-30 is the release:
+download it from [athenadria.org](https://athenadria.org).
+
+### Contact
+
+Athenadria is maintained, not developed: it will not get new features, but
+problems in 2.0 are still looked at. To report a bug or ask a question, email
+the maintainer at **athenadriadeveloper@gmail.com**. Say what you were doing,
+what happened, and what you expected to happen.
 
 The guides ship with it, in `~/Documents/Athenadria` on every install, and
 are here in [`rice/home/Documents/Athenadria`](rice/home/Documents/Athenadria):
