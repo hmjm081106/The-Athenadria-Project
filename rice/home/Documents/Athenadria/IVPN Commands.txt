@@ -1,0 +1,300 @@
+===============================================================================
+IVPN COMMANDS
+Using the VPN from the terminal - what every command does, in plain words.
+===============================================================================
+
+HOW IT FITS TOGETHER ON ATHENADRIA
+----------------------------------
+There are two pieces:
+
+    ivpn-service    the DAEMON. It runs in the background as root, started
+                    by Vesta at boot, and does the real work: tunnels,
+                    firewall, DNS.
+    ivpn            the COMMAND you type. It only talks to the daemon.
+
+So you never need sudo for `ivpn` itself - the daemon already has the power.
+
+Everything here is built from source by Minerva: ivpn, and the helpers it
+uses - wireguard-go, openvpn, dnscrypt-proxy, obfs4proxy and v2ray. This
+kernel has no built-in WireGuard, so WireGuard runs through wireguard-go.
+
+Every command explains itself:
+
+    ivpn -h                 list of all commands
+    ivpn connect -h         everything `connect` can do (same for any command)
+
+
+===============================================================================
+YOUR ACCOUNT ID IS YOUR PASSWORD
+===============================================================================
+
+IVPN has no username or password. The account ID (it looks like
+i-XXXX-XXXX-XXXX) is the whole login. Anyone who has it can use your account.
+
+    - Never paste it into a chat, a forum, a screenshot, or a file.
+    - Typed normally, it lands in your shell history (~/.bash_history).
+
+THE SAFE WAY TO LOG IN - the ID never appears on screen or in history:
+
+    read -rs IVPN_ID           (type the ID, press Enter - nothing is shown)
+    ivpn login "$IVPN_ID"
+    unset IVPN_ID
+
+If you already typed it into a command, remove it from history in THAT
+terminal before closing it:
+
+    for n in $(history | grep "ivpn login" | awk '{print $1}' | sort -rn); do history -d $n; done
+    history -w
+
+To see and remove devices signed in to your account, turn on Device
+Management at  https://www.ivpn.net/account/device-management
+
+
+===============================================================================
+EVERYDAY
+===============================================================================
+
+ivpn status
+    The one to check first. Logged in? Connected? To where? Firewall on?
+
+ivpn connect -fastest
+    Connect to the fastest server. This is the one you will use most.
+
+ivpn connect -cc CH -fastest
+    Fastest server in one country. Any two-letter country code: US, CH, NL,
+    DE, SE, GB, CA, JP ...
+
+ivpn connect -city Zurich
+    Connect to a server in a city.
+
+ivpn connect -last
+    Reconnect to wherever you were last time.
+
+ivpn disconnect
+    Turn the VPN off.
+
+ivpn connection -pause 15
+    Pause the VPN for 15 minutes (1 to 1440), then it comes back by itself.
+    End the pause early with:   ivpn connection -resume
+
+    Note: plain `ivpn connect` with nothing after it fails with
+    "bad parameter" - it needs to know WHERE. Add -fastest.
+
+
+===============================================================================
+FINDING A SERVER
+===============================================================================
+
+ivpn servers
+    Every server.
+
+ivpn servers -cc US
+    Only one country.
+
+ivpn servers -ping
+    Pings them all and shows which are closest to you.
+
+ivpn servers -load
+    Shows how busy each one is.
+
+
+===============================================================================
+PROTOCOL: WIREGUARD OR OPENVPN
+===============================================================================
+
+WireGuard is the default: faster, simpler, the one to use normally.
+
+ivpn connect -fastest -p wg          WireGuard (the default)
+ivpn connect -fastest -p ovpn        OpenVPN
+
+OpenVPN is slower but it can disguise itself (see OBFUSCATION below), which
+WireGuard cannot.
+
+
+===============================================================================
+THE KILL SWITCH (FIREWALL)
+===============================================================================
+
+The IVPN firewall blocks ALL internet traffic that is not going through the
+VPN. If the VPN drops, nothing leaks out - the internet simply stops until
+the VPN is back. `ivpn connect` turns it on for you automatically.
+
+ivpn firewall                   is it on?
+ivpn firewall -on               turn it on
+ivpn firewall -off              turn it off
+ivpn firewall -lan_allow        let the firewall allow your home network
+                                (printers, other computers, your router)
+ivpn firewall -lan_block        block the home network again
+
+ivpn firewall -persistent_on
+    The firewall starts at BOOT, before you have even logged in, so not one
+    packet can leave the machine outside the VPN. Strongest setting.
+
+    WARNING: with this on, the internet does not work at all until you
+    connect the VPN. Turn it off with:   ivpn firewall -persistent_off
+
+ivpn connect -fastest -fw_off
+    Connect WITHOUT turning the firewall on (only works if it was off).
+
+
+===============================================================================
+ANTITRACKER - BLOCKS ADS, TRACKERS AND MALWARE SITES
+===============================================================================
+
+Works by filtering DNS, through dnscrypt-proxy.
+
+ivpn connect -fastest -antitracker          for this connection only
+ivpn connect -fastest -antitracker_hard     "hardcore" - also blocks all of
+                                            Google and Facebook's domains.
+                                            Strong, and it WILL break sites.
+
+To make it the default for every connection:
+
+ivpn antitracker -on
+ivpn antitracker -on_hardcore
+ivpn antitracker -off
+ivpn antitracker -show_blocklists           the block lists you can choose
+
+
+===============================================================================
+DNS
+===============================================================================
+
+While connected, IVPN uses its own private DNS. To use your own instead:
+
+ivpn dns 9.9.9.9                one server
+ivpn dns -add 1.1.1.1           add another
+ivpn dns -doh https://cloudflare-dns.com/dns-query 1.1.1.1
+                                encrypted DNS (DNS-over-HTTPS)
+ivpn dns -off                   back to IVPN's DNS
+
+Custom DNS is ignored while AntiTracker is on - AntiTracker is a DNS filter
+itself.
+
+
+===============================================================================
+OBFUSCATION - WHEN A NETWORK BLOCKS VPNs
+===============================================================================
+
+Some networks (hotels, schools, some countries) detect and block VPNs.
+Obfuscation disguises the VPN as ordinary traffic. Not needed at home.
+
+ivpn connect -fastest -p ovpn -o obfs4      OpenVPN disguised by obfs4proxy
+ivpn connect -fastest -v2ray quic           disguised by v2ray (looks like QUIC)
+ivpn connect -fastest -v2ray tcp            disguised by v2ray (looks like TCP)
+
+Try obfs4 first. If it is still blocked, try v2ray.
+
+
+===============================================================================
+SPLIT TUNNEL - SOME APPS OUTSIDE THE VPN
+===============================================================================
+
+Sometimes one app should NOT use the VPN (a bank site that blocks VPNs, a
+game that wants the lowest ping).
+
+ivpn exclude PROGRAM
+    Start that program outside the VPN. Everything else stays inside.
+    Example:   ivpn exclude ping 1.1.1.1
+
+ivpn splittun                   what is excluded right now
+ivpn splittun -off              turn split tunnel off
+ivpn splittun -clean            clear the whole list
+
+The reverse - ONLY chosen apps use the VPN, everything else goes direct:
+
+ivpn splittun -inverse_on
+ivpn splittun -inverse_off
+
+    Not yet tested on Athenadria with Firefox, which starts through firejail.
+    Try it with a simple program first.
+
+
+===============================================================================
+CONNECT AUTOMATICALLY
+===============================================================================
+
+ivpn autoconnect                       current setting
+ivpn autoconnect -on_launch on         connect as soon as the computer boots
+ivpn autoconnect -on_launch off        stop doing that
+
+Pair it with  ivpn firewall -persistent_on  and nothing ever leaves the
+machine outside the VPN, from power-on.
+
+
+===============================================================================
+ACCOUNT AND KEYS
+===============================================================================
+
+ivpn account                  your plan and when it runs out
+ivpn logout                   sign this computer out
+ivpn logout -firewall_off     sign out AND turn the firewall off
+
+"You've reached the session limit":
+    Your plan allows a set number of devices. Either sign out somewhere
+    else, or:
+        ivpn login -force "$IVPN_ID"
+    which signs out EVERY other device on the account.
+
+ivpn wgkeys                   your WireGuard keys
+ivpn wgkeys -regenerate       make new ones now
+ivpn wgkeys -rotation_interval 7
+                              replace them automatically every 7 days (1-30)
+
+
+===============================================================================
+IS IT ACTUALLY WORKING?
+===============================================================================
+
+ivpn status
+    Should say  VPN : CONNECTED.
+
+curl https://ipinfo.io
+    Shows the address the internet sees. Connected, it should be the VPN
+    server's city, not yours. Run it again disconnected to compare.
+
+ivpn --version
+    The version and its Julian Day build stamp.
+
+
+===============================================================================
+IF SOMETHING GOES WRONG
+===============================================================================
+
+"Failed to connect to IVPN daemon" or nothing answers:
+    The daemon is not running. Check it:
+        pgrep -a ivpn-service          (prints a line if it is running)
+    Restart it - stop it, and Vesta starts it again by itself:
+        sudo pkill -x ivpn-service
+    Read its recent log:
+        sudo tail -n 50 /var/log/vesta/ivpn.log
+
+No internet at all, VPN or not:
+    The firewall (kill switch) is probably still on with no VPN connected.
+        ivpn firewall -off
+    If it comes back at every boot:
+        ivpn firewall -persistent_off
+
+Connects but websites do not load:
+    Try the other protocol:     ivpn connect -fastest -p ovpn
+    Or turn AntiTracker off:    ivpn antitracker -off
+
+On a network that blocks VPNs:
+    See OBFUSCATION above.
+
+
+===============================================================================
+WHERE THINGS LIVE
+===============================================================================
+
+/usr/bin/ivpn                       the command
+/usr/bin/ivpn-service               the daemon
+/opt/ivpn/etc/                      its settings, server list, firewall
+                                    scripts and keys (root only)
+/opt/ivpn/mutable/                  what the daemon remembers between boots
+/etc/vesta/vesta.conf               how Vesta starts it (the "start ivpn" line)
+/var/log/vesta/ivpn.log             what the daemon prints (root only)
+
+Check the packages behind it all:
+    minerva info ivpn
+    minerva verify ivpn

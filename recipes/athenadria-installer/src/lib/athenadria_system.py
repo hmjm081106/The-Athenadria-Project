@@ -256,6 +256,9 @@ HOME_SKELETON = (
     ".config/firejail/firefox.local",        # lets the sandbox see the rice
     ".icons/Egyptian",                       # the cursor theme
     ".icons/default",                        # which makes it the default
+    # Athenadria's own guides: Minerva, recipes, Aegis, Athenadria3D, IVPN.
+    # Their own folder, so the rest of Documents stays the user's.
+    "Documents/Athenadria",
 )
 
 # Never copied, even from inside an allowlisted directory. The rice tree

@@ -1,0 +1,335 @@
+===============================================================================
+HOW TO WRITE A MINERVA RECIPE
+Write it, compile it, install it, and put it in the app menu - step by step.
+===============================================================================
+
+A recipe is one small shell file that tells Minerva three things:
+
+    1. where to download the source code
+    2. how to compile it
+    3. where the finished files go
+
+Minerva does the rest: downloads, checks the download has not been tampered
+with, compiles, packages, and records every file so `minerva verify` can
+watch over it forever after.
+
+Commands that CHANGE the system need sudo. Commands that only LOOK do not.
+
+
+===============================================================================
+THE SHORT VERSION                        (come back here once you know it)
+===============================================================================
+
+    1. mkdir ~/src/athenadria/recipes/NAME
+    2. write ~/src/athenadria/recipes/NAME/recipe
+    3. get the sha256 of the source download and put it in the recipe
+    4. sudo rm -rf /var/lib/minerva/recipes/NAME
+       sudo cp -a ~/src/athenadria/recipes/NAME /var/lib/minerva/recipes/NAME
+    5. sudo minerva build --install /var/lib/minerva/recipes/NAME/recipe
+    6. minerva info NAME
+       minerva verify
+    7. rm -f ~/.cache/rofi3.druncache        then press  Mod+d
+
+
+===============================================================================
+STEP 1 - MAKE A FOLDER FOR IT
+===============================================================================
+
+Every recipe lives in its own folder, named after the package:
+
+    mkdir ~/src/athenadria/recipes/cowsay
+
+Write it HERE first - this is the repository, the copy that gets saved to
+GitHub. Minerva itself reads a second copy (step 4).
+
+
+===============================================================================
+STEP 2 - WRITE THE RECIPE
+===============================================================================
+
+Create the file   ~/src/athenadria/recipes/cowsay/recipe
+
+Here is the template. Copy it and fill in the blanks:
+
+    name=cowsay
+    version=3.8.4
+    release=1
+    summary="One line saying what it is"
+    homepage=https://example.org
+    license="GPL-3.0"
+
+    sources=(https://example.org/download/cowsay-${version}.tar.gz)
+    sha256=(PUT-THE-DIGEST-HERE)
+
+    build() {
+        cd cowsay-$version
+        ./configure --prefix=/usr --sysconfdir=/etc
+        make
+    }
+
+    stage() {
+        cd cowsay-$version
+        make install DESTDIR="$STAGE"
+    }
+
+What each line means:
+
+    name        the package name. Must match the folder name.
+    version     the upstream version you are building.
+    release     YOUR revision of the recipe. Start at 1. Every time you
+                change the recipe and rebuild the SAME version, add 1.
+                (If you forget, the new package collides with the old one.)
+    summary     shown by `minerva info` and `minerva list`.
+    sources     the download. ${version} is filled in for you, so next
+                time you only change the version line.
+    sha256      the fingerprint of the download - see step 3.
+
+The three steps Minerva runs, in this order:
+
+    prepare()   optional - fix up the source before compiling
+    build()     optional - compile it (fonts and scripts need none)
+    stage()     REQUIRED - copy the finished files into $STAGE
+
+Define anything else and Minerva refuses to run it. That is on purpose.
+
+    $STAGE IS THE WHOLE RULE.
+    $STAGE is an empty folder that becomes the package. Write everything into
+    $STAGE/usr/..., $STAGE/etc/... and so on - never straight into /usr.
+    A recipe that writes to /usr directly changes your live system AND
+    produces an empty package.
+
+Which build() to write depends on how the project builds:
+
+  - autotools (has a ./configure)
+        ./configure --prefix=/usr --sysconfdir=/etc
+        make
+    and in stage():   make install DESTDIR="$STAGE"
+
+  - meson (has meson.build)
+        meson setup build --prefix=/usr --sysconfdir=/etc --buildtype=release
+        meson compile -C build
+    and in stage():   meson install -C build --destdir "$STAGE"
+
+  - cmake (has CMakeLists.txt)
+        cmake -B build -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+        cmake --build build
+    and in stage():   DESTDIR="$STAGE" cmake --install build
+
+  - Go (has go.mod) - this is exactly how v2ray is built:
+        export PATH=/opt/go/bin:$PATH
+        export GOPATH="$PWD/.gopath" GOCACHE="$PWD/.gocache"
+        export GOFLAGS=-mod=mod CGO_ENABLED=0
+        go build -o PROGRAM -trimpath -ldflags "-s -w" ./PATH/TO/MAIN
+    and in stage():   install -Dm755 PROGRAM "$STAGE/usr/bin/PROGRAM"
+
+  `install -Dm755 FILE DEST` copies FILE to DEST, creates any missing folders,
+  and makes it executable. Use -Dm644 for files that are not programs.
+
+The "cd cowsay-$version" line: a tarball unpacks into a folder, and you have
+to go into it. To find the folder's real name, look inside the download:
+
+    tar tzf cowsay-3.8.4.tar.gz | head -1
+
+GitHub tarballs drop a leading "v": tag v5.12.1 unpacks to NAME-5.12.1.
+
+
+===============================================================================
+STEP 3 - THE SHA256 FINGERPRINT
+===============================================================================
+
+This proves the download is exactly the file you tested, and not something
+swapped in later. Minerva checks it BEFORE unpacking anything, and a mismatch
+stops the build cold.
+
+    cd /tmp
+    curl -LO https://example.org/download/cowsay-3.8.4.tar.gz
+    sha256sum cowsay-3.8.4.tar.gz
+
+Copy the long string it prints into the recipe:
+
+    sha256=(0a1b2c3d...the whole thing...)
+
+One digest per source, in the same order as sources=().
+
+When you bump the version you MUST get a new digest. A new version is a new
+file.
+
+
+===============================================================================
+STEP 4 - COPY IT INTO THE STORE
+===============================================================================
+
+    sudo rm -rf /var/lib/minerva/recipes/cowsay
+    sudo cp -a ~/src/athenadria/recipes/cowsay /var/lib/minerva/recipes/cowsay
+
+Minerva builds from /var/lib/minerva/recipes, NOT from ~/src. If you fix the
+recipe in ~/src and forget this step, Minerva builds the OLD recipe and your
+fix does nothing. This has caught us more than once - do it every time.
+
+
+===============================================================================
+STEP 5 - COMPILE AND INSTALL
+===============================================================================
+
+    sudo minerva build --install /var/lib/minerva/recipes/cowsay/recipe
+
+Note: it takes a PATH to the recipe file, not a name.
+`sudo minerva build cowsay` will not work.
+
+Without --install it only builds, and leaves the finished package in
+/var/cache/minerva/packages/ for you to install later:
+
+    sudo minerva install /var/cache/minerva/packages/cowsay-3.8.4-1.mnv.zst
+
+Even if it compiles, Minerva can still REFUSE the package. That is the lint
+check, and each rule caught a real problem on this system:
+
+    files under /usr/etc      you forgot --sysconfdir=/etc
+    files under /usr/local    you forgot --prefix=/usr
+                              (if it really is your own software and SHOULD
+                              live in /usr/local, add  options=(local))
+    a .so with no headers     nothing could ever build against it
+    stage() made no files     the install step did nothing
+
+If the build fails, read the log:
+
+    /var/tmp/minerva/cowsay-3.8.4-1.log
+
+Minerva also prints a line starting "what this looks like:" naming the kind
+of failure. Start there.
+
+
+===============================================================================
+STEP 6 - CHECK IT
+===============================================================================
+
+    minerva info cowsay        version, file count, what it needs
+    minerva files cowsay       every file it installed
+    minerva verify             should still say 0 with problems
+    cowsay hello               actually run it
+
+
+===============================================================================
+STEP 7 - PUT IT IN THE APP MENU
+===============================================================================
+
+The menu (Mod+d) shows every ".desktop" file in /usr/share/applications.
+It is sorted alphabetically by the app's Name, so a new app slots into place
+by itself.
+
+FIRST CHECK: many programs install their own .desktop file during
+`make install`. Look before writing one:
+
+    minerva files cowsay | grep desktop
+
+If one is listed, you are done - skip to "Make it show up" below.
+
+IF THERE IS NONE, add one in stage(). Put this at the END of stage():
+
+    install -d "$STAGE/usr/share/applications"
+    cat > "$STAGE/usr/share/applications/cowsay.desktop" <<'EOF'
+    [Desktop Entry]
+    Type=Application
+    Name=Cowsay
+    Comment=A talking cow
+    Exec=cowsay
+    Icon=cowsay
+    Terminal=true
+    Categories=Utility;
+    EOF
+
+(Inside the recipe, start the [Desktop Entry] lines at the left margin.
+They are indented here only so they read cleanly.)
+
+What each line means:
+
+    Name        what the menu shows, and what it sorts by
+    Exec        the command to run. Add %F if it opens files, %U for links
+    Icon        an icon NAME (no path, no .png) - see below
+    Terminal    true for console programs like htop, false for windows
+    Categories  where it belongs; Utility; Game; Graphics; Network; ...
+
+The ICON: install a picture under the same name the Icon= line uses:
+
+    install -Dm644 cowsay.png \
+        "$STAGE/usr/share/icons/hicolor/256x256/apps/cowsay.png"
+
+or an SVG:
+
+    install -Dm644 cowsay.svg \
+        "$STAGE/usr/share/icons/hicolor/scalable/apps/cowsay.svg"
+
+To hide an entry from the menu (a helper, not an app), add  NoDisplay=true.
+
+Make it show up:
+
+    rm -f ~/.cache/rofi3.druncache
+
+The menu remembers its list. Until that cache is cleared, a new app will not
+appear. Then press Mod+d.
+
+If the icon does not show:
+
+    sudo gtk-update-icon-cache -f /usr/share/icons/hicolor
+
+Check the .desktop file is written correctly:
+
+    desktop-file-validate /usr/share/applications/cowsay.desktop
+
+And check the app really STARTS from the menu, not just that it exists:
+
+    ~/src/athenadria/bin/athenadria-appcheck
+
+
+===============================================================================
+CHANGING A RECIPE LATER
+===============================================================================
+
+  - NEW VERSION of the program:
+        change version=, set release=1, get a NEW sha256, then steps 4-6.
+        (or let Minerva do the version hunt: `sudo minerva upgrade cowsay`)
+
+  - SAME VERSION, recipe fixed:
+        add 1 to release=, then steps 4-6.
+
+  - Fix a bug in the upstream source? Do not use a bare `sed` - use
+    needs_patch, so the recipe tells you the day upstream fixes it.
+    See "Patching upstream" in ~/src/athenadria/PACKAGING.md.
+
+
+===============================================================================
+TRAPS THAT HAVE ACTUALLY COST TIME HERE
+===============================================================================
+
+  - build takes a PATH, not a name.
+  - Copy to the STORE (step 4) every single time you edit.
+  - Bump release= or the new package collides with the old one.
+  - A wrong sha256 is a refusal, not a warning.
+  - $STAGE or nothing.
+  - Two packages cannot own the same FILE (folders are fine). Check first:
+        minerva owns /usr/bin/whatever
+  - A package made only of symlinks: Minerva cannot see what they point to.
+    Check the target exists in stage() and fail if it does not - a failed
+    build beats a broken link. ~/src/athenadria/recipes/unzip/recipe and the
+    ivpn recipe both do this.
+  - Something the program RUNS (instead of links) is invisible to Minerva.
+    List it so the dependency is recorded:
+        needs_run=(openvpn wireguard-go)
+
+
+===============================================================================
+REAL RECIPES TO LEARN FROM
+===============================================================================
+
+All in ~/src/athenadria/recipes/ :
+
+    dejavu-fonts      the smallest: no compiling, just copy files
+    unzip             no download at all, symlinks, checks its targets
+    obfs4proxy        a small Go program, one file out
+    v2ray             a Go program whose main lives in ./main
+    openvpn           classic ./configure && make
+    dosbox-staging    meson, plus six upstream bugs patched properly
+    ivpn              the big one: two Go programs, config files, a background
+                      service, and symlinks to three helper packages
+
+The full reference is ~/src/athenadria/PACKAGING.md.

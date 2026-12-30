@@ -1,0 +1,58 @@
+===============================================================================
+GETTING STARTED WITH ATHENADRIA
+A Linux operating system built from scratch - its own package manager, its own
+tools, its own look. Nothing here is borrowed from another distribution.
+===============================================================================
+
+WHAT IT IS
+----------
+Athenadria is a from-source Linux system. Every program on it was built here,
+and every one is tracked by its own package manager, Minerva. The desktop is
+themed in gold and lapis and shifts with the time of day. Dates are Julian.
+
+
+INSTALLING AND UPDATING SOFTWARE  (Minerva)
+-------------------------------------------
+Minerva is the package manager. Anything that only LOOKS needs no sudo; anything
+that CHANGES the system needs sudo.
+
+    minerva list                 everything installed, with versions
+    minerva info firefox         all about one package on one screen
+    minerva verify               check nothing changed behind your back
+
+    minerva check                ask every project for its newest version
+                                 (slow - there are 300+ of them)
+    minerva outdated             what has an update waiting
+    sudo minerva upgrade         update everything   (one: sudo minerva upgrade firefox)
+
+Look before you leap - these change nothing, they just show you what WOULD happen:
+
+    minerva install thing.mnv.zst --dry-run
+    minerva remove firefox --dry-run      (tells you exactly what would break)
+
+One thing that catches people out: "upgrade" moves a package to a NEWER version;
+"cascade" rebuilds the version you already have. If you want updates, use upgrade.
+
+The full, plain-language guide is next door:  ~/Documents/Athenadria/Minerva Commands.txt
+
+
+IF SOMETHING LOOKS WRONG
+------------------------
+    sudo minerva verify                        check every file against its record
+    python3 /usr/lib/minerva/test_minerva.py   check Minerva itself (65 tests)
+    build logs live in                         /var/tmp/minerva/
+
+More detail (all in ~/Documents/Athenadria):
+    Minerva Commands.txt                every command, in plain words
+    How to Write a Minerva Recipe.txt   making your own package
+    aegis-handbook.pdf                  the Aegis language, Athenadria's own
+    How to Use Athenadria3D.txt         the 3D desktop
+    IVPN Commands.txt                   the VPN
+
+
+THE IDEA
+--------
+Athenadria owns its whole stack - the package manager reads what programs really
+link against, not what a text file claims; the tools are written here; the look
+is its own. It does not sit on top of another distribution. It is its own thing.
+===============================================================================

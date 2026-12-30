@@ -1,0 +1,368 @@
+===============================================================================
+MINERVA COMMANDS
+Athenadria's package manager - what every command does, in plain words.
+===============================================================================
+
+WHAT MAKES MINERVA DIFFERENT
+----------------------------
+Most package managers believe what a package SAYS it needs. Minerva opens the
+actual program files and reads what they really load. So when it tells you
+"cemu needs libfmt.so.11", that is not a claim from a text file - it read it
+out of the binary.
+
+That is why the commands below can answer questions other package managers
+cannot.
+
+A NOTE ON "sudo"
+----------------
+Anything that CHANGES the system needs sudo in front of it. Anything that only
+LOOKS at something does not. Each command below says which it is.
+
+
+===============================================================================
+THE HANDFUL YOU'LL ACTUALLY USE
+===============================================================================
+If you never read past this box, these are the day-to-day ones:
+
+    minerva list                 what is installed
+    minerva info firefox         everything about one package
+    minerva verify               has anything changed that should not have?
+    minerva check                ask every project what is new     (then ->)
+    minerva outdated             what has an update waiting
+    sudo minerva upgrade         install those updates
+
+Everything else below answers a more specific question. These six are the day.
+
+
+===============================================================================
+EVERYDAY: LOOKING THINGS UP          (no sudo needed)
+===============================================================================
+
+minerva list
+    Every package installed, with its version. 360 of them right now.
+    Count them yourself with:  minerva list | wc -l
+
+minerva info firefox
+    Everything about one package on one screen: version, when you installed it,
+    how many files it owns, what it needs, and how many things need it.
+
+minerva files firefox
+    Every single file that package put on your system.
+
+minerva owns /usr/bin/git
+    The reverse: you point at a file, it tells you which package put it there.
+    Useful when you find a file and have no idea where it came from.
+
+minerva verify
+    Checks every installed file against a fingerprint taken when it was
+    installed. Tells you if anything changed behind your back.
+    Do one package with:  minerva verify firefox
+
+    It should say "0 with problems". If it does not, read what it lists
+    before doing anything else. A file in /usr/bin, /usr/sbin, /usr/libexec,
+    or anything setuid is worth stopping for. A .desktop file, a header, a
+    .pc file or an icon almost always means you or an update changed it.
+
+    Run as yourself, it also says something like "29 file(s) could not be
+    read; re-run as root". That is not a fault either: those files are
+    readable by root only, so a normal user cannot fingerprint them.
+    For the complete check:   sudo minerva verify
+
+    BUILD PROVENANCE. Minerva now records, for each package it builds, a
+    tamper-evident fingerprint of HOW it was built - the recipe, the source
+    digests, the compiler and the build flags, hashed into one id that two
+    identical rebuilds share. verify checks that too. Packages built before
+    this existed show as "unattested" - not a fault, they simply predate it;
+    newer builds carry it, and a failure there means the installed recipe no
+    longer matches what the package claims it was built from.
+
+
+WHEN YOU CHANGE A TRACKED FILE ON PURPOSE
+
+    If you edit something Minerva owns - say /etc/tlp.conf, or one of
+    Minerva's own .py files - verify will report it as modified forever,
+    because the file no longer matches what was recorded. That is correct,
+    but a list of complaints you have learned to ignore is the same as no
+    alarm at all.
+
+    So after an edit you meant to make, tell Minerva the new state is the
+    right one:
+
+        sudo python3 /usr/lib/minerva/rerecord.py --dry-run
+        sudo python3 /usr/lib/minerva/rerecord.py
+
+    The dry run shows what it would change and writes nothing. The real run
+    backs the whole database up to /var/lib/minerva/db-backup-<date> first,
+    then re-fingerprints every file that still exists and drops entries for
+    files that are genuinely gone.
+
+    Read the dry run before the real one. It declares whatever is on disk
+    right now to be correct, so only run it on a system you believe is
+    clean. If verify is complaining about something you did not do, find
+    out why first - re-recording would erase the evidence.
+
+    Editing a .py file also makes its __pycache__/*.pyc go stale; the
+    re-record picks that up on the next run.
+
+
+===============================================================================
+THE INTERESTING ONES: WHAT REALLY DEPENDS ON WHAT     (no sudo needed)
+===============================================================================
+
+minerva deps firefox
+    What this package actually loads. Add --sonames to see each library by name
+    instead of just the package.
+
+minerva rdeps fmt
+    The other direction: what would break if this package went away.
+
+minerva why libfmt.so.11
+    The 2am question. You are about to delete something and want to know who
+    still uses it. This names every program that loads that library AND the
+    exact file it lives in.
+
+    Real example from this system:
+        libfmt.so.11
+          provided by   fmt
+          loaded by     1 package(s)
+            cemu
+                /opt/cemu/Cemu_release
+
+minerva orphans --safe
+    Finds libraries that nothing on the system links against any more.
+    The --safe part matters: it scans every real file on disk, including files
+    no package owns, before it calls anything removable.
+
+    IMPORTANT: it says "that is evidence, not permission". Some programs load
+    libraries at runtime in a way that leaves no trace to measure. Do not
+    delete things just because this lists them.
+
+minerva stale
+    Every package sorted by how long since it was built. Shows you what is
+    quietly getting old. Add --limit 50 to see more.
+
+minerva diff
+    What has changed in the dependency graph since the last snapshot. Snapshots
+    are taken automatically before and after every cascade.
+    For a specific day:  minerva diff 20260929
+
+
+===============================================================================
+KEEPING THINGS UP TO DATE
+===============================================================================
+
+minerva check                        (no sudo)
+    Asks every project's website what their newest version is. Takes a few
+    minutes because there are over 300 of them. Run this before "outdated".
+
+minerva outdated                     (no sudo)
+    Shows what has a newer version available. Reads the answers "check" got.
+
+sudo minerva upgrade                 <-- THIS is how you update
+    Updates everything that is out of date. One package only:
+        sudo minerva upgrade firefox
+    A specific version:
+        sudo minerva upgrade firefox --to 157.0
+    Build it but do not install yet:
+        sudo minerva upgrade firefox --build-only
+
+*** THE ONE THAT CATCHES PEOPLE OUT ***
+
+    "upgrade" moves a package to a NEWER VERSION.
+    "cascade" does NOT. It rebuilds the version you already have.
+
+    They sound similar and they are not. If you want updates, use upgrade.
+
+
+===============================================================================
+CASCADE: WHEN A LIBRARY CHANGES AND TAKES OTHERS WITH IT
+===============================================================================
+
+sudo minerva cascade fmt
+    Sometimes upgrading a library breaks everything that uses it, because the
+    library's internal name changes. Cascade rebuilds the library AND
+    everything that links against it, all as one operation. If any part fails,
+    the whole thing is undone and you are back where you started.
+
+    Look before you leap:
+        minerva cascade fmt --dry-run
+    That shows you exactly what would be rebuilt, and changes nothing.
+
+    --keep-going    carry on even if some dependents have no recipe to rebuild
+
+
+===============================================================================
+INSTALLING AND REMOVING
+===============================================================================
+
+sudo minerva install somepackage.mnv.zst
+    Installs a package file you have already built.
+    --force     take over files another package owns, or drop a library others
+                still need. This can break things. It is called force for a reason.
+    --dry-run   LOOK BEFORE YOU LEAP: shows what would happen and changes
+                nothing - install or upgrade (and from which version), how many
+                files are added, replaced and removed, any files another package
+                owns, any setuid that would be lost, and how many packages link
+                it. Needs no sudo, it only looks.
+
+sudo minerva remove somepackage
+    Removes a package. Minerva refuses if something else still links against it,
+    which is a feature.
+    --purge     also delete config files you have edited
+    --force     remove it anyway, even if things depend on it
+    --dry-run   LOOK BEFORE YOU LEAP: shows what would happen and changes
+                nothing - how many files it would remove, how many edited config
+                files it would keep, and exactly which installed packages would
+                break. Needs no sudo, it only looks.
+
+
+===============================================================================
+BUILDING FROM RECIPES
+===============================================================================
+
+A "recipe" is a short shell file that says where to download something and how
+to build it.
+
+    *** THE STEP-BY-STEP GUIDE IS ITS OWN FILE ***
+    ~/Documents/Athenadria/How to Write a Minerva Recipe.txt
+    Writing one, compiling it, installing it, and adding it to the app menu.
+
+THERE ARE TWO COPIES OF EVERY RECIPE, AND MINERVA ONLY READS ONE
+
+    ~/src/athenadria/recipes/       where you WRITE them (saved to GitHub)
+    /var/lib/minerva/recipes/       the STORE - what Minerva actually builds
+
+After every edit, copy it into the store, or Minerva builds the old one:
+
+    sudo rm -rf /var/lib/minerva/recipes/git
+    sudo cp -a ~/src/athenadria/recipes/git /var/lib/minerva/recipes/git
+
+sudo minerva build /var/lib/minerva/recipes/git/recipe
+    Builds a package from its recipe. Does not install it.
+    --install   install it straight after building
+    --keep      keep the build folder afterwards, for when something went wrong
+    --outdir    put the finished package somewhere else
+
+A recipe can have three steps, and they run in this order:
+    prepare()   fix up the downloaded source before building (optional)
+    build()     compile it
+    stage()     lay the files out ready to be packaged
+
+If a recipe defines anything other than those three, Minerva stops and tells
+you, instead of quietly ignoring it.
+
+Three rules that catch people out:
+
+    - build takes a PATH to the recipe file, not a name.
+      "sudo minerva build git" does not work.
+    - Every new recipe has  sha256=(...)  - the fingerprint of the download.
+      Get it with:  sha256sum the-file.tar.gz
+      A wrong one stops the build before anything is unpacked. That is the
+      point: it proves the source is the file you tested.
+    - Changed a recipe but not the version? Add 1 to  release=  or the new
+      package collides with the old one.
+
+Even a build that compiles can be refused by the lint checks - files under
+/usr/etc, files under /usr/local without options=(local), a library with no
+headers, or a stage() that produced nothing. Each one caught a real mistake.
+
+
+===============================================================================
+HOUSEKEEPING AND REPAIR
+===============================================================================
+
+sudo minerva measure
+    Re-reads every installed binary and updates its record of what links what.
+    Run this if the dependency answers ever look wrong.
+    --dry-run   just report, record nothing
+
+sudo minerva export
+    Rebuilds installable package files straight from what is installed right
+    now - one archive per package, no recipe needed. It is how you carry the
+    whole system somewhere else: every program turned back into a package,
+    exactly as it sits here. As it works it checks each file against the
+    fingerprint taken at install time, so anything export hands you is
+    something it has just proven unchanged.
+    --outdir <dir>      where to write the archives
+    <names>             only those packages, instead of all 360
+    --no-verify         skip the fingerprint check (faster, trusts the files)
+    --allow-problems    export even files that no longer match their record
+
+sudo minerva adopt
+    Takes ownership of files that are on the system but not tracked by any
+    package. Used when migrating in from another package manager.
+    --dry-run   report, change nothing
+
+sudo minerva import <path>
+    Turns another distribution's build files into Minerva recipes.
+
+sudo minerva claim <name> <path...>
+    Manually tells Minerva "these files belong to a package called this".
+    A last resort for tidying up untracked files.
+
+
+===============================================================================
+WHERE THINGS LIVE
+===============================================================================
+
+/var/lib/minerva/recipes/     the recipes, one folder per package
+/var/lib/minerva/db/          the record of what is installed
+/var/cache/minerva/sources/   downloaded source code
+/var/cache/minerva/packages/  built packages
+/var/tmp/minerva/             build logs - look here when a build fails
+/usr/lib/minerva/             Minerva's own code
+/usr/lib/minerva/MAP.md       a guide to that code, if you ever need to fix it
+
+
+===============================================================================
+SENTINEL - the system watching and tending itself
+===============================================================================
+
+Minerva is not only a package manager now; it is Athenadria's control plane.
+"minerva sentinel" is how the system reads itself, across more than packages.
+Everything here is read-only except "apply", which is the one that changes
+things and needs root.
+
+    minerva sentinel health            one reading: packages (integrity,
+                                       provenance, updates), failed services,
+                                       and disk. Exits non-zero if it finds a
+                                       problem, so it works in a script.
+
+    minerva sentinel deps <pkg>        what <pkg> links against, measured
+    minerva sentinel impact <pkg>      what links against <pkg> (what a change
+                                       to it would reach)
+    minerva sentinel owns <path>       which package owns a file
+    minerva sentinel why <soname>      who provides a library and who loads it
+                                       (e.g. minerva sentinel why libpng16.so.16)
+    minerva sentinel orphans           library packages nothing links against
+    minerva sentinel stale             packages by how long since they were built
+    minerva sentinel timeline          recently installed or upgraded packages
+    minerva sentinel preview <pkg>     what an upgrade of <pkg> would involve
+    minerva sentinel installed         every installed package name
+    minerva sentinel explain <words>   an engineered answer about how Athenadria
+                                       and Minerva work
+
+    minerva sentinel apply <pkg>       upgrade <pkg> and verify it. NEEDS ROOT.
+                                       No --force: if it would break something
+                                       that links <pkg>, it refuses and says so.
+
+Add --json to any of them for machine-readable output. That JSON is what Leaena
+(the companion) reads; she is only the face, the brain is these commands.
+
+
+===============================================================================
+IF SOMETHING GOES WRONG
+===============================================================================
+
+When a build fails, Minerva now tells you what KIND of failure it is, not just
+that it failed. Look for the line "what this looks like:" - it names the
+problem and where to look.
+
+The full build log is at:
+    /var/tmp/minerva/<package>-<version>-<release>.log
+
+To check Minerva itself is healthy:
+    python3 /usr/lib/minerva/test_minerva.py
+
+That runs 65 tests. Every one of them is a bug that really happened at some
+point. If one fails, something you changed has brought that bug back.

@@ -1,0 +1,233 @@
+===============================================================================
+HOW TO USE ATHENADRIA3D
+Athenadria's 3D desktop: walk through the Egyptian temple with your real apps
+floating in it. i3 stays your everyday desktop - Athenadria3D is the "3D mode"
+you switch into when you want it.
+===============================================================================
+
+In this guide "Alt" is Athenadria3D's own modifier key (the one i3 calls Mod is
+NOT used inside the 3D world). Letters work with Caps Lock on or off.
+
+
+STARTING IT
+-----------
+From i3 (the normal way):
+    Mod+d, then pick "Athenadria3D"      or type  athenadria3d  in a terminal
+
+    It opens full screen on its own workspace, "3D". The i3 desktop keeps
+    running underneath:
+        Mod+1 ... Mod+0     back to your normal workspaces
+        Mod+z               back to the 3D world
+
+From a text console (no i3 at all - full screen straight on the graphics card):
+    Ctrl+Alt+F2, log in, then type  athenadria3d
+        Ctrl+Alt+F<n>       switch consoles while it runs (seatd hands the
+                            screen over); Ctrl+Alt+F1 is the i3 desktop
+
+Only one copy runs at a time - starting a second one just says
+"already running".
+
+
+QUITTING
+--------
+    Alt+Shift+Esc       quit Athenadria3D (Esc on its own does nothing, so a
+                        stray key press can never end your session)
+
+
+WALKING AROUND
+--------------
+    Mouse               look around, all the way round (360 degrees)
+    W  A  S  D          walk forward / left / back / right
+    Space               fly up
+    C                   fly down
+    Shift (held)        move three times faster
+    +   and   -         change your walking speed
+    Shift+0             walking speed back to normal
+    F                   free the mouse pointer (press again to look around)
+
+
+WINDOWS (your apps)
+-------------------
+    V                   app menu - pick any program, it opens in front of you
+    Alt+Enter           open a terminal
+
+    Look at a window and LEFT-CLICK it (or press R): you glide up to it and
+    can use it normally - mouse and keyboard go to the app.
+
+    Alt+E               step back out of the window (walking again)
+    Alt+Q               close the window you are using
+
+    Carrying a window - look at it and HOLD G:
+        it stays in front of you while you walk and turn; let go of G and it
+        stays where you put it (on a temple wall, by a pillar, anywhere).
+        Mouse wheel         (while holding G) push it away / pull it closer
+        Shift+mouse wheel   (while holding G) make it bigger / smaller
+
+    Numbers - each window gets a number, 1 to 9, in the order it opened:
+        Alt+1 ... Alt+9     glide to window 1 ... 9
+        Alt+Shift+<n>       (while using a window) give it number <n>
+    9  and  0           make the glide to a window faster / slower
+
+
+SOUND, WI-FI, BLUETOOTH, SCREEN
+-------------------------------
+These work the same as on the i3 desktop, inside a window or not:
+    Volume keys         volume up / down / mute (the HUD updates at once)
+    Alt+F2 / F3 / F4    volume down / up / mute (this keyboard's volume keys
+                        send F2/F3/F4, so Alt+ them)
+    Mic mute key        mute / unmute the microphone
+    Brightness keys     screen brighter / dimmer
+    Alt+N               Wi-Fi menu
+    Alt+B               Bluetooth menu
+
+
+PICTURES AND SAVES
+------------------
+    P                   screenshot, saved to
+                        ~/.local/share/athenadria3d/screenshots/
+                        named with the Julian date, e.g.
+                        "Julian 14 Nov 2026 10-55-00.png"
+    L                   save a copy of the whole world to
+                        ~/.local/share/athenadria3d/saves/
+    Y                   reload the settings file (after you edit it)
+
+
+WHAT YOU SEE
+------------
+The HUD (it never blocks the middle of the screen):
+    top middle          the clock: Julian date, time, Julian Day number
+    top left            system: CPU, RAM, GPU, VRAM, temperatures
+    bottom right        network, Bluetooth, volume
+    bottom left         workspace
+
+The sky:
+    The planets in the sky are where they REALLY are today (Athenadria's
+    orrery). They are placed every time Athenadria3D starts.
+
+Your packages (Minerva's graph):
+    In the middle of the temple courtyard (straight through the gate) stands
+    a medieval library - bookshelves, a reading platform, a round reading
+    table with chairs. Over the round table floats every package installed
+    on this system - the same picture as the Minerva 3D app. Each sphere is a package; each gold line is a real link,
+    measured from the programs themselves (what the loader actually loads),
+    not what a recipe claims.
+        gold    core - linked by 12 or more packages
+        lapis   a library
+        teal    an app or tool (links others, nothing links it)
+        grey    orphans - linked to nothing - the ring round the middle
+    Bigger sphere = more packages depend on it. Packages that link each
+    other sit close together.
+    A strange light comes from the graph: it drifts from violet to a ghostly
+    blue-white to spectral teal and back (about 20 seconds round), breathes,
+    and surges now and then, lighting the library around it - strongest at
+    night.
+    Point the crosshair at a sphere: its name, version, kind and how many
+    packages it links to / is linked by appear just under the crosshair.
+    CLICK a sphere (left mouse button) and Leaena explains that package:
+    what it is, what needs it, what it needs - all read from your own
+    system (Minerva's records and the package's own descriptions), never
+    made up. Her words appear at the bottom of the screen and she talks
+    while they are there.
+    The graph is rebuilt when packages change (install or remove one, start
+    Athenadria3D again, and it is there).
+
+    At the library's front left, on a marble pedestal, stands the Venus de
+    Milo - life size.
+
+Leaena:
+    Leaena stands beside the library's round table, facing the gate - the
+    face of Athenadria, in her crown, jewellery and scale armour. She is
+    alive: she breathes, shifts her weight, looks around and blinks (an
+    8-second loop), and she talks when she explains a package.
+    TALK TO HER: look at her and click. She answers "Yes, master. How can I
+    be of service?" and offers:
+        1  how is the system        (disk, packages, updates, services)
+        2  what updates are waiting (and whether they are blessed)
+        3  what changed recently    (latest installs/upgrades, Julian dates)
+        4  which libraries nothing uses
+        5  goodbye                  (Esc closes too)
+    Press the number - the top row or the number pad both work. She says
+    "ONE MOMENT..." while she looks, then answers with the numbers still
+    underneath, so you can ask the next one straight away. 5 or Esc ends.
+    She is the same Leaena as on your desktop: she asks
+    the same brain, Minerva's Sentinel, and says only what it found.
+    She SPEAKS out loud in her desktop voice (from the leaena-voice
+    package) and moves her mouth for exactly as long as she talks. Esc or
+    a new question stops her mid-sentence. Without sound she still shows
+    her words. ATHENADRIA3D_MUTE=1 athenadria3d keeps her silent.
+
+Day and night:
+    The sky, the sunlight and the shadows follow the real time of day, using
+    the same sunrise and sunset times as your desktop's day/night switch.
+    Golden light at sunrise and sunset; at night a dark lapis sky, faint
+    moonlight, and the temple lit by its fires.
+
+Fire:
+    The four fire bowls burn day and night - two at the front gate, two in the
+    sanctuary at the back - with flickering firelight that lights the stone
+    around them and casts shadows. Six bronze torches light the open
+    courtyard behind the gate. The fires are soft by day and come into their
+    own at night.
+
+
+TRYING THINGS OUT
+-----------------
+Put one of these in front of the command (in a terminal):
+
+    ATHENADRIA3D_TIME=21:30 athenadria3d     pretend it is 21:30 (see the
+                                             temple at night in the daytime)
+    ATHENADRIA3D_SHADOWS=0 athenadria3d      no shadows (faster on a slow
+                                             graphics card)
+    ATHENADRIA3D_SKY=0 athenadria3d          leave the planets where they were
+                                             last time
+    ATHENADRIA3D_MINERVA=0 athenadria3d      leave the package graph as it was
+                                             last time
+    ATHENADRIA3D_SAY=gtk3 athenadria3d       Leaena explains gtk3 right after
+                                             starting (for trying it out)
+    ATHENADRIA3D_ASK=menu athenadria3d       Leaena greets you with her menu
+                                             right after starting
+    ATHENADRIA3D_DEBUG=1 athenadria3d        detailed log
+
+
+YOUR FILES
+----------
+    ~/.local/share/athenadria3d/db/matrix.db    your world (the temple, the
+                                                fires, where things are)
+    ~/.local/share/athenadria3d/screenshots/    screenshots (P)
+    ~/.local/share/athenadria3d/saves/          world saves (L)
+    ~/.local/share/athenadria3d/logs/           logs
+    ~/.local/share/athenadria3d/minerva/        the package graph (made
+                                                from Minerva's database)
+    ~/.config/athenadria3d/config.yaml          settings - every walking and
+                                                window key above that is a
+                                                single letter can be changed
+                                                under key_mappings
+
+    Start over with a fresh temple: quit Athenadria3D, delete
+    ~/.local/share/athenadria3d/db/matrix.db, start it again.
+
+The program itself is a Minerva package:
+    minerva info athenadria3d
+    /usr/local/share/doc/athenadria3d/          this guide, credits, licence
+
+
+DEVELOPER KEYS
+--------------
+Left over from HackMatrix, harmless, but good to know if something odd
+happens:
+    /                   wireframe view (press again to go back)
+    T  B  M  ,  .       debug and building tools - they only write to the log
+                        or do nothing in the temple
+
+
+MAKING CHANGES
+--------------
+    ~/build-work/Athenadria3d/src          the source (HackMatrix + every
+                                           Athenadria change)
+    ~/build-work/Athenadria3d/patches      each change, numbered, on its own
+    ~/src/athenadria/recipes/athenadria3d  the Minerva recipe and the files
+                                           it ships (temple, fires, sky,
+                                           HUD, launcher, this guide)
+
+The temple: "Egyptian Temple" by CG BANG! (Sketchfab), CC BY 4.0 - see
+/usr/local/share/doc/athenadria3d/CREDITS.txt
