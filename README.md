@@ -1,5 +1,21 @@
 # Athenadria™ source
 
+## Athenadria 2.0 is the final version
+
+**Athenadria is complete and no longer in development.** 2.0 (codename
+`leaena`) is its final version: there will be no 2.1 or 3.0, and no new
+features. The ISO built from this repository on 2026-12-29 is the release.
+
+The guides ship with it, in `~/Documents/Athenadria` on every install, and
+are here in [`rice/home/Documents/Athenadria`](rice/home/Documents/Athenadria):
+
+- *Getting Started with Athenadria*
+- *Minerva Commands*: the package manager, every command in plain words
+- *How to Write a Minerva Recipe*: making your own package
+- *The Aegis Handbook* (`aegis-handbook.pdf`): Athenadria's own language
+- *How to Use Athenadria3D*: the 3D desktop
+- *IVPN Commands*: the VPN
+
 # READ THE LICENSE
 
 **Before you use, copy or share anything here, read [LICENSE](LICENSE),

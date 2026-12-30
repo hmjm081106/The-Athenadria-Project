@@ -1,5 +1,9 @@
 # Athenadria Release Lifecycle
 
+> **2026-12-29: Athenadria 2.0 is the final version, and Athenadria is no
+> longer in development.** No new baseline will be cut after it. What follows
+> is the model 2.0 was built under, kept as a record.
+
 Athenadria follows a **conservative, enterprise-style release model** — the same
 discipline behind RHEL, Debian stable, and Ubuntu LTS. The system pins to
 known-good versions and only moves when a new version has been **vetted and

@@ -441,3 +441,16 @@ the solar system more deeply. Its ground was already laid — orrery3d, with
 sidereal periods from mean motion and measured rotation periods (0.1-4) — and
 the same day OBS Studio and OrcaSlicer were built from source, with
 webkit2gtk beside webkitgtk.
+
+
+## 2026-12-29: 2.0 is final
+
+- **2026-12-29** — Athenadria is **complete**. 2.0 (codename `leaena`) is its
+  final version and development has ended. The release ISO is built clean:
+  only Athenadria and the packages Minerva tracks, no flatpak apps, none of
+  the build machine's records or leftovers, with the guides in
+  `~/Documents/Athenadria`. 2.0 installed on real hardware (a Lenovo laptop
+  with an RTX 5060 and MediaTek WiFi 7) with WiFi, sound, Bluetooth, battery,
+  NVIDIA and Leaena all working.
+
+Seven months from the first build to the last.
