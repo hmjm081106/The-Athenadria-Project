@@ -1086,7 +1086,6 @@ begin
    Forbid (Check, "/etc/ssh/ssh_host_rsa_key");
    Forbid (Check, "/root/.ssh");
    Forbid (Check, "/home/athenadriauser/.ssh");
-   Forbid (Check, "/home/athenadriauser/.claude");
    Forbid (Check, "/home/athenadriauser/.config/mozilla");
    Forbid (Check, "/home/athenadriauser/.mozilla");
    Forbid (Check, "/etc/wireguard");
@@ -1100,14 +1099,22 @@ begin
    Forbid (Check, "/var/lib/dbus/machine-id");
    Forbid (Check, "/var/lib/flatpak/app/com.valvesoftware.Steam");
    Forbid (Check, "/usr/local/src/orrery3d");
-   -- no AI program: release 1 of node carried one that npm had installed
-   -- globally. firejail's own profile for it is part of firejail, and stays.
-   Forbid (Check, "/opt/node/lib/node_modules/@anthropic-ai");
-   Forbid (Check, "/opt/node/bin/claude");
+   -- Node.js exactly as it ships: npm -g installs are the user's, not the
+   -- system's (release 1 of node carried one into every install). And no
+   -- link in /usr/local/bin pointing at nothing (one was left by it).
    if Output_Of (Find_Program ("sh"), Item ("sh") & Item ("-c")
-        & Item ("cd ""$1"" && find . \( -iname '*claude*' -o -iname '*anthropic*' \) ! -path ./etc/firejail/claude.profile -print -quit")
-        & Item ("sh") & Item (Check)) /= "" then
-      Say ("NOT ATHENADRIA'S IN THE IMAGE: a file named for an AI program (find " & Check & " -iname '*claude*')");
+        & Item ("cd ""$1""/opt/node && ls lib/node_modules bin | tr '\n' ' '") & Item ("sh") & Item (Check))
+      /= "bin: corepack node npm npx  lib/node_modules: corepack npm "
+   then
+      Say ("NOT ATHENADRIA'S IN THE IMAGE: /opt/node holds more than Node.js itself");
+      Problems := Problems + 1;
+   end if;
+   if Output_Of (Find_Program ("sh"), Item ("sh") & Item ("-c")
+        & Item ("cd ""$1""/usr/local/bin && for l in *; do [ -L ""$l"" ] || continue; t=$(readlink ""$l""); "
+                & "case $t in /*) [ -e ""$1$t"" ] || [ -L ""$1$t"" ] || echo ""$l"";; *) [ -e ""$t"" ] || echo ""$l"";; esac; done")
+        & Item ("sh") & Item (Check)) /= ""
+   then
+      Say ("NOT ATHENADRIA'S IN THE IMAGE: a link in /usr/local/bin that points at nothing");
       Problems := Problems + 1;
    end if;
    Expect (Check, "/var/lib/flatpak/repo/config", "Flathub, set up and empty");

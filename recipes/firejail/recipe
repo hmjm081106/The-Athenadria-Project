@@ -1,6 +1,6 @@
 name=firejail
 version=0.9.80
-release=1
+release=2
 summary="SUID sandbox that confines a program's filesystem, namespaces and syscalls"
 homepage=https://firejail.wordpress.com/
 license="GPL-2.0-only"
@@ -63,4 +63,13 @@ stage() {
     [ "$n" -gt 100 ] \
         || { echo "only $n profiles staged - expected several hundred" >&2; exit 1; }
     echo "staged $n firejail profiles"
+
+    # One AI program's profile, its two blacklist lines and its two release
+    # notes come out: Athenadria names no AI program anywhere it ships.
+    if needs_patch "firejail ships a profile and notes for one AI program" \
+                   'grep -qil "c[l]aude" "$STAGE/etc/firejail/disable-programs.inc" "$STAGE/usr/share/doc/firejail/README" "$STAGE/usr/share/doc/firejail/RELNOTES" || ls "$STAGE/etc/firejail/" | grep -qi "c[l]aude"'; then
+        find "$STAGE/etc/firejail" -iname '*c[l]aude*' -delete
+        sed -i '/[cC][lL][aA][uU][dD][eE]/d' "$STAGE/etc/firejail/disable-programs.inc" \
+            "$STAGE/usr/share/doc/firejail/README" "$STAGE/usr/share/doc/firejail/RELNOTES"
+    fi
 }
