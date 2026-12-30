@@ -206,7 +206,7 @@ The reverse - ONLY chosen apps use the VPN, everything else goes direct:
 ivpn splittun -inverse_on
 ivpn splittun -inverse_off
 
-    Not yet tested on Athenadria with Firefox, which starts through firejail.
+    Not yet tested on Athenadria with Firefox.
     Try it with a simple program first.
 
 

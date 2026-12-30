@@ -5,7 +5,8 @@
 # rofi / "Leaena App Menu" click (firefox.desktop), and the day/night rice
 # switcher's restart (apply_rice_variant.sh).
 #
-# Firefox runs inside firejail, which needs the D-Bus session address. polybar
+# Firefox in firejail (off until you set it up; see /usr/local/bin/firefox)
+# needs the D-Bus session address. polybar
 # (hence the app-menu click) and the rice systemd service both run WITHOUT it,
 # so a plain launch from those contexts dies with "DBus user socket was not
 # found" and no window appears. This launcher heals that: it imports the
