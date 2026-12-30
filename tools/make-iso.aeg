@@ -1100,6 +1100,16 @@ begin
    Forbid (Check, "/var/lib/dbus/machine-id");
    Forbid (Check, "/var/lib/flatpak/app/com.valvesoftware.Steam");
    Forbid (Check, "/usr/local/src/orrery3d");
+   -- no AI program: release 1 of node carried one that npm had installed
+   -- globally. firejail's own profile for it is part of firejail, and stays.
+   Forbid (Check, "/opt/node/lib/node_modules/@anthropic-ai");
+   Forbid (Check, "/opt/node/bin/claude");
+   if Output_Of (Find_Program ("sh"), Item ("sh") & Item ("-c")
+        & Item ("cd ""$1"" && find . \( -iname '*claude*' -o -iname '*anthropic*' \) ! -path ./etc/firejail/claude.profile -print -quit")
+        & Item ("sh") & Item (Check)) /= "" then
+      Say ("NOT ATHENADRIA'S IN THE IMAGE: a file named for an AI program (find " & Check & " -iname '*claude*')");
+      Problems := Problems + 1;
+   end if;
    Expect (Check, "/var/lib/flatpak/repo/config", "Flathub, set up and empty");
    Expect (Check, "/usr/local/bin/start-desktop.sh.root-version", "athenadria-base's copy (only the stray ones go)");
    -- every wpa_supplicant configuration (they hold the WiFi keys)

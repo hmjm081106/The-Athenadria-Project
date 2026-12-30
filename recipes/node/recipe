@@ -1,0 +1,23 @@
+name=node
+version=24.21.0
+release=2
+summary="Node.js JavaScript runtime"
+homepage=https://nodejs.org
+license="MIT"
+
+# Node.js's own x86_64 build, as it was first installed here (claimed into
+# Minerva at release 1, with no recipe). That claim swept in everything under
+# /opt/node, including a program npm had installed globally that is not part
+# of Athenadria, so release 1 shipped it on every install. This recipe is
+# the official tarball and nothing else: release 1 minus that program, file
+# for file. Programs a user installs with npm -g are theirs, not the system's.
+#
+# node, npm and npx on the PATH are athenadria-base's links in /usr/local/bin.
+sources=(https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz)
+sha256=(fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6)
+watch="cmd:curl -fsS https://nodejs.org/dist/index.json | python3 -c 'import json,sys; print([r[\"version\"][1:] for r in json.load(sys.stdin) if r[\"version\"].startswith(\"v24.\")][0])'"
+
+stage() {
+    mkdir -p "$STAGE/opt"
+    cp -a "node-v${version}-linux-x64" "$STAGE/opt/node"
+}
