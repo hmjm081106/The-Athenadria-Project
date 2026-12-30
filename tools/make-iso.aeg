@@ -40,6 +40,13 @@
 -- the rice (an allowlist): only what is named gets in. The marker, fstab,
 -- shadow and home exist in the IMAGE only (mksquashfs pseudo files); this
 -- machine is never changed.
+--
+-- And everything this machine gathered that is not Athenadria: flatpak apps
+-- and runtimes (Flathub stays set up, empty), the records of its disks
+-- (install.conf, LVM's archive, Timeshift's settings, btrfs scrub state),
+-- Minerva's backups, rollbacks and graph history, the old archives of
+-- packages since updated, sources of closed programs in /usr/local/src, and
+-- the *.before-* / *.pre-* / *.bak copies left by earlier changes.
 
 Nul : constant Character := Character (0);
 Lf  : constant Character := Character (10);
@@ -811,6 +818,30 @@ begin
    end loop;
 end Write_Private_Excludes;
 
+-- Append to File the cache's archives of installed packages at any version
+-- but the installed one: what an update left behind. The installer takes
+-- only the installed version (athenadria_packages.select), so they are dead
+-- weight. An archive of a package that is NOT installed (nvidia-driver, for
+-- the machines that need it) stays. Only NAME-VERSION-RELEASE with a VERSION
+-- that starts with a digit is touched, so foo never claims foo-2's archive.
+Stale_Script : constant Text :=
+  "f=$1; cd /var/cache/minerva/packages || exit 1; /usr/bin/minerva list > ""$f.installed"" || exit 1; "
+  & "while read -r n v rest; do for a in ""$n""-*.mnv.zst; do [ -e ""$a"" ] || continue; "
+  & "r=${a#""$n""-}; r=${r%.mnv.zst}; case $r in [0-9]*-*-*) continue;; [0-9]*-*) ;; *) continue;; esac; "
+  & "[ ""$r"" = ""$v"" ] || printf 'var/cache/minerva/packages/%s\n' ""$a""; done; done < ""$f.installed"" "
+  & "| sed 's/[][*?\\]/\\&/g' > ""$f.stale"" && cat ""$f.stale"" >> ""$f"" && wc -l < ""$f.stale"" && rm -f ""$f.installed"" ""$f.stale""";
+
+procedure Write_Stale_Archives (File : Text) is
+   Count : constant Text := Trimmed (Line_Of (Output_Of (Find_Program ("sh"),
+     Item ("sh") & Item ("-c") & Item (Stale_Script) & Item ("sh") & Item (File)), 1));
+begin
+   -- the script ends by counting; no count, it failed
+   if Count = "" then
+      Die ("could not list the package cache's old archives");
+   end if;
+   Say (Count & " old package archive(s): left out of the image");
+end Write_Stale_Archives;
+
 ------------------------------------------------------------------------------
 -- 4. The system image
 ------------------------------------------------------------------------------
@@ -843,7 +874,32 @@ begin
      & Item ("etc/gshadow-") & Item ("etc/fstab") & Item ("etc/crypttab")
      & Item ("etc/athenadria/live-installer")
      -- this machine's boot menu (its disk's UUIDs); the installer writes the target's
-     & Item ("boot/athenadria/victoria.conf");
+     & Item ("boot/athenadria/victoria.conf") & Item ("boot/athenadria/victoria.conf.bak")
+     -- the records of this machine's disks and network
+     & Item ("etc/athenadria/install.conf") & Item ("etc/lvm/archive/*") & Item ("etc/lvm/backup/*")
+     & Item ("etc/timeshift/timeshift.json") & Item ("etc/cron.d/timeshift-*")
+     & Item ("var/lib/btrfs/*") & Item ("var/lib/dbus/machine-id") & Item ("var/lib/vesta/net/*")
+     & Item ("var/run/*.pid") & Item ("var/run/cron.reboot") & Item ("var/run/cups/*")
+     & Item ("var/run/wpa_supplicant/*") & Item ("var/backups/*")
+     -- flatpak apps are not Athenadria's: Flathub stays set up (repo/config and
+     -- its key), with nothing installed from it
+     & Item ("var/lib/flatpak/app/*") & Item ("var/lib/flatpak/runtime/*") & Item ("var/lib/flatpak/appstream/*")
+     & Item ("var/lib/flatpak/exports/*") & Item ("var/lib/flatpak/.changed") & Item ("var/lib/flatpak/.removed/*")
+     & Item ("var/lib/flatpak/repo/objects/*") & Item ("var/lib/flatpak/repo/refs/heads/*")
+     & Item ("var/lib/flatpak/repo/refs/remotes/*/*") & Item ("var/lib/flatpak/repo/state/*")
+     & Item ("var/lib/flatpak/repo/tmp/cache/summaries/*") & Item ("var/lib/flatpak/repo/config.pre-*")
+     -- Minerva's history on this machine
+     & Item ("var/lib/minerva/db-backup-*") & Item ("var/lib/minerva/recipe-backups-*")
+     & Item ("var/lib/minerva/rollback/*") & Item ("var/lib/minerva/graph-history/*")
+     & Item ("var/lib/minerva/update-*.state*")
+     -- sources of programs that are not shipped as source (orrery3d is closed)
+     & Item ("usr/local/src/*")
+     -- copies left behind by earlier changes
+     & Item ("etc/*.before-*") & Item ("etc/*.lfs-backup") & Item ("etc/*/*.before-*") & Item ("etc/*/*.pre-*")
+     & Item ("etc/passwd-") & Item ("etc/group-") & Item ("etc/subuid-") & Item ("etc/subgid-")
+     & Item ("usr/local/bin/*.bak") & Item ("usr/local/bin/start-desktop.sh.athenadria3d-first")
+     & Item ("usr/local/bin/start-desktop.sh.pre-athenadria3d")
+     & Item ("usr/lib/minerva/*.pre-lock") & Item ("usr/lib/udev.broken");
    if Vesta_Src /= "" then
       Excludes := Excludes & Item ("usr/local/lib/vesta/installer");
    end if;
@@ -854,6 +910,7 @@ begin
       Excludes := Excludes & Item (Work (2 .. Length (Work)));
    end if;
    Write_Private_Excludes (Work & "/private-excludes");
+   Write_Stale_Archives (Work & "/private-excludes");
    -- zstd 19 with 1 MiB blocks: small, and still quick to read at boot
    if Run (Mksquashfs, Item ("mksquashfs") & Item ("/") & Item (Squash) & Item ("-comp") & Item ("zstd")
            & Item ("-Xcompression-level") & Item ("19") & Item ("-b") & Item ("1M") & Item ("-noappend")
@@ -990,6 +1047,8 @@ begin
    Expect (Check, "/home/athenadriauser/.config", "the desktop rice");
    Expect (Check, "/home/athenadriauser/Pictures/wallpapers/egypt_gold_lapis.png", "the wallpaper (without it the desktop is black)");
    Expect (Check, "/home/athenadriauser/.config/i3/scripts/leaena-place.sh", "what puts Leaena in her corner on any screen size");
+   Expect (Check, "/home/athenadriauser/Documents/Athenadria/Getting Started with Athenadria.txt", "the guides");
+   Expect (Check, "/home/athenadriauser/Documents/Athenadria/aegis-handbook.pdf", "the Aegis handbook");
    if not Contains (Read_All (Check & "/home/athenadriauser/.config/i3/config.day"), "leaena-place.sh")
      or else not Contains (Read_All (Check & "/home/athenadriauser/.config/i3/config.night"), "leaena-place.sh")
    then
@@ -1035,6 +1094,14 @@ begin
    Forbid (Check, "/etc/opt/ivpn/mutable");
    Forbid (Check, "/var/lib/NetworkManager/secret_key");
    Forbid (Check, "/var/lib/ollama/.ollama/id_ed25519");
+   -- what this machine gathered that is not Athenadria
+   Forbid (Check, "/etc/athenadria/install.conf");
+   Forbid (Check, "/etc/timeshift/timeshift.json");
+   Forbid (Check, "/var/lib/dbus/machine-id");
+   Forbid (Check, "/var/lib/flatpak/app/com.valvesoftware.Steam");
+   Forbid (Check, "/usr/local/src/orrery3d");
+   Expect (Check, "/var/lib/flatpak/repo/config", "Flathub, set up and empty");
+   Expect (Check, "/usr/local/bin/start-desktop.sh.root-version", "athenadria-base's copy (only the stray ones go)");
    -- every wpa_supplicant configuration (they hold the WiFi keys)
    Names := Directory_Names (Check & "/etc/wpa_supplicant");
    for I in 1 .. Length (Names) - 4 loop
