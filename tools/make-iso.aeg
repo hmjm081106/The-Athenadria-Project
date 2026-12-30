@@ -879,6 +879,7 @@ begin
      & Item ("etc/athenadria/install.conf") & Item ("etc/lvm/archive/*") & Item ("etc/lvm/backup/*")
      & Item ("etc/timeshift/timeshift.json") & Item ("etc/cron.d/timeshift-*")
      & Item ("var/lib/btrfs/*") & Item ("var/lib/dbus/machine-id") & Item ("var/lib/vesta/net/*")
+     & Item ("etc/resolv.conf")    -- this network's name server; NetworkManager writes the target's
      & Item ("var/run/*.pid") & Item ("var/run/cron.reboot") & Item ("var/run/cups/*")
      & Item ("var/run/wpa_supplicant/*") & Item ("var/backups/*")
      -- flatpak apps are not Athenadria's: Flathub stays set up (repo/config and
