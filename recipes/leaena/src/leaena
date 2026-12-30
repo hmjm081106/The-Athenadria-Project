@@ -80,7 +80,23 @@ WAV    = "/tmp/leaena-speech.wav"
 # Her name is written "Leaena" but spoken "Leayna" (the locked pronunciation).
 PRONUNCIATION = {"Leaena": "Leayna"}
 
-GREETING = "Greetings, Father. Your system is in order."
+# What she calls you: "user" unless ~/.config/leaena/address names something
+# else (one line, e.g. "Father"). A new install has no such file.
+def _address():
+    try:
+        with open(os.path.join(HOME, ".config/leaena/address")) as f:
+            word = f.readline().strip()
+            if word:
+                return word
+    except OSError:
+        pass
+    return "user"
+
+
+ADDRESS = _address()
+ADDRESS_START = ADDRESS[:1].upper() + ADDRESS[1:]    # at the start of a sentence
+
+GREETING = f"Greetings, {ADDRESS}. Your system is in order."
 
 # She writes her pid here so an i3 keybinding can summon her (SIGUSR1) back into
 # view after "leave me". Lives in the runtime dir; cleared at logout.
@@ -274,7 +290,7 @@ class Leaena(Gtk.Window):
     def _summon_greet(self):
         news = (" While you were away, I " + " I ".join(self._news)) if self._news else ""
         self._news = []
-        self.say("appear", "Yes, Father." + news + " How can I be of service?",
+        self.say("appear", f"Yes, {ADDRESS}." + news + " How can I be of service?",
                  rest="idle")
         return False                         # one-shot
 
@@ -399,7 +415,7 @@ class Leaena(Gtk.Window):
               or phrase("go away", "leave me")):
             # She withdraws her face but keeps watch -- a sentinel does not quit.
             self._withdraw = True
-            self.say("stop", "As you wish, Father.", rest="stop")
+            self.say("stop", f"As you wish, {ADDRESS}.", rest="stop")
         else:
             self.run_explain(t)                # an expert question?
 
@@ -517,7 +533,7 @@ class Leaena(Gtk.Window):
                 parts.append(f"Disk nearly full, {pct} percent.")
             else:
                 parts.append(f"Disk {pct} percent.")
-        lead = "Father, there is a problem. " if alarmed else ""
+        lead = f"{ADDRESS_START}, there is a problem. " if alarmed else ""
         return lead + " ".join(parts), alarmed
 
     # --- Sentinel: impact / compatibility read (understand before repair) ---
@@ -616,7 +632,7 @@ class Leaena(Gtk.Window):
             return "thinking", f"{name} is not measured yet, so its links are unknown."
         if d["missing"]:
             libs = ", ".join(d["missing"][:3])
-            return "alert", (f"Father, {name} needs libraries nothing provides: "
+            return "alert", (f"{ADDRESS_START}, {name} needs libraries nothing provides: "
                              f"{libs}. That is a defect.")
         pkgs = d["packages"]
         if not pkgs:
@@ -1020,7 +1036,7 @@ class Leaena(Gtk.Window):
         if repairs:
             self._scanning = True          # mending; hold other work a moment
             if not self._hidden:
-                self.say("alert", "Father, there is a problem.", rest="idle")
+                self.say("alert", f"{ADDRESS_START}, there is a problem.", rest="idle")
             threading.Thread(target=self._autofix_worker, args=(repairs, data),
                              daemon=True).start()
         elif updates:
@@ -1120,7 +1136,7 @@ class Leaena(Gtk.Window):
         if failed_updates:
             what = ", ".join(failed_updates)
             key = f"{key}|update:{what}"
-            alert = ((alert + " ") if alert else "Father, ") + (
+            alert = ((alert + " ") if alert else f"{ADDRESS_START}, ") + (
                 f"update failed for {what}, unchanged. I will not retry today.")
         if alert and key != self._last_alarm:
             self._last_alarm = key         # a new problem -> say it once
@@ -1172,7 +1188,7 @@ class Leaena(Gtk.Window):
         if not problems:
             return "clear", None
         return ("|".join(sorted(problems)),
-                "Father, there is a problem. " + "; ".join(problems) + ".")
+                f"{ADDRESS_START}, there is a problem. " + "; ".join(problems) + ".")
 
     def _greet_once(self):
         self.set_pose("greet")
