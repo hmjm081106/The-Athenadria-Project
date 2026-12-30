@@ -1,12 +1,12 @@
 name=lvm2
-version=2.03.39
-release=1
+version=2.03.43
+release=2
 summary="lvm2"
 homepage=https://sourceware.org/lvm2/
 license="custom"
 
 sources=(https://github.com/lvmteam/lvm2/archive/refs/tags/v${version//./_}.tar.gz)
-sha256=(af2969dd2dff34663bb6f5777b8636f17956e5403c8d809231009fdea9dc46d8)
+sha256=(e1732b3ffb885480f37addd65d2933c278f5182135b8b1305eba92851e13bc94)
 watch=github:lvmteam/lvm2
 # Upstream tags are v2_03_39 - underscores, not dots - so the source URL and
 # the extracted directory both derive from ${version//./_}. The repo also
@@ -23,4 +23,22 @@ build() {
 stage() {
     cd lvm2-${version//./_};
     make DESTDIR="$STAGE" install
+
+    # Athenadria has no udev (vesta-dev looks after /dev), so LVM must make
+    # its own device entries and not wait for udev. Shipped here, in the
+    # package, so a new install's lvmlocal.conf is the package's own and
+    # Leaena does not report it as modified.
+    cat >> "$STAGE/etc/lvm/lvmlocal.conf" <<'CONF'
+
+# Athenadria runs without udev (vesta-dev looks after the devices): LVM
+# makes and removes its own /dev entries and does not wait for udev.
+# (Under udev this works too.)
+activation {
+	udev_sync = 0
+	udev_rules = 0
+}
+devices {
+	obtain_device_list_from_udev = 0
+}
+CONF
 }
