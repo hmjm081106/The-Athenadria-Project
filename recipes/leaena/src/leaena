@@ -81,7 +81,7 @@ WAV    = "/tmp/leaena-speech.wav"
 PRONUNCIATION = {"Leaena": "Leayna"}
 
 # What she calls you: "user" unless ~/.config/leaena/address names something
-# else (one line, e.g. "Father"). A new install has no such file.
+# else (one line: a name or a title). A new install has no such file.
 def _address():
     try:
         with open(os.path.join(HOME, ".config/leaena/address")) as f:
