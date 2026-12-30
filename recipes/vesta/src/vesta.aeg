@@ -109,6 +109,14 @@ procedure Say (Message : Text) is
 begin
    if Log_Fd = -1 then
       Log_Fd := Open_For_Append (Log_Dir & "/vesta.log");
+      -- Readable by everyone (fchmod), unlike the services' own logs: it
+      -- says only what started and ended, and Leaena reads it as the user
+      -- for her services check. Made 0640, every fresh install's Leaena
+      -- said "cannot read /var/log/vesta/vesta.log". fchmod, not the mode
+      -- above, so a log made 0640 by an older Vesta is put right too.
+      if Log_Fd >= 0 then
+         Unchecked_Syscall (91, Log_Fd, 8#644#, 0);
+      end if;
    end if;
    if Log_Fd >= 0 then
       Unchecked_Syscall (1, Log_Fd, C_Address (Line), Length (Line));
