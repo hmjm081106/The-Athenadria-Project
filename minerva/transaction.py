@@ -536,9 +536,19 @@ def verify(root, name):
     missing, changed, unverifiable, unreadable, volatile = [], [], [], [], []
     for digest, path in entry.files():
         live = base(path)
-        if not os.path.lexists(live):
+        try:
+            os.lstat(live)
+        except FileNotFoundError:
             missing.append(path)
-        elif not digest:
+            continue
+        except OSError:
+            # A folder on the way is closed to us (/etc/sudoers.d is 0750 on
+            # a new install): it may well be there. os.path.lexists said
+            # "missing" here, and Leaena reported vesta's sudo rule gone on
+            # every new install when she checked as the user.
+            unreadable.append(path)
+            continue
+        if not digest:
             unverifiable.append(path)          # nothing was ever recorded
         elif not os.path.isfile(live) or os.path.islink(live):
             unverifiable.append(path)          # device node, fifo, socket
